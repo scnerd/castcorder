@@ -101,8 +101,8 @@ fn who_of(wav: &str) -> (String, String) {
 }
 
 /// Convert each WAV to FLAC beside it and read the FLAC back from disk to
-/// verify it. Returns the WAVs whose FLAC is verified (float tracks and
-/// failures stay WAV-only, logged).
+/// verify it. Returns the WAVs whose FLAC is verified (float tracks that are
+/// not all 24-bit values, and failures, stay WAV-only, logged).
 pub fn convert_verified<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
     let mut verified = Vec::new();
     for wav in wavs {
@@ -122,6 +122,25 @@ pub fn convert_verified<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
         }
     }
     verified
+}
+
+/// Convert every WAV in the take folder `dir` that has no FLAC beside it
+/// yet (cast-4yhj): guests' tracks once received, and any of the host's own
+/// left over. Their WAVs are kept: a guest's WAV is the verified item of the
+/// take manifest. Returns the WAVs converted.
+pub fn convert_take<S: Storage>(dir: &S) -> Vec<String> {
+    let wavs: Vec<String> = match dir.list() {
+        Ok(names) => names
+            .into_iter()
+            .filter(|n| n.ends_with(".wav"))
+            .filter(|n| !dir.exists(&flac_name(n)).unwrap_or(true))
+            .collect(),
+        Err(e) => {
+            warn!(error = %e, "take folder not listed; nothing converted to FLAC");
+            return Vec::new();
+        }
+    };
+    convert_verified(dir, &wavs)
 }
 
 /// Delete WAVs whose FLAC is verified (`--keep-wav false`), logging each.
@@ -612,6 +631,30 @@ mod tests {
     }
 
     #[test]
+    fn a_take_folder_gets_a_flac_beside_each_wav_that_can_have_one() {
+        let root = temp("convert-take");
+        let dir = FsStorage::new(root.root().join("take01")).unwrap();
+        wav(&dir, "take01_bea_mic.wav", fmt(SampleFormat::I16), 4_800);
+        // A browser guest's float track of 16-bit values.
+        wav(&dir, "take01_cy_mic.wav", fmt(SampleFormat::F32), 4_800);
+        // Already converted: left alone.
+        wav(&dir, "take01_host_mic.wav", fmt(SampleFormat::I24), 4_800);
+        wav_to_flac(&dir, "take01_host_mic.wav", "take01_host_mic.flac").unwrap();
+        let mut done = convert_take(&dir);
+        done.sort();
+        assert_eq!(done, ["take01_bea_mic.wav", "take01_cy_mic.wav"]);
+        for n in ["take01_bea_mic", "take01_cy_mic"] {
+            verify_flac_of_wav(&dir, &format!("{n}.wav"), &format!("{n}.flac")).unwrap();
+            assert!(
+                dir.exists(&format!("{n}.wav")).unwrap(),
+                "{n}: the WAV is kept"
+            );
+        }
+        assert!(convert_take(&dir).is_empty(), "nothing left to convert");
+        let _ = std::fs::remove_dir_all(root.root());
+    }
+
+    #[test]
     fn keep_wav_false_deletes_only_after_a_verified_flac() {
         // Integer track: FLAC verified, WAV deleted, alignment still works.
         let root = temp("keep");
@@ -638,24 +681,52 @@ mod tests {
         assert_eq!(s.tracks.len(), 1);
         let _ = std::fs::remove_dir_all(root.root());
 
-        // Float track: no FLAC is possible, so the WAV must stay.
-        let root = temp("keep-f32");
-        let mut lib = library(&root);
-        let dir = lib.take_dir(TakeId(1)).unwrap().clone();
-        wav(&dir, "take01_host_mic.wav", fmt(SampleFormat::F32), 48_000);
-        timing_file(
-            &dir,
-            "take01_host_mic.timing.jsonl",
-            &["take01_host_mic.wav"],
-            None,
-        );
-        assert_eq!(recover_takes(&mut lib, &[1], DEVICE, false).len(), 1);
-        assert!(!dir.exists("take01_host_mic.flac").unwrap());
-        assert!(
-            dir.exists("take01_host_mic.wav").unwrap(),
-            "no verified FLAC, WAV kept"
-        );
-        let _ = std::fs::remove_dir_all(root.root());
+        // Float tracks (cast-4yhj): one of 16-bit values (a float device
+        // fed by a 16-bit microphone) becomes a 24-bit FLAC, its WAV deleted,
+        // and still aligns; one with a sample between 24-bit steps cannot be
+        // FLAC exactly, so its WAV must stay.
+        for flac in [true, false] {
+            let root = temp(&format!("keep-f32-{flac}"));
+            let mut lib = library(&root);
+            let dir = lib.take_dir(TakeId(1)).unwrap().clone();
+            let f = fmt(SampleFormat::F32);
+            let mut w = WavWriter::create(
+                dir.open("take01_host_mic.wav").unwrap(),
+                f,
+                WriterOptions::default(),
+            )
+            .unwrap();
+            let mut data: Vec<u8> = (0..48_000)
+                .flat_map(|i| ((((i % 200) - 100) * 100) as f32 / 32768.0).to_le_bytes())
+                .collect();
+            if !flac {
+                data[..4].copy_from_slice(&0.1f32.to_le_bytes());
+            }
+            w.write(&data).unwrap();
+            w.finalize().unwrap();
+            timing_file(
+                &dir,
+                "take01_host_mic.timing.jsonl",
+                &["take01_host_mic.wav"],
+                None,
+            );
+            assert_eq!(recover_takes(&mut lib, &[1], DEVICE, false).len(), 1);
+            assert_eq!(
+                dir.exists("take01_host_mic.flac").unwrap(),
+                flac,
+                "a FLAC only of exact values"
+            );
+            assert_eq!(
+                dir.exists("take01_host_mic.wav").unwrap(),
+                !flac,
+                "the WAV goes only after a verified FLAC"
+            );
+            if flac {
+                castcorder_align::align_take(&dir, &castcorder_align::AlignConfig::default())
+                    .expect("aligned from the FLAC");
+            }
+            let _ = std::fs::remove_dir_all(root.root());
+        }
 
         // A FLAC that does not match the WAV never authorises a delete.
         let root = temp("keep-bad");

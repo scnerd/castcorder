@@ -12,7 +12,8 @@
 //!   `<library>/<call>/takeNN/takeNN_<name>_mic.wav` with the crash-tolerant
 //!   [`WavWriter`] (header rewritten and synced every second). On take stop
 //!   the WAV is finalised and converted to FLAC beside it, verified (a 32-bit
-//!   float track stays WAV). Device loss ends the segment; the device is
+//!   float track only when every sample is a 24-bit value; else it stays
+//!   WAV). Device loss ends the segment; the device is
 //!   reopened every second, and a take still recording continues in
 //!   `takeNN_<name>_mic-seg2.wav` and so on.
 //! - `participant-live` (one per opened capture) pulls Opus frames and sends
@@ -669,8 +670,7 @@ fn run(
         info!(
             ?format,
             integer = format.sample_format != castcorder_port_capture::SampleFormat::F32,
-            flac = format.sample_format != castcorder_port_capture::SampleFormat::F32,
-            "host microphone open: negotiated format (S24LE, then S16LE, preferred; a float device stays WAV)"
+            "host microphone open: negotiated format (S24LE, then S16LE, preferred; a float device becomes FLAC only when every sample is a 24-bit value)"
         );
         let stop = Arc::new(AtomicBool::new(false));
         let live_thread = {
@@ -1262,7 +1262,8 @@ mod tests {
             ["take01_host_mic", "take01_host_mic-timing"],
             "{items:?}"
         );
-        // Integer formats become FLAC; a float device stays WAV.
+        // Integer formats become FLAC; a float device does when its samples
+        // are 24-bit values (cast-4yhj), so that is not asserted here.
         println!(
             "flac made: {}",
             files.contains(&"take01_host_mic.flac".to_string())
