@@ -8,6 +8,12 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The host now keeps FLAC copies of guests' tracks as well as its own, and a float recording
+  (such as a float microphone or a browser guest) is converted to FLAC too when that loses
+  nothing: every sample is checked against the WAV.
+
 ## [0.1.0] - 2026-11-28
 
 First release. Castcorder is a free app for recording podcasts: everyone talks over a live

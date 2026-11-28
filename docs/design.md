@@ -19,7 +19,7 @@ A free, open-source desktop app for recording podcasts, at `castcorder.app`. Par
 ## Recording
 
 - Tracks are raw: no echo cancellation, noise suppression, gain, or resampling. Capture uses shared mode with OS effects bypassed, at the device's configured format.
-- Audio is written as PCM/WAV to local disk on the highest-priority thread, then converted to FLAC after the take.
+- Audio is written as PCM/WAV to local disk on the highest-priority thread, then converted to FLAC after the take, read back and checked sample for sample. A 32-bit float track (a float capture device, every browser guest) converts too when every sample is exactly a 24-bit value, as capture that started as 16- or 24-bit integers is, and is stored as 24-bit FLAC of the same values; any other float track stays WAV, since FLAC holds integers (cast-4yhj). The host converts received guests' tracks the same way after aligning the take, keeping their WAVs, the verified items of the take manifest.
 - Each participant has one live source per kind and a set of recorded sources. A producer can record several microphones per participant (for example a backup beside the main mic).
 - Video recording is optional per call and independent of live video. Webcam only. Default is a real-time hardware encode at a visually lossless bitrate; camera-native passthrough and lossless are app-only profile options.
 - A device that cannot meet the recording profile reports that to the producer. No automatic fallback in v1.
