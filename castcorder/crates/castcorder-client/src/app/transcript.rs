@@ -7,6 +7,9 @@ use leptos::prelude::*;
 
 use super::Ui;
 
+/// A line as shown: who, what, and whether it is still a draft.
+type Said = (String, String, bool);
+
 #[component]
 pub(super) fn Transcript(ui: Ui) -> impl IntoView {
     let view = move || {
@@ -14,18 +17,17 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
         let drafts = ui.transcript_drafts.get();
         let query = ui.transcript_query.get();
         let total = lines.len();
-        let takes: Vec<(u32, Vec<(String, String, bool)>)> =
-            crate::transcript::view(&lines, &drafts, &query)
-                .into_iter()
-                .map(|(t, v)| {
-                    (
-                        t,
-                        v.into_iter()
-                            .map(|(l, draft)| (l.name.clone(), l.text.clone(), draft))
-                            .collect(),
-                    )
-                })
-                .collect();
+        let takes: Vec<(u32, Vec<Said>)> = crate::transcript::view(&lines, &drafts, &query)
+            .into_iter()
+            .map(|(t, v)| {
+                (
+                    t,
+                    v.into_iter()
+                        .map(|(l, draft)| (l.name.clone(), l.text.clone(), draft))
+                        .collect(),
+                )
+            })
+            .collect();
         let shown: usize = takes
             .iter()
             .map(|(_, v)| v.iter().filter(|l| !l.2).count())
