@@ -369,23 +369,81 @@ fn flac_round_trip_is_bit_exact_on_real_files() {
 }
 
 #[test]
-fn flac_is_not_applicable_to_float_and_the_wav_is_left_alone() {
-    let dir = temp_dir("flac-f32");
+fn a_float_track_of_24_bit_values_becomes_a_24_bit_flac_of_the_same_values() {
+    // Capture that started as integers (the generator's are 16-bit values
+    // over 32768, as a 16-bit microphone gives a float device), plus the
+    // 24-bit extremes and -0.0.
+    let dir = temp_dir("flac-f32-exact");
     let storage = FsStorage::new(&dir).unwrap();
     let format = fmt(SampleFormat::F32, 2);
-    let mut source = Generator::new(format, 1_000, Some(2_000));
-    record(
-        &mut source,
+    let mut source = Generator::new(format, 1_000, Some(20_000));
+    let mut w = WavWriter::create(
         storage.open("f.wav").unwrap(),
+        format,
         WriterOptions::default(),
     )
     .unwrap();
+    pump(&mut source, &mut w, None).unwrap();
+    let edges: Vec<u8> = [-1.0f32, 8_388_607.0 / 8_388_608.0, 1.0 / 8_388_608.0, -0.0]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .collect();
+    w.write(&edges).unwrap();
+    w.finalize().unwrap();
     let before = fs::read(dir.join("f.wav")).unwrap();
-    match wav_to_flac(&storage, "f.wav", "f.flac") {
-        Err(FlacError::NotApplicable(msg)) => assert!(msg.contains("float"), "{msg}"),
-        other => panic!("expected NotApplicable, got {other:?}"),
+    let report = wav_to_flac(&storage, "f.wav", "f.flac").unwrap();
+    assert_eq!(report.frames, 20_002);
+    let flac = fs::read(dir.join("f.flac")).unwrap();
+    let mut reader = claxon::FlacReader::new(std::io::Cursor::new(&flac)).unwrap();
+    assert_eq!(reader.streaminfo().bits_per_sample, 24);
+    let decoded: Vec<f32> = reader
+        .samples()
+        .map(|s| s.unwrap() as f32 / 8_388_608.0)
+        .collect();
+    let (_, wav) = read_data(&mut storage.open("f.wav").unwrap()).unwrap();
+    let want: Vec<f32> = wav
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect();
+    assert_eq!(decoded, want, "every sample the same value");
+    assert_eq!(
+        fs::read(dir.join("f.wav")).unwrap(),
+        before,
+        "WAV untouched"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_float_track_with_any_sample_between_24_bit_steps_stays_wav() {
+    let dir = temp_dir("flac-f32");
+    let storage = FsStorage::new(&dir).unwrap();
+    let format = fmt(SampleFormat::F32, 2);
+    // 24-bit values for the first several chunks, then one that is not
+    // (processed audio, a gain applied): nothing is kept, the WAV as it was.
+    for odd in [0.1f32, 1.0, f32::NAN, 0.5 / 8_388_608.0] {
+        let mut source = Generator::new(format, 1_000, Some(40_000));
+        let mut w = WavWriter::create(
+            storage.open("f.wav").unwrap(),
+            format,
+            WriterOptions::default(),
+        )
+        .unwrap();
+        pump(&mut source, &mut w, None).unwrap();
+        w.write(&[odd.to_le_bytes(), 0f32.to_le_bytes()].concat())
+            .unwrap();
+        w.finalize().unwrap();
+        let before = fs::read(dir.join("f.wav")).unwrap();
+        match wav_to_flac(&storage, "f.wav", "f.flac") {
+            Err(FlacError::NotApplicable(msg)) => {
+                assert!(msg.contains("float sample 80000 "), "{odd}: {msg}")
+            }
+            other => panic!("{odd}: expected NotApplicable, got {other:?}"),
+        }
+        assert!(!storage.exists("f.flac").unwrap(), "{odd}: no FLAC left");
+        assert_eq!(fs::read(dir.join("f.wav")).unwrap(), before);
     }
-    assert!(!storage.exists("f.flac").unwrap());
-    assert_eq!(fs::read(dir.join("f.wav")).unwrap(), before);
     let _ = fs::remove_dir_all(&dir);
 }

@@ -518,6 +518,9 @@ fn spawn_aligner(
                     }
                     Err(e) => warn!(take, error = %e, "take not aligned"),
                 }
+                // Every received track as FLAC too, beside its WAV
+                // (cast-4yhj); after alignment, so that is not delayed.
+                crate::local::convert_take(&dir);
             }
         }
     });
