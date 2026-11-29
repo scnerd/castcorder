@@ -117,6 +117,7 @@ import { joinFailChecks } from './lib/joinfail.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
 import { transcriptChecks } from './lib/transcript.mjs';
+import { flacCopyChecks } from './lib/flaccopy.mjs';
 import { devicesChecks } from './lib/devices.mjs';
 import { homeLinkChecks } from './lib/homelink.mjs';
 import { inCallChecks } from './lib/incall.mjs';
@@ -376,6 +377,7 @@ try {
   if (MODE !== 'fallback' && want('names')) await namesChecks();
   if (MODE !== 'fallback' && want('takeinfo')) await takeInfoChecks();
   if (MODE === 'chromium' && want('transcript')) await transcriptChecks();
+  if (MODE === 'chromium' && want('flaccopy')) await flacCopyChecks();
   if (MODE !== 'fallback' && want('rooms')) await roomsChecks();
   if (MODE !== 'fallback' && want('restart')) await hostRestartChecks();
   if ((FULL || MODE === 'firefox') && want('rejoin')) await rejoinChecks();
@@ -400,6 +402,7 @@ try {
   if (ctx.host6) ctx.host6.kill();
   if (ctx.host12) ctx.host12.kill();
   if (ctx.host13) ctx.host13.kill();
+  if (ctx.host14) ctx.host14.kill();
   if (ctx.host7) ctx.host7.kill();
   if (ctx.host8) ctx.host8.kill();
   if (ctx.rv8) ctx.rv8.kill();
@@ -426,6 +429,7 @@ if (ctx.host6) writeFileSync(join(RESULTS, 'host-takeinfo-' + MODE + '.log'), ct
 if (ctx.host13) writeFileSync(join(RESULTS, 'host-restart-' + MODE + '.log'), ctx.host13Log || '');
 if (ctx.host12) writeFileSync(join(RESULTS, 'host-transcript-' + MODE + '.log'), ctx.host12Log || '');
 if (ctx.host13) writeFileSync(join(RESULTS, 'host-mobile-' + MODE + '.log'), ctx.host13Log || '');
+if (ctx.host14) writeFileSync(join(RESULTS, 'host-flaccopy-' + MODE + '.log'), ctx.host14Log || '');
 if (!passed) {
   console.log('host log tail:');
   console.log(ctx.hostLog.split('\n').slice(-30).join('\n'));
