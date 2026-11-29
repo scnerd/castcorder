@@ -755,6 +755,41 @@ impl Running {
         &self.links
     }
 
+    /// A room's call secret (the one its call link and LAN link carry).
+    pub fn call_secret(&self, room: &str) -> Option<String> {
+        self.call_links
+            .secrets
+            .lock()
+            .ok()?
+            .rooms
+            .get(room)
+            .map(|s| s.encode())
+    }
+
+    /// The LAN links that join `room` (default room: no `?room=`): the LAN
+    /// page with the room's call secret in its fragment, which every joiner
+    /// shows, LAN or not. Empty if the room has no secret.
+    pub fn lan_join_links(&self, room: &str) -> Vec<String> {
+        let Some(secret) = self
+            .call_links
+            .secrets
+            .lock()
+            .ok()
+            .and_then(|s| s.rooms.get(room).map(|s| s.encode()))
+        else {
+            return vec![];
+        };
+        let query = if room == self.call_links.default_room() {
+            String::new()
+        } else {
+            format!("?room={room}")
+        };
+        self.links
+            .iter()
+            .map(|b| format!("{b}{query}#lan.{secret}"))
+            .collect()
+    }
+
     /// The call's UDP address.
     pub fn udp_addr(&self) -> SocketAddr {
         self.udp

@@ -97,6 +97,7 @@ fn a_guest_hears_the_host_machines_native_participant() {
     let body = serde_json::json!({
         "type": "offer",
         "sdp": offer,
+        "secret": host.call_secret("show").unwrap(),
         "proof": serde_json::from_str::<serde_json::Value>(
             &castcorder_link::wire::to_json(&proof)
         ).unwrap(),

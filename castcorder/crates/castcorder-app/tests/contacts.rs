@@ -74,6 +74,7 @@ fn offer(host: &Running, from: &Running) -> (u16, String) {
     let body = serde_json::json!({
         "type": "offer",
         "sdp": sdp,
+        "secret": host.call_secret("show").unwrap(),
         "proof": serde_json::from_str::<serde_json::Value>(
             &castcorder_link::wire::to_json(&proof)
         ).unwrap(),

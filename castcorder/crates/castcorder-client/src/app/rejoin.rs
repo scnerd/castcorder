@@ -181,13 +181,20 @@ fn this_page(room: &str) -> Option<(String, String)> {
             link.host.encode(),
             format!("{origin}{path}#{}", link.fragment()),
         )),
-        None => Some((
-            origin.clone(),
-            format!(
-                "{origin}{path}?room={}",
-                String::from(js_sys::encode_uri_component(room))
-            ),
-        )),
+        None => {
+            // A LAN page's fragment carries the room's call secret: keep it.
+            let frag = LAN_SECRET
+                .with(|l| l.borrow().clone())
+                .map(|s| format!("#lan.{s}"))
+                .unwrap_or_default();
+            Some((
+                origin.clone(),
+                format!(
+                    "{origin}{path}?room={}{frag}",
+                    String::from(js_sys::encode_uri_component(room))
+                ),
+            ))
+        }
     }
 }
 
@@ -271,13 +278,11 @@ fn merge(host: &str, st: &HostStatus) {
         {
             Some(i) => i,
             None => {
-                // A LAN host's page for that room is known; a call link
-                // only if the host sent it (a trusted device).
+                // A call link only if the host sent it (a trusted device).
+                // A LAN host's page cannot be rebuilt: joining it takes the
+                // room's call secret, which only its own link carries.
                 let url = if host.starts_with("http") {
-                    format!(
-                        "{host}/?room={}",
-                        String::from(js_sys::encode_uri_component(&rs.room))
-                    )
+                    continue;
                 } else if let Some(l) = rs.link.clone() {
                     l
                 } else {

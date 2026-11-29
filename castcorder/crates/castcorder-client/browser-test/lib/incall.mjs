@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check } from './helpers.mjs';
+import { sleep, waitFor, text, check, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 import { sampleTile } from './levels.mjs';
 
@@ -33,7 +33,7 @@ export async function inCallChecks() {
   });
   // Y speaks continuously (the test WAV; Firefox's fake tone is continuous too).
   const X = await openGuest('X', [], HTTP);
-  const Y = await openGuest('Y', ['--use-file-for-fake-audio-capture=' + INPUT_WAV], HTTPS);
+  const Y = await openGuest('Y', ['--use-file-for-fake-audio-capture=' + INPUT_WAV], withLan(HTTPS, LIB, 'incall-test'));
   for (const p of [X, Y]) await p.click('#join');
   const tiles = (p) => p.evaluate(() => [...document.querySelectorAll('#remote .tile')].map((t) => t.dataset.origin));
   const first = await waitFor(async () => {

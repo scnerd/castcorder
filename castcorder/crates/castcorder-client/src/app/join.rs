@@ -1011,6 +1011,11 @@ pub(super) async fn direct_offer(
     if let Some(p) = &ctx.password {
         set(&body, "password", p.as_str());
     }
+    // LAN changes how the guest is routed, not what it must show: the
+    // room's call secret, from the page's fragment.
+    if let Some(s) = LAN_SECRET.with(|l| l.borrow().clone()) {
+        set(&body, "secret", s.as_str());
+    }
     let init = object();
     set(&init, "method", "POST");
     // text/plain keeps the request "simple": no CORS preflight.
@@ -1077,6 +1082,12 @@ pub(super) async fn watch_host_link(ui: Ui) {
             .ok()
             .and_then(|v| v.as_string())
             .unwrap_or_default();
+        let lan_secret = string(&role, "lan_secret");
+        let lan = if lan.is_empty() || lan_secret.is_empty() {
+            lan
+        } else {
+            format!("{lan}#lan.{lan_secret}")
+        };
         let link = if rendezvous.is_empty() {
             lan
         } else {

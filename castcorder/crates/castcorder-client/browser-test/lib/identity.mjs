@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { waitFor, text, check, callDir } from './helpers.mjs';
+import { waitFor, text, check, callDir, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // Device identity (cast-p2f), chromium and firefox modes: a third, always-open
@@ -94,7 +94,7 @@ export async function identityChecks() {
       await w.close();
     }
   }, [UUID, HTTPS3 + '/offer']);
-  const M = await openGuest('M', [], HTTPS3, seedLegacyTrack);
+  const M = await openGuest('M', [], withLan(HTTPS3, LIB3, 'identity-test'), seedLegacyTrack);
   await M.click('#join');
   await waitFor(() => joined(M), 'M joined with its key', 30000);
   await waitFor(async () => /device alias bound/.test(ctx.host3Log), 'host bound M\x27s old id', 10000);
@@ -135,7 +135,7 @@ export async function identityChecks() {
 
   // N: another profile presenting the same old UUID: no takeover.
   const refusedBefore = count(/device alias binding refused/g);
-  const N = await openGuest('N', [], HTTPS3, withOldId(UUID));
+  const N = await openGuest('N', [], withLan(HTTPS3, LIB3, 'identity-test'), withOldId(UUID));
   await N.click('#join');
   await waitFor(() => joined(N), 'N joined', 30000);
   const r2 = room();
@@ -145,9 +145,10 @@ export async function identityChecks() {
     'a second profile presenting the same old UUID is refused the binding and enters as a new, untrusted device');
 
   // The impostor knows M's id but not M's key.
-  const I = await openGuest('I', [], HTTPS3, withOldId(mId));
-  const statuses = await I.evaluate(async (mId) => {
-    const post = async (body) => (await fetch('/offer?name=I', { method: 'POST', body: JSON.stringify(body) })).status;
+  const I = await openGuest('I', [], withLan(HTTPS3, LIB3, 'identity-test'), withOldId(mId));
+  const lanSecret = withLan('', LIB3, 'identity-test').slice('#lan.'.length);
+  const statuses = await I.evaluate(async ([mId, secret]) => {
+    const post = async (body) => (await fetch('/offer?name=I', { method: 'POST', body: JSON.stringify({ secret, ...body }) })).status;
     const sdp = 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n';
     const unsigned = await post({ type: 'offer', sdp, device: mId });
     // A correct signature (castcorder-link identity::offer_message, the
@@ -167,7 +168,7 @@ export async function identityChecks() {
     const b64 = (b) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     const ownKey = await post({ type: 'offer', sdp, device: mId, proof: { key: b64(key), ts, sig: b64(sig) } });
     return { unsigned, ownKey };
-  }, mId);
+  }, [mId, lanSecret]);
   check(statuses.unsigned === 403 && statuses.ownKey === 403,
     'an offer claiming M\x27s id without M\x27s key is refused (unsigned ' + statuses.unsigned + ', signed by another key ' + statuses.ownKey + ')');
   check(/offer not signed by a device key/.test(ctx.host3Log) && /claimed device id is not the fingerprint of the signing key/.test(ctx.host3Log),

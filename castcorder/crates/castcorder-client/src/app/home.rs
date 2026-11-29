@@ -39,6 +39,9 @@ struct HomeRoom {
     #[serde(default)]
     archived: bool,
     link: Option<String>,
+    /// The room's call secret, for the LAN link (`#lan.<secret>`).
+    #[serde(default)]
+    lan_secret: Option<String>,
     open: bool,
     locked: bool,
     password: bool,
@@ -297,9 +300,13 @@ fn room_link(r: &HomeRoom, lan: &[String]) -> String {
     if let Some(l) = &r.link {
         return l.clone();
     }
+    let frag = match r.lan_secret.as_deref() {
+        Some(s) if !s.is_empty() => format!("#lan.{s}"),
+        _ => String::new(),
+    };
     match lan.first() {
-        Some(base) if r.default => base.clone(),
-        Some(base) => format!("{base}?room={}", r.name),
+        Some(base) if r.default => format!("{base}{frag}"),
+        Some(base) => format!("{base}?room={}{frag}", r.name),
         None => String::new(),
     }
 }

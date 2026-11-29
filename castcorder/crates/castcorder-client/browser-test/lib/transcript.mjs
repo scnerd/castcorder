@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { ctx } from './ctx.mjs';
-import { waitFor, text, check } from './helpers.mjs';
+import { waitFor, text, check, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // The live transcript (cast-7hm.2, .3) end to end in Chromium, on a host of
@@ -67,7 +67,7 @@ export async function transcriptChecks() {
     });
   });
   const P = await openGuest('P', [], HTTP);
-  const G = await openGuest('G', ['--use-file-for-fake-audio-capture=' + WAV], HTTPS);
+  const G = await openGuest('G', ['--use-file-for-fake-audio-capture=' + WAV], withLan(HTTPS, LIB, 'transcript-test'));
   for (const p of [P, G]) await p.click('#join');
   await waitFor(async () => P.isEnabled('#take-start'), 'P can start a take', 30000);
   await waitFor(async () => (await text(G, '#participant')).length > 0, 'G joined', 30000);
