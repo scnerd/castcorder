@@ -107,7 +107,7 @@ fn main() {
     println!("    {}", running.producer_url());
     println!();
     println!("  Guests on the same network open (accept the certificate warning once):");
-    for l in running.lan_join_links(&running.room()) {
+    for l in running.lan_join_links(running.room()) {
         println!("    {l}");
     }
     println!();
