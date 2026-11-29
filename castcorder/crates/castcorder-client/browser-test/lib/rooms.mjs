@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, callDirs, opfsNames, readOpfs, personAction, unfold } from './helpers.mjs';
+import { sleep, waitFor, text, check, callDirs, opfsNames, readOpfs, personAction, unfold, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // Rooms and calls (cast-brj), chromium and firefox, on a fourth host whose
@@ -321,7 +321,8 @@ export async function roomsChecks() {
 
   // Kicked: G joins main-show, records, and is kicked mid-take; its
   // sync-only connection is refused and the take stays on the device.
-  await G.goto(G.url().replace('room=' + ROOM, 'room=main-show'));
+  // Another room, another call secret.
+  await G.goto(withLan(G.url().split('#')[0].replace('room=' + ROOM, 'room=main-show'), LIB, 'main-show'));
   await G.evaluate(() => { window.__castcorderHoldSync = true; });
   await G.click('#join');
   await waitFor(async () => (await text(G, '#state')) === 'connected', 'G joins main-show', 40000);
