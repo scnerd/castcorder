@@ -13,6 +13,8 @@ moves them under the new version (docs/release.md).
 - The host now keeps FLAC copies of guests' tracks as well as its own, and a float recording
   (such as a float microphone or a browser guest) is converted to FLAC too when that loses
   nothing: every sample is checked against the WAV.
+- Guests using the app send each recording first as a compact 24-bit FLAC, so the host can use a
+  take long before the full-quality original WAV, which follows it, has arrived.
 
 ## [0.1.0] - 2026-11-28
 
