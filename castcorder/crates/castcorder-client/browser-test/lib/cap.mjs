@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, check, decoding, audioRising, json, videoFrom } from './helpers.mjs';
+import { sleep, waitFor, check, decoding, audioRising, json, videoFrom, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // The low layer through real browsers (cast-riw, cast-18o), chromium and
@@ -38,8 +38,8 @@ export async function capChecks() {
   });
   // Display names with a dash: the stream ids carry only letters and digits
   // ("PatLee"), the tiles show the names as given (host Event::Participants).
-  const P = await openGuest('P', [], HTTPS4, undefined, 'Pat-Lee');
-  const Q = await openGuest('Q', [], HTTPS4, undefined, 'Quinn-Ray');
+  const P = await openGuest('P', [], withLan(HTTPS4, LIB4, 'cap-test'), undefined, 'Pat-Lee');
+  const Q = await openGuest('Q', [], withLan(HTTPS4, LIB4, 'cap-test'), undefined, 'Quinn-Ray');
   for (const p of [P, Q]) await p.click('#join');
   const layerLines = (rx, origin) => ctx.host4Log.split('\n')
     .filter((l) => l.includes('video layer chosen') && l.includes('device=' + rx + ' ') && l.includes('origin=' + origin + ' '));

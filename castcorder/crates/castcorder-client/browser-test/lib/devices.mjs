@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, callDir, noErrors, audioRising, parseTiming } from './helpers.mjs';
+import { sleep, waitFor, text, check, callDir, noErrors, audioRising, parseTiming, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // Device selection (cast-94c) on a host of its own. Chromium's fake devices
@@ -60,7 +60,7 @@ export async function devicesChecks() {
   // it (cast-n1s: the command was lost and the take's first segment held
   // almost no audio).
   const slowWorker = (c) => c.route('**/worker_bg.wasm', async (r) => { await sleep(2500); await r.continue(); });
-  const Y = await openGuest('Y', [], HTTPS9, slowWorker);
+  const Y = await openGuest('Y', [], withLan(HTTPS9, LIB, ROOM), slowWorker);
   const chosen = (p, sel) => p.evaluate((s) => { const e = document.querySelector(s); return e ? e.options[e.selectedIndex].textContent : null; }, sel);
   const options = (p, sel) => p.evaluate((s) => [...document.querySelectorAll(s + ' option')].map((o) => o.textContent), sel);
   const firefox = MODE === 'firefox';

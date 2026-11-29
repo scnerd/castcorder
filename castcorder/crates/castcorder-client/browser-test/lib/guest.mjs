@@ -76,7 +76,9 @@ export async function openGuest(name, extraArgs, base, setup, display = name, qu
   const page = await ctx.newPage();
   page.on('console', (m) => logs[name].push(m.text()));
   page.on('pageerror', (e) => logs[name].push('[pageerror] ' + e.message));
-  await page.goto(base + '/?name=' + encodeURIComponent(display) + query);
+  // `base` may end in `#lan.<secret>` (see withLan): the fragment goes last.
+  const [origin, frag] = base.split('#');
+  await page.goto(origin + '/?name=' + encodeURIComponent(display) + query + (frag && !query.includes('#') ? '#' + frag : ''));
   await page.waitForSelector('#join');
   return page;
 }

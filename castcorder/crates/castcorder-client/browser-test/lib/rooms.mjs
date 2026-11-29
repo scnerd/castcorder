@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, callDirs, opfsNames, readOpfs, personAction, unfold } from './helpers.mjs';
+import { sleep, waitFor, text, check, callDirs, opfsNames, readOpfs, personAction, unfold, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // Rooms and calls (cast-brj), chromium and firefox, on a fourth host whose
@@ -67,7 +67,7 @@ export async function roomsChecks() {
   check((await card.locator('.call-row').count()) === 0 && (await text(P, '#rooms li[data-room="' + ROOM + '"] .next-call')).includes('starts a new call'),
     'a new room has no calls yet; joining starts one');
   const link = (await card.locator('.room-link').textContent()).trim();
-  check(link.startsWith(HTTPS7) && link.endsWith('?room=' + ROOM), 'the room\x27s LAN call link names the room: ' + link);
+  check(link.startsWith(HTTPS7) && new RegExp('\\?room=' + ROOM + '#lan\\.\\S+$').test(link), 'the room\x27s LAN call link names the room: ' + link);
   await card.locator('.copy-room-link').click();
   await waitFor(async () => (await card.locator('.copy-room-link').textContent()).includes('Copied'), 'Copy says copied', 5000);
   if (MODE !== 'firefox') {
@@ -75,7 +75,7 @@ export async function roomsChecks() {
   }
 
   // A guest opens the link while the room is not live: the waiting lobby.
-  const G = await openGuest('G', [], link.replace(/\/?\?room=.*$/, ''), undefined, 'Gil', '&room=' + ROOM);
+  const G = await openGuest('G', [], link.replace(/\/?\?room=[^#]*/, ''), undefined, 'Gil', '&room=' + ROOM);
   await G.click('#join');
   await waitFor(async () => (await text(G, '#state')).includes('waiting for the host or a producer'), 'G waits in the lobby', 20000);
   check(true, 'a guest opening a room that is not live waits in the lobby');
@@ -321,7 +321,8 @@ export async function roomsChecks() {
 
   // Kicked: G joins main-show, records, and is kicked mid-take; its
   // sync-only connection is refused and the take stays on the device.
-  await G.goto(G.url().replace('room=' + ROOM, 'room=main-show'));
+  // Another room, another call secret.
+  await G.goto(withLan(G.url().split('#')[0].replace('room=' + ROOM, 'room=main-show'), LIB, 'main-show'));
   await G.evaluate(() => { window.__castcorderHoldSync = true; });
   await G.click('#join');
   await waitFor(async () => (await text(G, '#state')) === 'connected', 'G joins main-show', 40000);
