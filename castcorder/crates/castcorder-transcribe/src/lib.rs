@@ -97,7 +97,7 @@ const NO_SPEECH: f32 = 0.6;
 /// default); a loop is retried at 0.2, 0.4, ... up to 1.0.
 const TEMPERATURE_STEP: f32 = 0.2;
 /// A decode whose token entropy is under this is a loop (whisper.cpp's
-/// default, the same as OpenAI's compression ratio check of 2.4).
+/// default). A backstop only: the encoder's full window stops most loops.
 const REPETITION_ENTROPY: f32 = 2.4;
 /// Average log probability under which whisper.cpp would also retry warmer:
 /// set so low it never fires, so only a loop causes a retry.
@@ -238,10 +238,9 @@ impl Whisper {
         p.set_print_realtime(false);
         p.set_print_special(false);
         p.set_print_timestamps(false);
-        // Encoder frames are 50 a second: no need to run all 30 s of them
-        // for a short utterance (much faster; a little padding for safety).
-        let secs = audio.len() as f32 / SAMPLE_RATE as f32;
-        p.set_audio_ctx(((secs * 50.0) as i32 + 64).min(1500));
+        // The encoder always runs its whole 30 s window (no `set_audio_ctx`):
+        // the model was trained on nothing else, and a shorter one makes it loop
+        // and miss words.
         let state = &mut self.inner.as_mut().ok_or("the model is closed")?.0;
         state
             .full(p, audio)
