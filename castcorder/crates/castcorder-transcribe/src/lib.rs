@@ -271,8 +271,9 @@ fn words(text: &str) -> Vec<String> {
 
 /// Collapse a phrase the model repeats in a loop (greedy decoding at
 /// temperature 0 can get stuck: "Thank you. Thank you. Thank you. ...") to one
-/// occurrence. A run of the same 1..=12 words is only a loop from 3 repeats on
-/// (or 2 for 3 words or more, which people do not say twice by accident).
+/// occurrence. A run of the same 1..=12 words is only a loop from 3 repeats on:
+/// people do say a phrase twice on purpose ("I think so. I think so."), and a
+/// wrong guess here deletes what they said.
 fn squash_text(text: &str) -> String {
     let toks: Vec<&str> = text.split_whitespace().collect();
     let keys: Vec<String> = toks.iter().map(|w| words(w).concat()).collect();
@@ -287,7 +288,7 @@ fn squash_text(text: &str) -> String {
             {
                 reps += 1;
             }
-            if reps >= if n >= 3 { 2 } else { 3 } {
+            if reps >= 3 {
                 out.extend(&toks[i..i + n]);
                 i += reps * n;
                 skipped = true;
@@ -302,18 +303,30 @@ fn squash_text(text: &str) -> String {
     out.join(" ")
 }
 
-/// Loops within a segment collapsed, and a segment that says what the one
-/// before it said dropped (its time joins the earlier one).
+/// Loops within a segment collapsed, and a run of three or more segments that
+/// all say the same thing reduced to one (its time spans the run). Two in a
+/// row stay: people do repeat themselves ("Yes. Yes.").
 fn squash_repeats(segs: Vec<Segment>) -> Vec<Segment> {
-    let mut out: Vec<Segment> = Vec::new();
+    // Each kept segment with the segments that said the same, in a row.
+    let mut runs: Vec<(Segment, Vec<Segment>)> = Vec::new();
     for mut s in segs {
         s.text = squash_text(&s.text);
         if s.text.is_empty() {
             continue;
         }
-        match out.last_mut() {
-            Some(prev) if words(&prev.text) == words(&s.text) => prev.end_ms = s.end_ms,
-            _ => out.push(s),
+        match runs.last_mut() {
+            Some((first, rest)) if words(&first.text) == words(&s.text) => rest.push(s),
+            _ => runs.push((s, Vec::new())),
+        }
+    }
+    let mut out = Vec::new();
+    for (mut first, rest) in runs {
+        if rest.len() >= 2 {
+            first.end_ms = rest.last().map_or(first.end_ms, |l| l.end_ms);
+            out.push(first);
+        } else {
+            out.push(first);
+            out.extend(rest);
         }
     }
     out
@@ -331,11 +344,15 @@ mod tests {
         );
         assert_eq!(squash_text("No no no no no way"), "No way");
         assert_eq!(
-            squash_text("Well, I think so. I think so. Maybe."),
+            squash_text("Well, I think so. I think so. I think so. Maybe."),
             "Well, I think so. Maybe."
         );
         // Said twice on purpose, or just a stutter: untouched.
         assert_eq!(squash_text("very very good"), "very very good");
+        assert_eq!(
+            squash_text("Well, I think so. I think so. Maybe."),
+            "Well, I think so. I think so. Maybe."
+        );
         assert_eq!(
             squash_text("Hello there, welcome back"),
             "Hello there, welcome back"
@@ -343,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_repeating_the_one_before_is_dropped() {
+    fn a_run_of_three_identical_segments_becomes_one() {
         let seg = |a, b, t: &str| Segment {
             start_ms: a,
             end_ms: b,
@@ -357,6 +374,9 @@ mod tests {
         ]);
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].start_ms, got[0].end_ms), (0, 3000));
+        // Twice in a row is the speaker, not a loop.
+        let two = squash_repeats(vec![seg(0, 1000, "Yes."), seg(1000, 2000, "yes")]);
+        assert_eq!(two.len(), 2);
     }
     #[test]
     fn the_gpu_model_is_tried_first_and_either_rather_than_none() {
