@@ -311,6 +311,11 @@ fn run(udp: UdpSocket, host: &str, port: u16, kind: Kind, roots: &Arc<rustls::Ro
         }
         if taken > 0 {
             let _ = udp.set_nonblocking(false);
+            // Put the receive timeout back: on Windows switching a socket
+            // back to blocking mode can drop it, and then the next wait for a
+            // datagram never ends, so no stream is read until one arrives
+            // (the replies of a quiet client stall; cast-xl14).
+            let _ = udp.set_read_timeout(Some(POLL));
         }
         // Each stream -> datagrams to its client.
         let mut gone: Vec<SocketAddr> = vec![];
