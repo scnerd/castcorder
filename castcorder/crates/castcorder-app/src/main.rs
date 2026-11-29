@@ -281,7 +281,16 @@ fn setup(app: &AppHandle, args: &AppArgs) {
                 open_link(&nav, u.as_str());
                 return false;
             }
-            true
+            // Only this host's own pages (and the app's error page) load
+            // here: nothing a link or a contact sends may replace the home.
+            let ok = u.scheme() == "tauri"
+                || u.as_str().starts_with("http://tauri.localhost")
+                || u.as_str().starts_with("https://tauri.localhost")
+                || nav.state::<Shell>().host.page_allowed(u.as_str());
+            if !ok {
+                tracing::warn!(url = %u, "navigation refused: not this host or its rendezvous");
+            }
+            ok
         })
         // The home's "Report a bug" link opens GitHub in the system browser.
         .on_new_window(|u, _| {
@@ -611,6 +620,12 @@ fn open_link(app: &AppHandle, link: &str) {
 /// Show `url` in the call window (made if needed), or load it hidden.
 fn call_window(app: &AppHandle, url: &str, visible: bool) {
     let Ok(parsed) = url.parse() else { return };
+    // Only this host's own pages or the configured rendezvous' (a deep link,
+    // an invite or a remembered link may name anything).
+    if !app.state::<Shell>().host.page_allowed(url) {
+        tracing::warn!(url = %url, "not opening a page that is neither this host nor its rendezvous");
+        return;
+    }
     if let Some(w) = app.get_webview_window(CALL) {
         let _ = w.navigate(parsed);
         if visible {
@@ -621,8 +636,14 @@ fn call_window(app: &AppHandle, url: &str, visible: bool) {
     // Links the window to this install's person on the project's pages
     // (cast-40e.7), so the app joins its person's rooms as a producer.
     let script = app.state::<Shell>().host.call_window_script();
+    let nav = app.clone();
     if let Err(e) = WebviewWindowBuilder::new(app, CALL, WebviewUrl::External(parsed))
         .initialization_script(&script)
+        .on_navigation(move |u| {
+            // A page in the window (a link, a redirect) may not take it to
+            // another site either.
+            nav.state::<Shell>().host.page_allowed(u.as_str())
+        })
         .title("Castcorder call")
         .inner_size(1100.0, 760.0)
         .visible(visible)
