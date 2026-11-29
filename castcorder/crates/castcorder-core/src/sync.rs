@@ -35,15 +35,27 @@ impl SyncConfig {
     }
 }
 
+/// The name suffix of an audio track's original WAV when its FLAC copy is
+/// offered first under the track's own name (cast-4yhj: an app guest's float
+/// track as 24-bit FLAC, then the WAV itself).
+pub const ORIGINAL: &str = "-original";
+
+/// Whether `offer` is such an original ([`ORIGINAL`]).
+pub fn is_original(offer: &TrackOffer) -> bool {
+    offer.kind == SourceKind::Audio && offer.format == "wav" && offer.name.ends_with(ORIGINAL)
+}
+
 /// The one ordering rule of the outbox: audio, then video, then logs; oldest take first
-/// (then by name, for determinism). Smaller sorts first.
-pub fn sync_order(offer: &TrackOffer) -> (u8, u32, String) {
+/// (then by name, for determinism). Smaller sorts first. Originals whose FLAC
+/// copy went first ([`ORIGINAL`]) come after all other audio: every take is
+/// usable on the host before any original is sent.
+pub fn sync_order(offer: &TrackOffer) -> (u8, bool, u32, String) {
     let kind = match offer.kind {
         SourceKind::Audio => 0,
         SourceKind::Video => 1,
         SourceKind::Log => 2,
     };
-    (kind, offer.take.0, offer.name.clone())
+    (kind, is_original(offer), offer.take.0, offer.name.clone())
 }
 
 /// Lowercase hex of a root, for logs and manifests.
@@ -93,5 +105,29 @@ mod tests {
         v.sort_by_key(sync_order);
         let names: Vec<&str> = v.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(names, ["a", "v", "log-0", "log-1"]);
+    }
+
+    #[test]
+    fn originals_whose_flac_went_first_follow_all_other_audio() {
+        let flac = |take, name: &str| TrackOffer {
+            format: "flac".into(),
+            ..offer(SourceKind::Audio, take, name)
+        };
+        let mut v = [
+            offer(SourceKind::Audio, 1, "t1-original"),
+            flac(1, "t1"),
+            offer(SourceKind::Audio, 1, "t1-timing"),
+            offer(SourceKind::Audio, 2, "t2-original"),
+            flac(2, "t2"),
+            offer(SourceKind::Video, 1, "v1"),
+        ];
+        v.sort_by_key(sync_order);
+        let names: Vec<&str> = v.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["t1", "t1-timing", "t2", "t1-original", "t2-original", "v1"]
+        );
+        // Only a WAV named so is an original.
+        assert!(!is_original(&flac(1, "x-original")));
     }
 }

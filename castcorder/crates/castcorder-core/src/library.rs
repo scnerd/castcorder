@@ -295,6 +295,16 @@ fn sidecars(file: &str) -> [String; 2] {
     [format!("{file}.obao"), format!("{file}.journal")]
 }
 
+/// The largest track a device may offer (bytes). Four hours of 4K video is
+/// well under it; it keeps a made-up size from sizing allocations.
+pub const MAX_TRACK_BYTES: u64 = 256 << 30;
+
+/// The highest take number a track may name.
+pub const MAX_TAKE: u32 = 999;
+
+/// The most tracks one device may have in one take's manifest.
+pub const MAX_ENTRIES_PER_DEVICE: usize = 256;
+
 /// The list of devices admitted to a call, in its directory.
 pub const MEMBERS: &str = "devices.jsonl";
 
@@ -512,6 +522,17 @@ impl<S: Storage> Library<S> {
                 "offer needs a take (logs: take 0), a device and a name",
             ));
         }
+        // The offer is a guest's word: bound it before it sizes anything.
+        let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidInput, why);
+        if offer.size > MAX_TRACK_BYTES {
+            return Err(invalid(format!(
+                "track is larger than the {MAX_TRACK_BYTES} bytes a track may have"
+            )));
+        }
+        if offer.take.0 > MAX_TAKE {
+            return Err(invalid(format!("take {} is out of range", offer.take.0)));
+        }
+        let free = self.dir.free_space().ok();
         let t = self.take(offer.take)?;
         let key = (offer.device.clone(), offer.name.clone());
         if let Some(e) = t.entries.get(&key) {
@@ -525,6 +546,16 @@ impl<S: Storage> Library<S> {
                 io::ErrorKind::InvalidInput,
                 "track offered again with different contents",
             ));
+        }
+        if free.is_some_and(|f| offer.size > f) {
+            return Err(invalid(
+                "the host does not have room for a track that size".into(),
+            ));
+        }
+        if t.entries.keys().filter(|(d, _)| *d == offer.device).count() >= MAX_ENTRIES_PER_DEVICE {
+            return Err(invalid(format!(
+                "a device may have {MAX_ENTRIES_PER_DEVICE} tracks in a take"
+            )));
         }
         let who = crate::names::file_slug(participant, 32, "guest");
         let src = clean(&offer.source.0, 32, "src");
@@ -847,13 +878,21 @@ fn call_order(call: &str) -> (String, u32) {
     (call.into(), 1)
 }
 
-/// The queue order: audio, video, logs; within each, oldest call, then
-/// oldest take, then name (see [`sync_order`]).
-type QueueKey = (u8, (String, u32), u32, String, Option<String>);
+/// The queue order: audio, video, logs; within each, originals whose FLAC
+/// copy is offered too last, then oldest call, then oldest take, then name
+/// (see [`sync_order`]).
+type QueueKey = (u8, bool, (String, u32), u32, String, Option<String>);
 
 fn queue_key(call_id: &str, key: Option<&str>, offer: &TrackOffer) -> QueueKey {
-    let (kind, take, name) = sync_order(offer);
-    (kind, call_order(call_id), take, name, key.map(String::from))
+    let (kind, original, take, name) = sync_order(offer);
+    (
+        kind,
+        original,
+        call_order(call_id),
+        take,
+        name,
+        key.map(String::from),
+    )
 }
 
 struct Pull<F: StorageFile> {
@@ -1069,7 +1108,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             let Some(offer) = self.queue.remove(&next) else {
                 break;
             };
-            let call = next.4;
+            let call = next.5;
             let take = offer.take;
             let Ok(lib) = library_of(libs, call.as_deref()) else {
                 warn!(call = ?call, device = %offer.device, track = %offer.name,

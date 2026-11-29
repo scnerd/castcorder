@@ -75,9 +75,44 @@ pub fn f32_as_i24(x: f32) -> Option<i32> {
     (v.fract() == 0.0 && (-8_388_608.0..=8_388_607.0).contains(&v)).then_some(v as i32)
 }
 
-/// The samples of `data` as `i32`; for float, as 24-bit values (`Err`: the
-/// index of the first float sample that is not one).
-fn decode_samples(data: &[u8], format: SampleFormat) -> Result<Vec<i32>, usize> {
+/// `x` as the nearest 24-bit sample, if it is a number in [-1, 1]: within
+/// half a 24-bit step (2^-24, about -144 dBFS) of `x`, or a whole step at
+/// full scale, +1.0 (a clipped capture's peak), which 24 bits stop one step
+/// short of.
+pub fn f32_near_i24(x: f32) -> Option<i32> {
+    let v = (x * 8_388_608.0).round();
+    if v == 8_388_608.0 {
+        return Some(8_388_607);
+    }
+    (-8_388_608.0..=8_388_607.0)
+        .contains(&v)
+        .then_some(v as i32)
+}
+
+/// How a 32-bit float track's samples become FLAC's 24-bit ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Floats {
+    /// Only if every sample is exactly a 24-bit value ([`f32_as_i24`]): the
+    /// FLAC holds the same values.
+    Exact,
+    /// Each as the nearest 24-bit value ([`f32_near_i24`], cast-4yhj): the
+    /// FLAC is within half a 24-bit step of the float, a copy that is quick
+    /// to send while the WAV itself follows.
+    Nearest24,
+}
+
+impl Floats {
+    fn convert(self, x: f32) -> Option<i32> {
+        match self {
+            Floats::Exact => f32_as_i24(x),
+            Floats::Nearest24 => f32_near_i24(x),
+        }
+    }
+}
+
+/// The samples of `data` as `i32`; for float, as 24-bit values by `floats`
+/// (`Err`: the index of the first float sample that has none).
+fn decode_samples(data: &[u8], format: SampleFormat, floats: Floats) -> Result<Vec<i32>, usize> {
     Ok(match format {
         SampleFormat::I16 => data
             .as_chunks::<2>()
@@ -95,7 +130,7 @@ fn decode_samples(data: &[u8], format: SampleFormat) -> Result<Vec<i32>, usize> 
             let f = data.as_chunks::<4>().0;
             let mut out = Vec::with_capacity(f.len());
             for (i, c) in f.iter().enumerate() {
-                out.push(f32_as_i24(f32::from_le_bytes(*c)).ok_or(i)?);
+                out.push(floats.convert(f32::from_le_bytes(*c)).ok_or(i)?);
             }
             out
         }
@@ -228,10 +263,11 @@ struct WavSamples<F: StorageFile> {
     raw: Vec<u8>,
     /// Samples handed out so far.
     done: u64,
+    floats: Floats,
 }
 
 impl<F: StorageFile> WavSamples<F> {
-    fn new(file: F, info: &WavInfo) -> Self {
+    fn new(file: F, info: &WavInfo, floats: Floats) -> Self {
         let fb = info.format.frame_bytes() as u64;
         let n = info.data_len_header.min(info.data_len_on_disk());
         Self {
@@ -241,6 +277,7 @@ impl<F: StorageFile> WavSamples<F> {
             format: info.format.sample_format,
             raw: Vec::new(),
             done: 0,
+            floats,
         }
     }
 
@@ -253,10 +290,14 @@ impl<F: StorageFile> WavSamples<F> {
         read_exact_at(&mut self.file, self.pos, &mut self.raw)?;
         self.pos += bytes as u64;
         out.clear();
-        let samples = decode_samples(&self.raw, self.format).map_err(|i| {
+        let samples = decode_samples(&self.raw, self.format, self.floats).map_err(|i| {
             FlacError::NotApplicable(format!(
-                "float sample {} is not a 24-bit value; FLAC holds integers, so the WAV is kept as is",
-                self.done + i as u64
+                "float sample {} is not {}; FLAC holds integers, so the WAV is kept as is",
+                self.done + i as u64,
+                match self.floats {
+                    Floats::Exact => "a 24-bit value",
+                    Floats::Nearest24 => "a number in [-1, 1]",
+                }
             ))
         })?;
         self.done += samples.len() as u64;
@@ -273,41 +314,12 @@ pub fn verify_flac_of_wav<S: Storage>(
     wav_name: &str,
     flac_name: &str,
 ) -> Result<(), FlacError> {
-    let mut wav = storage.open(wav_name)?;
-    let info = read_info(&mut wav)?;
-    let mut want = WavSamples::new(wav, &info);
-    let mut reader = open_flac(storage.open(flac_name)?)?;
-    let fmt = flac_format(&reader.streaminfo())?;
-    if fmt != flac_of(info.format) {
-        return Err(FlacError::Verify(format!(
-            "format {fmt:?}, WAV is {:?}",
-            info.format
-        )));
-    }
-    let max = CHUNK_FRAMES * usize::from(info.format.channels);
-    let mut chunk = Vec::new();
-    let (mut at, mut n) = (0usize, 0usize);
-    for s in reader.samples() {
-        let s = s.map_err(|e| FlacError::Verify(format!("decode: {e}")))?;
-        if at == chunk.len() {
-            want.next_chunk(&mut chunk, max)?;
-            at = 0;
-        }
-        if chunk.get(at) != Some(&s) {
-            return Err(FlacError::Verify(format!("sample {n} differs")));
-        }
-        at += 1;
-        n += 1;
-    }
-    if at != chunk.len() {
-        return Err(FlacError::Verify(format!("FLAC has only {n} samples")));
-    }
-    want.next_chunk(&mut chunk, 1)?;
-    if !chunk.is_empty() {
-        return Err(FlacError::Verify(format!(
-            "FLAC has {n} samples, the WAV has more"
-        )));
-    }
+    let mut check = FlacCheck::start(
+        storage.open(wav_name)?,
+        storage.open(flac_name)?,
+        Floats::Exact,
+    )?;
+    while !check.step()? {}
     Ok(())
 }
 
@@ -326,48 +338,150 @@ pub fn wav_to_flac<S: Storage>(
     wav_name: &str,
     flac_name: &str,
 ) -> Result<FlacReport, FlacError> {
-    let mut wav = storage.open(wav_name)?;
-    let info = read_info(&mut wav)?;
-    let format = info.format;
-    let bits = match flac_of(format).sample_format {
-        SampleFormat::I16 => 16usize,
-        _ => 24,
+    let run = || -> Result<FlacReport, FlacError> {
+        let mut conv = WavToFlac::start(
+            storage.open(wav_name)?,
+            storage.open(flac_name)?,
+            Floats::Exact,
+        )?;
+        let report = loop {
+            if let Some(r) = conv.step()? {
+                break r;
+            }
+        };
+        drop(conv);
+        verify_flac_of_wav(storage, wav_name, flac_name)?;
+        Ok(report)
     };
-    let channels = usize::from(format.channels);
-    let mut src = WavSamples::new(wav, &info);
-    let mut out = FlacWriter::create(
-        storage.open(flac_name)?,
-        channels,
-        bits,
-        format.sample_rate,
-        &[],
-    )?;
-    let mut chunk = Vec::new();
-    let report = loop {
-        if let Err(e) = src.next_chunk(&mut chunk, CHUNK_FRAMES * channels) {
-            let _ = storage.remove(flac_name);
-            return Err(e);
-        }
-        if chunk.is_empty() {
-            break out.finish();
-        }
-        if let Err(e) = out.push(&chunk) {
-            let _ = storage.remove(flac_name);
-            return Err(e);
-        }
-    };
-    let report = match report {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = storage.remove(flac_name);
-            return Err(e);
-        }
-    };
-    if let Err(e) = verify_flac_of_wav(storage, wav_name, flac_name) {
+    run().inspect_err(|_| {
         let _ = storage.remove(flac_name);
-        return Err(e);
+    })
+}
+
+/// A WAV track becoming FLAC a step at a time ([`WavToFlac::step`]: about a
+/// third of a second of stereo audio each), so a caller that must stay
+/// responsive (the browser's storage worker, which also records) can yield
+/// between steps. On an error the FLAC file holds a partial stream: the
+/// caller removes it. Check the result with [`FlacCheck`].
+pub struct WavToFlac<R: StorageFile, W: StorageFile> {
+    src: WavSamples<R>,
+    out: Option<FlacWriter<W>>,
+    chunk: Vec<i32>,
+    max: usize,
+}
+
+impl<R: StorageFile, W: StorageFile> WavToFlac<R, W> {
+    /// Read `wav`'s header and start the FLAC in `flac` (its content is
+    /// discarded); float samples become 24-bit by `floats`.
+    pub fn start(mut wav: R, flac: W, floats: Floats) -> Result<Self, FlacError> {
+        let info = read_info(&mut wav)?;
+        let format = flac_of(info.format);
+        let bits = match format.sample_format {
+            SampleFormat::I16 => 16usize,
+            _ => 24,
+        };
+        let channels = usize::from(format.channels);
+        let out = FlacWriter::create(flac, channels, bits, format.sample_rate, &[])?;
+        Ok(Self {
+            src: WavSamples::new(wav, &info, floats),
+            out: Some(out),
+            chunk: Vec::new(),
+            max: CHUNK_FRAMES * channels,
+        })
     }
-    Ok(report)
+
+    /// Encode the next chunk; at the end, finish the FLAC and report it.
+    pub fn step(&mut self) -> Result<Option<FlacReport>, FlacError> {
+        let Some(out) = self.out.as_mut() else {
+            return Err(FlacError::Encode("already finished".into()));
+        };
+        self.src.next_chunk(&mut self.chunk, self.max)?;
+        if self.chunk.is_empty() {
+            let out = self.out.take().expect("checked above");
+            return out.finish().map(Some);
+        }
+        out.push(&self.chunk)?;
+        Ok(None)
+    }
+}
+
+/// A FLAC file checked against its WAV a step at a time
+/// ([`FlacCheck::step`]): format and every sample, the float samples as
+/// `floats` makes them.
+pub struct FlacCheck<R: StorageFile, Q: StorageFile> {
+    want: WavSamples<R>,
+    reader: claxon::FlacReader<FileReader<Q>>,
+    chunk: Vec<i32>,
+    at: usize,
+    n: u64,
+    max: usize,
+    block: Vec<i32>,
+}
+
+impl<R: StorageFile, Q: StorageFile> FlacCheck<R, Q> {
+    /// Read both headers; a FLAC of another format fails here.
+    pub fn start(mut wav: R, flac: Q, floats: Floats) -> Result<Self, FlacError> {
+        let info = read_info(&mut wav)?;
+        let reader = open_flac(flac)?;
+        let fmt = flac_format(&reader.streaminfo())?;
+        if fmt != flac_of(info.format) {
+            return Err(FlacError::Verify(format!(
+                "format {fmt:?}, WAV is {:?}",
+                info.format
+            )));
+        }
+        Ok(Self {
+            want: WavSamples::new(wav, &info, floats),
+            reader,
+            chunk: Vec::new(),
+            at: 0,
+            n: 0,
+            max: CHUNK_FRAMES * usize::from(info.format.channels),
+            block: Vec::new(),
+        })
+    }
+
+    /// Check the next few FLAC frames; true once the whole file matched.
+    pub fn step(&mut self) -> Result<bool, FlacError> {
+        for _ in 0..8 {
+            let block = self
+                .reader
+                .blocks()
+                .read_next_or_eof(std::mem::take(&mut self.block))
+                .map_err(|e| FlacError::Verify(format!("decode: {e}")))?;
+            let Some(block) = block else {
+                if self.at != self.chunk.len() {
+                    return Err(FlacError::Verify(format!(
+                        "FLAC has only {} samples",
+                        self.n
+                    )));
+                }
+                self.want.next_chunk(&mut self.chunk, 1)?;
+                if !self.chunk.is_empty() {
+                    return Err(FlacError::Verify(format!(
+                        "FLAC has {} samples, the WAV has more",
+                        self.n
+                    )));
+                }
+                return Ok(true);
+            };
+            for i in 0..block.duration() {
+                for ch in 0..block.channels() {
+                    if self.at == self.chunk.len() {
+                        self.want.next_chunk(&mut self.chunk, self.max)?;
+                        self.at = 0;
+                    }
+                    if self.chunk.get(self.at) != Some(&block.sample(ch, i)) {
+                        return Err(FlacError::Verify(format!("sample {} differs", self.n)));
+                    }
+                    self.at += 1;
+                    self.n += 1;
+                }
+            }
+            self.block = block.into_buffer();
+        }
+        Ok(false)
+    }
 }
 
 /// A streaming FLAC encoder writing to a [`StorageFile`]: feed interleaved
