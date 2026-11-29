@@ -64,8 +64,23 @@ export async function flacCopyChecks() {
   const ALIGNED = join(take(), 'aligned');
   await waitFor(async () => existsSync(join(ALIGNED, 'take01_G_mic.wav')) && !existsSync(join(ALIGNED, 'take01_G_mic.flac')),
     'aligned again from the original, the copy\x27s aligned file replaced', 60000);
-  const summary = JSON.parse(readFileSync(join(ALIGNED, 'take01_alignment.json'), 'utf8'));
-  check(summary.tracks.filter((t) => t.who === 'G').length === 1, 'G is one aligned track, not two');
+  // The summary is written last, after the aligned files: until the
+  // re-alignment from the original finishes, the one on disk can be the
+  // copy's. Wait for the take to settle, then say what it holds.
+  const summaryOf = () => {
+    try {
+      return JSON.parse(readFileSync(join(ALIGNED, 'take01_alignment.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const gTracks = (s) => (s ? s.tracks.filter((t) => t.who === 'G') : []);
+  const summary = await waitFor(async () => {
+    const s = summaryOf();
+    return gTracks(s).length === 1 && gTracks(s)[0].aligned.endsWith('.wav') ? s : null;
+  }, 'the summary lists G once, from the original', 30000).catch(() => summaryOf());
+  check(gTracks(summary).length === 1 && gTracks(summary)[0].aligned.endsWith('.wav'),
+    'G is one aligned track, from the original: ' + JSON.stringify(gTracks(summary)));
   const left = await waitFor(async () => {
     const names = await opfsNames(G);
     return names.length === 0 ? names : null;
