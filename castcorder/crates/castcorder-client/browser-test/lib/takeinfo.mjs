@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check } from './helpers.mjs';
+import { sleep, waitFor, text, check, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // What the pages tell about a take beyond its number, on a host of its own
@@ -30,7 +30,7 @@ export async function takeInfoChecks() {
   });
   // P is the producer (localhost page); G is a guest from the start.
   const P = await openGuest('P', [], HTTP6);
-  const G = await openGuest('G', [], HTTPS6);
+  const G = await openGuest('G', [], withLan(HTTPS6, LIB, 'takeinfo-test'));
   for (const p of [P, G]) await p.click('#join');
   await waitFor(async () => P.isEnabled('#take-start'), 'P can start a take', 30000);
   await waitFor(async () => (await text(G, '#participant')).length > 0, 'G joined', 30000);
@@ -63,7 +63,7 @@ export async function takeInfoChecks() {
     'the pill\x27s take time runs (' + first + ' then ' + later + ' after 3 s)');
 
   // A guest joining mid-take shows the same time (from the host's start time).
-  const Z = await openGuest('Z', [], HTTPS6);
+  const Z = await openGuest('Z', [], withLan(HTTPS6, LIB, 'takeinfo-test'));
   await Z.click('#join');
   await waitFor(async () => (await pill(Z)) || null, 'a mid-take joiner\x27s pill shows the take time', 40000);
   const [pz, pp, pg] = [await pill(Z), await pill(P), await pill(G)];
@@ -77,7 +77,7 @@ export async function takeInfoChecks() {
   // Free disk (cast-ycn): a guest with little room (the page's own override,
   // ?freebytes=) is flagged to the producer, in a banner and in People; the
   // take still starts and the guest records it.
-  const L = await openGuest('L', [], HTTPS6, undefined, 'L', '&freebytes=800000000');
+  const L = await openGuest('L', [], withLan(HTTPS6, LIB, 'takeinfo-test'), undefined, 'L', '&freebytes=800000000');
   await L.click('#join');
   await waitFor(async () => (await text(L, '#participant')).length > 0, 'L joined', 30000);
   await waitFor(async () => P.evaluate(() => {

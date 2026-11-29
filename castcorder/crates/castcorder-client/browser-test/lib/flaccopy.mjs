@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { parseWav } from '../analyze.mjs';
 import { ctx } from './ctx.mjs';
-import { waitFor, check, opfsNames, callDir } from './helpers.mjs';
+import { waitFor, check, opfsNames, callDir, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 /// A FLAC file's STREAMINFO: bits per sample, channels, total frames.
@@ -43,7 +43,7 @@ export async function flacCopyChecks() {
     });
   });
   const P = await openGuest('P', [], HTTP);
-  const G = await openGuest('G', [], HTTPS, undefined, 'G', '&flacCopies=1');
+  const G = await openGuest('G', [], withLan(HTTPS, LIB, 'flac-copy'), undefined, 'G', '&flacCopies=1');
   for (const p of [P, G]) await p.click('#join');
   await waitFor(async () => P.isEnabled('#take-start'), 'P can start a take', 30000);
   await P.click('#take-start');

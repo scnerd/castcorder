@@ -1140,10 +1140,15 @@ pub(super) fn App() -> impl IntoView {
     // this browser to a person, not a call; a contact code
     // (`#contact.<host-id>.<secret>`) says to paste it into the app.
     let link_page = hash.starts_with("#link.") || hash.starts_with("#contact.");
+    // A LAN page's fragment carries the room's call secret.
+    let lan_secret = hash
+        .strip_prefix("#lan.")
+        .filter(|s| castcorder_link::CallSecret::parse(s).is_ok())
+        .map(str::to_string);
     if !link_page {
         super::person::auto_link();
     }
-    let bad_link = hash.len() > 1 && link.is_none() && !link_page;
+    let bad_link = hash.len() > 1 && link.is_none() && !link_page && lan_secret.is_none();
     // A LAN or host machine page joins the room its `?room=` names.
     let room_param = query_param("room").unwrap_or_default();
     let default_signal = if link.is_some() {
@@ -1157,6 +1162,7 @@ pub(super) fn App() -> impl IntoView {
         )
     };
     LINK.with(|l| *l.borrow_mut() = link);
+    LAN_SECRET.with(|l| *l.borrow_mut() = lan_secret);
     let ui = Ui {
         name: RwSignal::new(query_param("name").or_else(stored_name).unwrap_or_default()),
         signal_url: RwSignal::new(query_param("signal").unwrap_or(default_signal)),
