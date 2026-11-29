@@ -127,9 +127,35 @@ impl Default for AlignConfig {
     }
 }
 
-/// Whether a manifest entry is an audio track (not a sidecar or timing file).
+/// Whether a manifest entry is an audio track (not a sidecar or timing file):
+/// a WAV, or a guest's FLAC copy of one (cast-4yhj).
 pub fn is_audio_track(e: &ManifestEntry) -> bool {
-    e.offer.kind == castcorder_protocol::SourceKind::Audio && e.offer.format == "wav"
+    e.offer.kind == castcorder_protocol::SourceKind::Audio
+        && (e.offer.format == "wav" || e.offer.format == "flac")
+}
+
+/// Whether `e` is the original WAV of a track whose FLAC copy is in the
+/// manifest too ([`castcorder_core::sync::ORIGINAL`]): the copy stands for
+/// the track (it comes first), and the original, once here, is read in its
+/// place (beside it, under the same name).
+fn superseded(entries: &[ManifestEntry], e: &ManifestEntry) -> bool {
+    castcorder_core::sync::is_original(&e.offer)
+        && entries.iter().any(|c| {
+            c.offer.format == "flac"
+                && c.offer.device == e.offer.device
+                && Some(c.offer.name.as_str())
+                    == e.offer.name.strip_suffix(castcorder_core::sync::ORIGINAL)
+        })
+}
+
+/// The WAV name a track's manifest file is read by: a FLAC copy as the WAV
+/// beside it, which [`TrackReader`] reads when it is there and the FLAC
+/// otherwise.
+fn wav_name(file: &str) -> String {
+    match file.strip_suffix(".flac") {
+        Some(stem) => format!("{stem}.wav"),
+        None => file.to_string(),
+    }
 }
 
 /// The timing item of an audio track: the entry of the same device named
@@ -154,7 +180,10 @@ fn timing_for<'a>(entries: &'a [ManifestEntry], e: &ManifestEntry) -> Option<&'a
 /// each with a verified timing file, and at least one of them.
 pub fn ready(entries: &[ManifestEntry]) -> bool {
     let mut any = false;
-    for e in entries.iter().filter(|e| is_audio_track(e)) {
+    for e in entries
+        .iter()
+        .filter(|e| is_audio_track(e) && !superseded(entries, e))
+    {
         any = true;
         let has_timing = timing_for(entries, e).is_some_and(|t| t.verified);
         if !e.verified || !has_timing {
@@ -262,23 +291,24 @@ fn find_tracks<S: Storage>(dir: &S) -> io::Result<(Vec<Found>, Vec<String>)> {
     }
     for e in entries
         .iter()
-        .filter(|e| is_audio_track(e) && !handled.contains(&e.file))
+        .filter(|e| is_audio_track(e) && !superseded(&entries, e) && !handled.contains(&e.file))
     {
         let t = timing_for(&entries, e);
         match t {
             Some(t) if e.verified && t.verified => {
                 // A guest's segment lines name its file on the device:
-                // `<name>.wav`; kept under key u32::MAX.
+                // `<name>.wav` (a FLAC copy too); kept under key u32::MAX.
                 let mut files = BTreeMap::new();
-                files.insert(u32::MAX, format!("{}.{}", e.offer.name, e.offer.format));
+                files.insert(u32::MAX, format!("{}.wav", e.offer.name));
+                let file = wav_name(&e.file);
                 found.push(Found {
-                    base: e.file.trim_end_matches(".wav").to_string(),
+                    base: file.trim_end_matches(".wav").to_string(),
                     who: e.participant.clone(),
                     device: e.offer.device.clone(),
                     source: e.offer.source.0.clone(),
                     timing_file: t.file.clone(),
                     files,
-                    only_file: Some(e.file.clone()),
+                    only_file: Some(file),
                 });
             }
             _ => {
@@ -808,6 +838,12 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         };
         let flac = cfg.format == OutputFormat::Flac && t.format != SampleFormat::F32;
         let name = format!("{}.{}", t.found.base, if flac { "flac" } else { "wav" });
+        // A take aligned before from a guest's FLAC copy, now from its float
+        // original (cast-4yhj): the earlier file would be a stale second copy.
+        let other = format!("{}.{}", t.found.base, if flac { "wav" } else { "flac" });
+        if out_dir.exists(&other)? {
+            out_dir.remove(&other)?;
+        }
         let description = format!(
             "castcorder aligned track: take {take}, {label} ({:?})",
             cfg.mode

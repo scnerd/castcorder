@@ -597,3 +597,99 @@ fn offset_only_copies_samples_exactly() {
     assert!(ints[n1 + seg1.len()..n2].iter().all(|v| *v == 0));
     let _ = std::fs::remove_dir_all(&fx.root);
 }
+
+#[test]
+fn a_guests_flac_copy_aligns_first_and_its_original_takes_over_once_here() {
+    // cast-4yhj: an app guest sends its float track as 24-bit FLAC under the
+    // track's name, then the WAV itself as `<track>-original`. The take
+    // aligns from the copy without waiting for the original; once the
+    // original is in, the take aligns from it, still as one track.
+    let root = std::env::temp_dir().join(format!("castcorder-align-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let storage = FsStorage::new(&root).unwrap();
+    let mut lib = Library::open(&storage, "call", SyncConfig::default()).unwrap();
+    let take_dir = lib.take_dir(TakeId(1)).unwrap().clone();
+    let d = Device {
+        at_h: H + 3_000_000,
+        ppm: -150.0,
+        start: H - 2_100_000,
+        secs: 12.0,
+        drop: None,
+    };
+    let (device, track) = ("dev-B", "track-B");
+    let copy = offer(&mut lib, "B", device, track, "flac");
+    let timing = offer(
+        &mut lib,
+        "B",
+        device,
+        &format!("{track}-timing"),
+        "timing.jsonl",
+    );
+    let sidecar = offer(&mut lib, "B", device, &format!("{track}-sidecar"), "json");
+    let original = offer(&mut lib, "B", device, &format!("{track}-original"), "wav");
+    assert_eq!(
+        (copy.as_str(), original.as_str()),
+        ("take01_B_mic.flac", "take01_B_mic.wav"),
+        "the copy and the original share a name"
+    );
+    // The original as it is on the guest (gained, so not 24-bit exact), and
+    // the copy made from it there.
+    let s: Vec<f32> = d.samples().iter().map(|x| x * 0.9).collect();
+    write_wav(&take_dir, "guest.wav", &[s], SampleFormat::F32);
+    let mut conv = castcorder_recorder::WavToFlac::start(
+        take_dir.open("guest.wav").unwrap(),
+        take_dir.open(&copy).unwrap(),
+        castcorder_recorder::Floats::Nearest24,
+    )
+    .unwrap();
+    while conv.step().unwrap().is_none() {}
+    drop(conv);
+    write_text(
+        &take_dir,
+        &timing,
+        &d.timing(device, track, &format!("{track}.wav")),
+    );
+    write_text(&take_dir, &sidecar, "{}");
+    for n in [
+        track.to_string(),
+        format!("{track}-timing"),
+        format!("{track}-sidecar"),
+    ] {
+        lib.mark_verified(TakeId(1), device, &n).unwrap();
+    }
+    assert!(
+        castcorder_align::ready(&lib.entries(TakeId(1)).unwrap()),
+        "ready without the original"
+    );
+    let dir = FsStorage::new(root.join("call").join("take01")).unwrap();
+    let cfg = AlignConfig::default();
+    let first = align_take(&dir, &cfg).unwrap();
+    let names: Vec<&str> = first.tracks.iter().map(|t| t.aligned.as_str()).collect();
+    assert_eq!(
+        names,
+        ["take01_B_mic.flac"],
+        "from the 24-bit copy: {first:?}"
+    );
+
+    std::fs::rename(
+        root.join("call/take01/guest.wav"),
+        root.join("call/take01").join(&original),
+    )
+    .unwrap();
+    lib.mark_verified(TakeId(1), device, &format!("{track}-original"))
+        .unwrap();
+    assert!(castcorder_align::ready(&lib.entries(TakeId(1)).unwrap()));
+    let second = align_take(&dir, &cfg).unwrap();
+    let names: Vec<&str> = second.tracks.iter().map(|t| t.aligned.as_str()).collect();
+    assert_eq!(
+        names,
+        ["take01_B_mic.wav"],
+        "from the float original: {second:?}"
+    );
+    assert_eq!(first.frames, second.frames);
+    assert!(
+        !root.join("call/take01/aligned/take01_B_mic.flac").exists(),
+        "the copy's aligned file is replaced, not left beside"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

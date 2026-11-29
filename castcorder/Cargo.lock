@@ -848,6 +848,7 @@ dependencies = [
  "castcorder-link",
  "castcorder-port-disk",
  "castcorder-protocol",
+ "castcorder-recorder",
  "console_error_panic_hook",
  "js-sys",
  "leptos",

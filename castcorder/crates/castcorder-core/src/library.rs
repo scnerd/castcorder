@@ -847,13 +847,21 @@ fn call_order(call: &str) -> (String, u32) {
     (call.into(), 1)
 }
 
-/// The queue order: audio, video, logs; within each, oldest call, then
-/// oldest take, then name (see [`sync_order`]).
-type QueueKey = (u8, (String, u32), u32, String, Option<String>);
+/// The queue order: audio, video, logs; within each, originals whose FLAC
+/// copy is offered too last, then oldest call, then oldest take, then name
+/// (see [`sync_order`]).
+type QueueKey = (u8, bool, (String, u32), u32, String, Option<String>);
 
 fn queue_key(call_id: &str, key: Option<&str>, offer: &TrackOffer) -> QueueKey {
-    let (kind, take, name) = sync_order(offer);
-    (kind, call_order(call_id), take, name, key.map(String::from))
+    let (kind, original, take, name) = sync_order(offer);
+    (
+        kind,
+        original,
+        call_order(call_id),
+        take,
+        name,
+        key.map(String::from),
+    )
 }
 
 struct Pull<F: StorageFile> {
@@ -1069,7 +1077,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             let Some(offer) = self.queue.remove(&next) else {
                 break;
             };
-            let call = next.4;
+            let call = next.5;
             let take = offer.take;
             let Ok(lib) = library_of(libs, call.as_deref()) else {
                 warn!(call = ?call, device = %offer.device, track = %offer.name,
