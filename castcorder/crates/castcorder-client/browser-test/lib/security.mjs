@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, personAction, unfold } from './helpers.mjs';
+import { sleep, waitFor, text, check, personAction, unfold, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // Producers and room security (cast-xne), chromium mode: a second host with
@@ -32,7 +32,7 @@ export async function securityChecks() {
   const state = (p) => text(p, '#state');
 
   // Gated call: C waits until a producer is in the call.
-  const C = await openGuest('C', [], HTTPS2);
+  const C = await openGuest('C', [], withLan(HTTPS2, LIB2, 'security-test'));
   await C.click('#join');
   await waitFor(async () => (await state(C)).includes('waiting for the host or a producer'), 'C waiting for a producer', 15000);
   await sleep(3000);
@@ -80,7 +80,7 @@ export async function securityChecks() {
   // Lock: a new, untrusted device is refused.
   await unfold(H); await H.click('#lock');
   await waitFor(async () => (await text(H, '#room-locked')) === 'locked', 'call locked', 10000);
-  const D = await openGuest('D', [], HTTPS2);
+  const D = await openGuest('D', [], withLan(HTTPS2, LIB2, 'security-test'));
   await D.click('#join');
   await waitFor(async () => (await state(D)) === 'the call is locked', 'D refused by the lock', 20000);
   check((await text(D, '#errors')).includes('locked') && !(await joined(D)), 'a locked call refuses a new untrusted device: ' + (await text(D, '#errors')));
@@ -99,7 +99,7 @@ export async function securityChecks() {
   await unfold(H); await H.fill('#new-password', 'pw-1');
   await H.click('#set-password');
   await waitFor(async () => (await text(H, '#room-password')) === 'password set', 'password set', 10000);
-  const E = await openGuest('E', [], HTTPS2);
+  const E = await openGuest('E', [], withLan(HTTPS2, LIB2, 'security-test'));
   // No password field until the host asks for one (cast-n56.3).
   check(!(await E.isVisible('#password')), 'the lobby shows no password field before the call asks');
   await E.click('#join');
