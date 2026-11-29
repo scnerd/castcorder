@@ -86,7 +86,7 @@ pub(crate) fn start(
     kind: Kind,
     roots: Arc<rustls::RootCertStore>,
 ) -> io::Result<Bridge> {
-    let udp = bind_bridge_socket()?;
+    let udp = UdpSocket::bind("127.0.0.1:0")?;
     udp.set_read_timeout(Some(POLL))?;
     let addr = udp.local_addr()?;
     info!(%addr, %host, port, ?kind, "TURN stream bridge started");
@@ -96,19 +96,6 @@ pub(crate) fn start(
         .name(name)
         .spawn(move || run(udp, &host, port, kind, &roots))?;
     Ok(Bridge { addr })
-}
-
-/// The loopback UDP socket the transport sends to. Its receive buffer is made
-/// big: Windows defaults to 64 KB, which holds only about a thousand small
-/// datagrams (each costs 64 bytes), so a bulk upload's burst of
-/// acknowledgements was dropped before the bridge's turn came round.
-fn bind_bridge_socket() -> io::Result<UdpSocket> {
-    use socket2::{Domain, Socket, Type};
-    let sock = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
-    // Best effort: the system may cap it.
-    let _ = sock.set_recv_buffer_size(4 << 20);
-    sock.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())?;
-    Ok(sock.into())
 }
 
 fn web_roots() -> rustls::RootCertStore {
@@ -146,8 +133,15 @@ fn finish(
     tcp.set_nodelay(true)?;
     tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+    // The stream's own handle gets the short read timeout (the handshake, on
+    // `raw`, keeps the long one): on Windows a cloned socket handle keeps the
+    // options it had when it was cloned, so setting the timeout on `tcp`
+    // afterwards left every read on the stream waiting CONNECT_TIMEOUT (8 s),
+    // stalling the whole bridge (cast-xl14).
+    let own = tcp.try_clone()?;
+    own.set_read_timeout(Some(POLL))?;
     let stream: Box<dyn Stream> = match kind {
-        Kind::Tcp => Box::new(tcp.try_clone()?),
+        Kind::Tcp => Box::new(own),
         Kind::Tls => {
             let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let cfg = rustls::ClientConfig::builder_with_provider(provider)
@@ -163,7 +157,7 @@ fn finish(
             while conn.is_handshaking() {
                 conn.complete_io(&mut raw)?;
             }
-            Box::new(rustls::StreamOwned::new(conn, tcp.try_clone()?))
+            Box::new(rustls::StreamOwned::new(conn, own))
         }
     };
     // The handshake is done: from here a read waits only POLL.
@@ -311,11 +305,6 @@ fn run(udp: UdpSocket, host: &str, port: u16, kind: Kind, roots: &Arc<rustls::Ro
         }
         if taken > 0 {
             let _ = udp.set_nonblocking(false);
-            // Put the receive timeout back: on Windows switching a socket
-            // back to blocking mode can drop it, and then the next wait for a
-            // datagram never ends, so no stream is read until one arrives
-            // (the replies of a quiet client stall; cast-xl14).
-            let _ = udp.set_read_timeout(Some(POLL));
         }
         // Each stream -> datagrams to its client.
         let mut gone: Vec<SocketAddr> = vec![];
