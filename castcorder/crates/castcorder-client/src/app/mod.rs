@@ -298,6 +298,9 @@ thread_local! {
     static CONN_EPOCH: Cell<u32> = const { Cell::new(0) };
     /// The call link in the page's fragment, if it was opened from one.
     static LINK: RefCell<Option<CallLink>> = const { RefCell::new(None) };
+    /// The call secret in a LAN page's fragment (`#lan.<secret>`): a LAN
+    /// guest shows it to the host like any joiner shows its call link's.
+    static LAN_SECRET: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// A second Rust handle to the same JS object. Never write `stream.clone()`

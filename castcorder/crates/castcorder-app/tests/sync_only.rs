@@ -114,6 +114,7 @@ fn connect_via(
     let body = serde_json::json!({
         "type": "offer",
         "sdp": offer,
+        "secret": host.call_secret(room).unwrap(),
         "sync": sync,
         "proof": serde_json::from_str::<serde_json::Value>(
             &castcorder_link::wire::to_json(&proof)

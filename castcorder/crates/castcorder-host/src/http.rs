@@ -419,6 +419,52 @@ struct HomeRequest {
     library: bool,
 }
 
+/// A room's call secret as a LAN page carries it (`#lan.<secret>`), if the
+/// room has one.
+fn lan_secret(app: &App, room: &str) -> Option<String> {
+    app.call_links
+        .secrets
+        .lock()
+        .ok()?
+        .rooms
+        .get(room)
+        .map(|s| s.encode())
+}
+
+/// `rooms` as JSON, each with its `lan_secret`.
+fn with_lan_secrets(app: &App, rooms: &impl serde::Serialize) -> serde_json::Value {
+    let mut v = serde_json::to_value(rooms).unwrap_or_default();
+    if let Some(list) = v.as_array_mut() {
+        for r in list {
+            let secret = r["name"].as_str().and_then(|n| lan_secret(app, n));
+            r["lan_secret"] = serde_json::json!(secret);
+        }
+    }
+    v
+}
+
+/// The room a LAN offer is for: LAN changes how a guest is routed, not what
+/// it needs, so it must show the call secret like any joiner. `room` is the
+/// page's `?room=` (the secret's own room when absent); the room's name, or
+/// the `wrong_secret:` refusal.
+fn lan_room(
+    secrets: &crate::rendezvous::Secrets,
+    room: Option<&str>,
+    secret: Option<&str>,
+) -> Result<String, String> {
+    let refused = || {
+        "wrong_secret: this call needs its link (the secret in it); ask the host for a fresh one"
+            .to_string()
+    };
+    let by_secret = secret
+        .and_then(|s| secrets.room_of(s))
+        .ok_or_else(refused)?;
+    match room {
+        Some(r) if r != by_secret => Err(refused()),
+        _ => Ok(by_secret),
+    }
+}
+
 /// The folder `/folder/open` opens: a room's call (`room` and `call`), a
 /// room (`room`), else the open call, else the default room. Names are
 /// checked to be folder names, so nothing outside the library opens.
@@ -634,6 +680,9 @@ struct Sdp {
     /// The call password, if the guest typed one.
     #[serde(default)]
     password: Option<String>,
+    /// The room's call secret (a LAN page carries it in its fragment).
+    #[serde(default)]
+    secret: Option<String>,
     /// The device key proof (audience: the host id).
     #[serde(default)]
     proof: Option<castcorder_link::DeviceProof>,
@@ -673,7 +722,9 @@ fn refusal_status(message: &str) -> u16 {
     let code = message.split_once(':').map(|(c, _)| c).unwrap_or_default();
     match code {
         "waiting" => 503,
-        "kicked" | "locked" | "wrong_password" | "bad_device" | "not_current" => 403,
+        "kicked" | "locked" | "wrong_password" | "bad_device" | "not_current" | "wrong_secret" => {
+            403
+        }
         // A room this host does not have: the guest's page stops asking.
         "unknown_room" => 404,
         _ => 400,
@@ -767,6 +818,9 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     .unwrap_or_else(|| app.call_links.default_room());
                 role["link"] = serde_json::json!(app.call_links.link(&room));
                 role["lan"] = serde_json::json!(app.lan_links);
+                // What a LAN guest must show to join this room (its page's
+                // `#lan.<secret>`): the same call secret as any other joiner.
+                role["lan_secret"] = serde_json::json!(lan_secret(app, &room));
                 role["room"] = serde_json::json!(room);
             }
             json(200, role.to_string())
@@ -793,6 +847,25 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     None => gone(),
                 };
             }
+            // The host machine's own page is the host; everyone else, on the
+            // LAN or not, shows the call secret.
+            let room = if producer {
+                room
+            } else {
+                let secrets = app
+                    .call_links
+                    .secrets
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+                match lan_room(&secrets, room.as_deref(), offer.secret.as_deref()) {
+                    Ok(r) => Some(r),
+                    Err(e) => {
+                        crate::room::decision(&offer.device, "guest", "enter", false, "wrong call secret (LAN)");
+                        return text(refusal_status(&e), e);
+                    }
+                }
+            };
             match ask(app, |reply| Command::Offer {
                 room,
                 name,
@@ -1028,7 +1101,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             Some(rooms) => json(
                 200,
                 serde_json::json!({
-                    "rooms": rooms,
+                    "rooms": with_lan_secrets(app, &rooms),
                     "lan": app.lan_links,
                     // The reachability self-check (castcorder-host `reach`).
                     "reachable": app.call_links.health.lock().map(|h| h.reachable.clone()).unwrap_or_default(),
@@ -1422,6 +1495,82 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
     }
 
+    /// A LAN guest is admitted on the same terms as any other: the room's
+    /// call secret. Without it (or with another room's, or a stale one) the
+    /// LAN listener refuses before the host thread hears of the offer.
+    #[test]
+    fn a_lan_offer_needs_the_rooms_call_secret() {
+        let (tx, _rx) = mpsc::channel();
+        let links = test_links();
+        let show = links
+            .secrets
+            .lock()
+            .unwrap()
+            .rooms
+            .get("show")
+            .unwrap()
+            .encode();
+        let secrets = links.secrets.lock().unwrap().clone();
+        let app = Arc::new(App {
+            tx: Mutex::new(tx.clone()),
+            dist: std::env::temp_dir(),
+            host_id: "h".into(),
+            native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
+            library: std::env::temp_dir(),
+            call_links: links,
+            lan_links: Vec::new(),
+            persons: test_persons(),
+            contacts: test_contacts(),
+            contact_links: None,
+            relocate: None,
+            update: None,
+        });
+        let lan = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = lan.local_addr().unwrap();
+        let stop: Arc<AtomicBool> = Default::default();
+        serve(lan, app, None, false, stop.clone());
+        let wrong = castcorder_link::CallSecret([9; 16]).encode();
+        for (path, body) in [
+            ("/offer?room=show", r#"{"sdp":"x"}"#.to_string()),
+            ("/offer", r#"{"sdp":"x"}"#.to_string()),
+            (
+                "/offer?room=show",
+                format!(r#"{{"sdp":"x","secret":"{wrong}"}}"#),
+            ),
+            (
+                "/offer?room=show",
+                r#"{"sdp":"x","secret":"garbage"}"#.to_string(),
+            ),
+            // Sync-only is a way in too.
+            ("/offer?room=show", r#"{"sdp":"x","sync":true}"#.to_string()),
+        ] {
+            let (status, text) = request(addr, "POST", path, &body);
+            assert_eq!(status, 403, "{path} {body}: {text}");
+            assert!(text.starts_with("wrong_secret:"), "{text}");
+        }
+        // The secret of another room does not open this one.
+        let other = castcorder_link::CallSecret([2; 16]).encode();
+        let (status, text) = request(
+            addr,
+            "POST",
+            "/offer?room=show",
+            &format!(r#"{{"sdp":"x","secret":"{other}"}}"#),
+        );
+        assert_eq!(status, 403, "{text}");
+        // The right one is admitted to its room (the room it names, or the
+        // one the secret belongs to).
+        assert_eq!(
+            super::lan_room(&secrets, Some("show"), Some(&show)),
+            Ok("show".to_string())
+        );
+        assert_eq!(
+            super::lan_room(&secrets, None, Some(&show)),
+            Ok("show".to_string())
+        );
+        assert!(super::lan_room(&secrets, Some("other"), Some(&show)).is_err());
+        stop.store(true, Ordering::SeqCst);
+    }
+
     /// `GET /settings` (cast-n56.2) tells the host machine's own page the
     /// recordings folder with its free space and how long it lasts, and how
     /// the rendezvous connection and its relay stand.
@@ -1627,6 +1776,7 @@ mod tests {
             serde_json::json!({
                 "type": "offer",
                 "sdp": sdp,
+                "secret": castcorder_link::CallSecret([1; 16]).encode(),
                 "proof": serde_json::from_str::<serde_json::Value>(
                     &castcorder_link::wire::to_json(&proof)
                 ).unwrap(),
