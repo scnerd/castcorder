@@ -404,6 +404,20 @@ impl HostControl {
             .regenerate_link()
     }
 
+    /// Whether the app's windows may show `url` ([`page_allowed`]): this
+    /// host's own pages or the configured rendezvous' only.
+    pub fn page_allowed(&self, url: &str) -> bool {
+        let Ok(running) = self.running.lock() else {
+            return false;
+        };
+        let Some(r) = running.as_ref() else {
+            return false;
+        };
+        let mut own = vec![r.producer_url()];
+        own.extend(r.lan_links().iter().cloned());
+        page_allowed(url, r.project_origin().as_deref(), &own)
+    }
+
     /// Finish the host's open files and stop it; nothing happens if it is not
     /// running. Its ports are free when this returns.
     pub fn stop(&self) {
@@ -614,6 +628,80 @@ mod bridge_tests {
         assert!(!bridge_allows("call", "https://cast.example:8443/", o));
         assert!(!bridge_allows("call", "http://cast.example/", o));
         assert!(!bridge_allows("call", "https://cast.example/", None));
+    }
+}
+
+/// Whether the app's windows may show `url`: only the host itself (the
+/// origins in `own`: loopback and its LAN addresses) or the configured
+/// rendezvous (`rendezvous`, the origin of its project pages). Anything else
+/// (a deep link or an invite naming another site, a link in a page) is not
+/// loaded.
+pub fn page_allowed(url: &str, rendezvous: Option<&str>, own: &[String]) -> bool {
+    let Some(origin) = page_origin(url) else {
+        return false;
+    };
+    rendezvous
+        .into_iter()
+        .chain(own.iter().map(String::as_str))
+        .filter_map(page_origin)
+        .any(|o| o == origin)
+}
+
+/// `scheme://host[:port]`, lower case, of an http(s) URL with no user info.
+fn page_origin(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains(['@', '\\', ' ']) {
+        return None;
+    }
+    Some(format!("{scheme}://{}", authority.to_ascii_lowercase()))
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::page_allowed;
+
+    #[test]
+    fn only_the_host_itself_and_the_configured_rendezvous_are_shown() {
+        let own = vec![
+            "http://127.0.0.1:27801".to_string(),
+            "https://192.168.1.5:27800".to_string(),
+        ];
+        let rv = Some("https://cast.example");
+        for ok in [
+            "https://cast.example/v/0.1.0/#abc.def",
+            "https://cast.example",
+            "https://CAST.example/v/1/",
+            "http://127.0.0.1:27801/",
+            "http://127.0.0.1:27801/?room=x",
+            "https://192.168.1.5:27800/#lan.abc",
+        ] {
+            assert!(page_allowed(ok, rv, &own), "{ok}");
+        }
+        for bad in [
+            "https://evil.example/v/1/#abc.def",
+            "https://cast.example.evil/",
+            "https://cast.example:8443/",
+            "http://cast.example/",
+            "https://cast.example@evil.example/",
+            "http://127.0.0.1:9999/",
+            "http://localhost:27801/",
+            "https://192.168.1.6:27800/",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "",
+        ] {
+            assert!(!page_allowed(bad, rv, &own), "{bad}");
+        }
+        // No rendezvous configured: the host itself only.
+        assert!(!page_allowed("https://cast.example/", None, &own));
+        assert!(page_allowed("http://127.0.0.1:27801/", None, &own));
     }
 }
 

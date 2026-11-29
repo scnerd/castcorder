@@ -378,6 +378,36 @@ struct Request {
     host: String,
     /// It carried [`NATIVE_HEADER`].
     native_header: bool,
+    /// The `Host` header as sent (with its port).
+    host_port: String,
+    /// The `Origin` header, if any.
+    origin: Option<String>,
+    /// The `Sec-Fetch-Site` header, if any.
+    fetch_site: Option<String>,
+}
+
+/// Whether a request to the localhost listener comes from the host machine's
+/// own page (or a plain navigation or script), not from another website:
+/// a loopback `Host` (no DNS rebinding), no `Sec-Fetch-Site` saying the page
+/// is cross-site, and an `Origin`, if sent, that is this listener's own.
+/// Without this any page the user visits could read the call link from
+/// `/role`, join as the host machine through `/offer`, or start takes.
+fn local_origin_ok(req: &Request) -> bool {
+    let loopback = |h: &str| matches!(h, "" | "localhost" | "127.0.0.1" | "[::1]");
+    if !loopback(req.host.as_str()) {
+        return false;
+    }
+    if let Some(site) = req.fetch_site.as_deref()
+        && !matches!(site, "same-origin" | "none")
+    {
+        return false;
+    }
+    match req.origin.as_deref() {
+        None => true,
+        Some(o) => o
+            .strip_prefix("http://")
+            .is_some_and(|h| h == req.host_port && !req.host_port.is_empty()),
+    }
 }
 
 /// The `/native` guard: the localhost listener, a loopback `Host` (no DNS
@@ -550,8 +580,16 @@ fn exchange(mut stream: impl Read + Write, app: &App, producer: bool) -> io::Res
         503 => "Service Unavailable",
         _ => "Error",
     };
+    // Browser guests on other origins reach the LAN listener (CORS); the
+    // localhost listener is for the host machine's own page and grants no
+    // other origin anything.
+    let cors = if producer {
+        ""
+    } else {
+        "Access-Control-Allow-Origin: *\r\n"
+    };
     let head = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{cors}Connection: close\r\n\r\n",
         resp.status,
         resp.content_type,
         resp.body.len()
@@ -576,6 +614,9 @@ fn read_request(stream: impl Read) -> io::Result<Request> {
     let mut length = 0usize;
     let mut host = String::new();
     let mut native_header = false;
+    let mut host_port = String::new();
+    let mut origin = None;
+    let mut fetch_site = None;
     let mut head = line.len();
     loop {
         line.clear();
@@ -596,6 +637,11 @@ fn read_request(stream: impl Read) -> io::Result<Request> {
                 length = v.parse().unwrap_or(0);
             } else if k.eq_ignore_ascii_case("host") {
                 host = host_without_port(v).to_ascii_lowercase();
+                host_port = v.to_ascii_lowercase();
+            } else if k.eq_ignore_ascii_case("origin") {
+                origin = Some(v.to_ascii_lowercase());
+            } else if k.eq_ignore_ascii_case("sec-fetch-site") {
+                fetch_site = Some(v.to_ascii_lowercase());
             } else if k.eq_ignore_ascii_case(NATIVE_HEADER) {
                 native_header = true;
             }
@@ -614,6 +660,9 @@ fn read_request(stream: impl Read) -> io::Result<Request> {
         body,
         host,
         native_header,
+        host_port,
+        origin,
+        fetch_site,
     })
 }
 
@@ -756,6 +805,13 @@ fn percent_decode(s: &str) -> String {
 }
 
 fn handle(app: &App, req: &Request, producer: bool) -> Response {
+    // The localhost listener answers the host machine's own page only.
+    if producer && !local_origin_ok(req) {
+        return text(
+            403,
+            "the host machine's page answers only requests from itself",
+        );
+    }
     let gone = || text(500, "host thread not answering");
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/role") => {
@@ -1315,7 +1371,7 @@ mod tests {
         let mut s = TcpStream::connect(addr).unwrap();
         write!(
             s,
-            "{method} {path} HTTP/1.1\r\nHost: test\r\nContent-Length: {}\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -1419,6 +1475,91 @@ mod tests {
         // Allowed, but nothing is joined: a backup is refused with the reason.
         let (status, body) = request_method_with(local_addr, "POST", "/native/backup", ok);
         assert_eq!(status, 400, "no body: {body}");
+        stop.store(true, Ordering::SeqCst);
+    }
+
+    /// The raw answer (head and body) to a request with `headers`.
+    fn raw(addr: std::net::SocketAddr, method: &str, path: &str, headers: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        write!(
+            s,
+            "{method} {path} HTTP/1.1\r\n{headers}Content-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    /// Another website must get nothing from the localhost listener: no call
+    /// link from `/role`, no host-machine seat from `/offer`, no take
+    /// controls, and no CORS grant; the host machine's own page still works.
+    #[test]
+    fn another_website_gets_nothing_from_the_localhost_listener() {
+        let (tx, _rx) = mpsc::channel();
+        let app = Arc::new(App {
+            tx: Mutex::new(tx.clone()),
+            dist: std::env::temp_dir(),
+            host_id: "h".into(),
+            native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
+            library: std::env::temp_dir(),
+            call_links: test_links(),
+            lan_links: Vec::new(),
+            persons: test_persons(),
+            contacts: test_contacts(),
+            contact_links: None,
+            relocate: None,
+            update: None,
+        });
+        let local = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lan = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (local_addr, lan_addr) = (local.local_addr().unwrap(), lan.local_addr().unwrap());
+        let stop: Arc<AtomicBool> = Default::default();
+        serve(local, app.clone(), None, true, stop.clone());
+        serve(lan, app, None, false, stop.clone());
+        let own = "Host: localhost:27801\r\nOrigin: http://localhost:27801\r\nSec-Fetch-Site: same-origin\r\n";
+        let foreign = [
+            "Host: localhost:27801\r\nOrigin: https://evil.example\r\n",
+            "Host: localhost:27801\r\nSec-Fetch-Site: cross-site\r\n",
+            "Host: localhost:27801\r\nSec-Fetch-Site: same-site\r\n",
+            "Host: evil.example:27801\r\n",
+        ];
+        for headers in foreign {
+            for (method, path) in [
+                ("GET", "/role"),
+                ("POST", "/offer"),
+                ("POST", "/take/start"),
+                ("POST", "/take/stop"),
+                ("GET", "/status"),
+            ] {
+                let out = raw(local_addr, method, path, headers);
+                assert!(
+                    out.starts_with("HTTP/1.1 403"),
+                    "{method} {path} {headers}: {out}"
+                );
+                assert!(!out.contains("https://rv"), "link leaked: {out}");
+            }
+        }
+        // The host machine's own page still gets the link, and no CORS grant.
+        let out = raw(local_addr, "GET", "/role", own);
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(out.contains("\"link\""), "{out}");
+        assert!(
+            !out.to_ascii_lowercase()
+                .contains("access-control-allow-origin"),
+            "{out}"
+        );
+        // The LAN listener keeps CORS (browser guests on other origins) and
+        // never shows the link.
+        let out = raw(
+            lan_addr,
+            "GET",
+            "/role",
+            "Host: 192.168.1.2:27800\r\nOrigin: https://cast.example\r\n",
+        );
+        assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+        assert!(out.contains("Access-Control-Allow-Origin: *"), "{out}");
+        assert!(!out.contains("\"link\""), "{out}");
         stop.store(true, Ordering::SeqCst);
     }
 

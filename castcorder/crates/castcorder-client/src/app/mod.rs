@@ -441,6 +441,8 @@ struct Ui {
     contact_offer: RwSignal<Option<contact_offer::Offer>>,
     /// The call's live transcript, in spoken order (cast-7hm.3).
     transcript: RwSignal<Vec<castcorder_protocol::TranscriptLine>>,
+    /// What each person is still saying, one draft each (cast-veeq).
+    transcript_drafts: RwSignal<Vec<castcorder_protocol::TranscriptLine>>,
     /// What the Transcript panel searches for.
     transcript_query: RwSignal<String>,
     /// The last producer request's result.
@@ -479,6 +481,12 @@ struct Ui {
     mute_tip: RwSignal<bool>,
     /// Which side panel is open.
     panel: RwSignal<Panel>,
+    /// Whether the Transcript panel is wanted (cast-2wqp): `None` until the
+    /// person picks, which means open wherever it is not a phone. It is its
+    /// own side panel, kept over People or Recordings when both do not fit.
+    transcript_open: RwSignal<Option<bool>>,
+    /// The page's width in CSS pixels, kept on resize.
+    width: RwSignal<f64>,
     /// Show this participant's own camera in its tile (others see it either way).
     self_view: RwSignal<bool>,
     /// The last `WAVE_LEN` microphone levels above the noise floor (0 to 1),
@@ -499,7 +507,6 @@ enum Panel {
     Closed,
     People,
     Recordings,
-    Transcript,
 }
 
 impl Ui {
@@ -600,7 +607,24 @@ fn flush_logs(rotate: bool) {
 fn worker_cmd(cmd: &str) -> JsValue {
     let o = object();
     set(&o, "cmd", cmd);
+    if cmd == "outbox" || cmd == "start" {
+        set(&o, "flacCopies", flac_copies());
+    }
     o
+}
+
+/// Whether this page is an app guest's call window: the app's bridge, on a
+/// page not served by this machine's own host (the host machine's window is
+/// on loopback). Its outbox sends each audio track as a 24-bit FLAC copy
+/// first, then the WAV itself (cast-4yhj). `?flacCopies=1` turns it on in
+/// a browser (the browser tests' stand-in for an app guest).
+fn flac_copies() -> bool {
+    if query_param("flacCopies").as_deref() == Some("1") {
+        return true;
+    }
+    let host = window().location().hostname().unwrap_or_default();
+    let own = host == "localhost" || host == "[::1]" || host.starts_with("127.");
+    contact_offer::bridge().is_some() && !own
 }
 
 /// A worker's own error event (its script failed to load, or threw). Left

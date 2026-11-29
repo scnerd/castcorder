@@ -22,6 +22,18 @@
 //! - On a transfer DONE the worker closes the file, removes it from OPFS and
 //!   posts `synced {name}`: the host holds it verified, so this is the only
 //!   delete. `xfer-reset` forgets work in flight (channel gone).
+//! - FLAC copies (cast-4yhj; `outbox {flacCopies: true}`, an app guest's
+//!   call window): each finished audio track is first made into
+//!   `<track>.flac`, 24-bit, every sample the WAV's to the nearest 24-bit
+//!   step (castcorder-recorder `Floats::Nearest24`), a step at a time with
+//!   the worker free between steps (it also records), then read back and
+//!   checked; `<track>.flac-ok` marks it done (`<track>.noflac`: it cannot
+//!   be, the track goes as before). The copy is offered under the track's
+//!   name, quick to send, and the WAV as `<track>-original`, which the host
+//!   pulls after all other audio (`castcorder_core::sync::ORIGINAL`). Once
+//!   the copy is delivered `<track>.flac-sent` marks it; the sidecar and
+//!   timing metadata stay until the WAV itself is delivered, so a page
+//!   opened later still finds and offers the original.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -63,7 +75,19 @@ thread_local! {
     static PREPARE_AGAIN: Cell<bool> = const { Cell::new(false) };
     /// The transfer progress last posted to the page.
     static PROGRESS: RefCell<Vec<(String, u8)>> = const { RefCell::new(Vec::new()) };
+    /// Offer FLAC copies first (`outbox {flacCopies}`).
+    static FLAC_COPIES: Cell<bool> = const { Cell::new(false) };
+    /// The tracks whose FLAC copy is being made.
+    static COPYING: RefCell<std::collections::BTreeSet<String>> =
+        const { RefCell::new(std::collections::BTreeSet::new()) };
 }
+
+/// The marker of a finished, checked FLAC copy (see the module docs).
+const FLAC_OK: &str = ".flac-ok";
+/// The marker of a delivered FLAC copy.
+const FLAC_SENT: &str = ".flac-sent";
+/// The marker of a track with no FLAC copy (it cannot have one).
+const NO_FLAC: &str = ".noflac";
 
 fn js_err(e: JsValue) -> io::Error {
     io::Error::other(describe(&e))
@@ -155,6 +179,12 @@ pub async fn prepare(msg: JsValue) -> Result<(), JsValue> {
 /// take status is a recording one), and the track must still be offered
 /// once it stops (cast-83e).
 pub fn set_scope(msg: &JsValue) {
+    // `start` carries it too: a track can finish before the page's first
+    // `outbox`, and must still go as a FLAC copy first.
+    let flac = get(msg, "flacCopies");
+    if !flac.is_undefined() {
+        FLAC_COPIES.set(flac.is_truthy());
+    }
     let call = string(msg, "call");
     let legacy = crate::scope::normalize(&string(msg, "legacy"));
     if call.is_empty() {
@@ -265,15 +295,30 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         o.borrow_mut()
             .get_or_insert_with(|| GuestOutbox::new(call, SyncConfig::default()));
     });
-    for n in entry_names(&dir)
-        .await?
-        .iter()
-        .filter(|n| n.ends_with(".wav"))
-    {
+    let names = entry_names(&dir).await?;
+    let has = |n: String| names.contains(&n);
+    for n in names.iter().filter(|n| n.ends_with(".wav")) {
         let track = n.trim_end_matches(".wav").to_string();
-        if OUTBOX.with(|o| o.borrow().as_ref().is_some_and(|o| o.contains(&track))) {
+        let original = format!("{track}{}", castcorder_core::sync::ORIGINAL);
+        if OUTBOX.with(|o| {
+            o.borrow()
+                .as_ref()
+                .is_some_and(|o| o.contains(&track) || o.contains(&original))
+        }) {
             continue;
         }
+        if COPYING.with(|c| c.borrow().contains(&track)) {
+            continue;
+        }
+        // How this track goes: as before, or its FLAC copy first (made now
+        // if it is not yet), or, the copy delivered, only the original.
+        // An app guest's page (`flacCopies`), or a track already copied.
+        let copy = !has(format!("{track}{NO_FLAC}"))
+            && (FLAC_COPIES.get()
+                || has(format!("{track}{FLAC_OK}"))
+                || has(format!("{track}{FLAC_SENT}")));
+        let sent = copy && has(format!("{track}{FLAC_SENT}"));
+        let ready = copy && !sent && has(format!("{track}{FLAC_OK}"));
         let json = format!("{track}.json");
         let h = match open_existing(&dir, &json).await {
             Opened::Open(h) => h,
@@ -302,6 +347,12 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
                 continue;
             }
         };
+        if copy && !sent && !ready {
+            h.close();
+            wav.close();
+            start_copy(track.clone());
+            continue;
+        }
         let base = TrackOffer {
             device: string(&meta, "device"),
             take: TakeId(num(&meta, "take") as u32),
@@ -311,6 +362,37 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             size: 0,
             root: [0; 32],
             format: "wav".into(),
+        };
+        // The FLAC copy, under the track's name (opened before anything is
+        // added, so a busy copy skips the whole track this pass).
+        let flac = if ready {
+            let name = format!("{track}.flac");
+            match open_existing(&dir, &name).await {
+                Opened::Open(f) => Some((
+                    TrackOffer {
+                        format: "flac".into(),
+                        ..base.clone()
+                    },
+                    OpfsFile::register(name, f),
+                )),
+                Opened::Missing | Opened::Busy(_) => {
+                    h.close();
+                    wav.close();
+                    audio_busy = true;
+                    info!(track = %track, "FLAC copy in use elsewhere; not offered this pass");
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let media = if copy {
+            TrackOffer {
+                name: original.clone(),
+                ..base.clone()
+            }
+        } else {
+            base.clone()
         };
         let sidecar = TrackOffer {
             name: format!("{track}-sidecar"),
@@ -325,6 +407,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             Opened::Busy(_) => {
                 h.close();
                 wav.close();
+                if let Some((_, f)) = &flac {
+                    release(&f.file_name());
+                }
                 audio_busy = true;
                 info!(track = %track, "track in use elsewhere; not offered this pass");
                 continue;
@@ -339,7 +424,12 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             (offer, OpfsFile::register(timing_name, t))
         });
         tag(
-            &[track.as_str(), &sidecar.name, &format!("{track}-timing")],
+            &[
+                track.as_str(),
+                &original,
+                &sidecar.name,
+                &format!("{track}-timing"),
+            ],
             &scope,
         );
         let wav_file = OpfsFile::register(n.clone(), wav);
@@ -347,7 +437,10 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         let r = OUTBOX.with(|o| {
             let mut o = o.borrow_mut();
             let o = o.as_mut().expect("created above");
-            o.add(base, wav_file)?;
+            if let Some((offer, file)) = flac {
+                o.add(offer, file)?;
+            }
+            o.add(media, wav_file)?;
             o.add(sidecar, json_file)?;
             match timing {
                 Some((offer, file)) => o.add(offer, file).map(|_| ()),
@@ -393,6 +486,113 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     set(&out, "calls", calls);
     post(&out);
     Ok(())
+}
+
+impl OpfsFile {
+    /// The OPFS file name it was registered with.
+    fn file_name(&self) -> String {
+        HANDLES.with(|m| {
+            m.borrow()
+                .get(&self.id)
+                .map(|(f, _)| f.clone())
+                .unwrap_or_default()
+        })
+    }
+}
+
+/// Whether `name` is in `dir`.
+async fn exists(dir: &web_sys::FileSystemDirectoryHandle, name: &str) -> bool {
+    entry_names(dir)
+        .await
+        .is_ok_and(|v| v.iter().any(|n| n == name))
+}
+
+/// Create the empty marker file `name` in `dir`.
+async fn touch(dir: &web_sys::FileSystemDirectoryHandle, name: &str) -> Result<(), JsValue> {
+    open_sync(dir, name, true).await?.close();
+    Ok(())
+}
+
+/// Let the worker's other messages (recording) run.
+async fn yield_now() {
+    let p = js_sys::Promise::new(&mut |done, _| {
+        let _ = crate::js::call(&js_sys::global(), "setTimeout", &[&done, &JsValue::from(0)]);
+    });
+    let _ = JsFuture::from(p).await;
+}
+
+/// Make `track`'s FLAC copy in the background, then offer again.
+fn start_copy(track: String) {
+    if !COPYING.with(|c| c.borrow_mut().insert(track.clone())) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async move {
+        match make_copy(&track).await {
+            Ok(()) => {
+                info!(track = %track, "FLAC copy made and checked; it goes first, then the WAV")
+            }
+            Err(e) => {
+                warn!(track = %track, error = %e, "no FLAC copy; the WAV goes as it is");
+                if let Ok(dir) = tracks_dir().await {
+                    let _ = touch(&dir, &format!("{track}{NO_FLAC}")).await;
+                }
+            }
+        }
+        COPYING.with(|c| c.borrow_mut().remove(&track));
+        prepare_later();
+    });
+}
+
+/// `<track>.flac` from `<track>.wav`, checked, and marked done.
+async fn make_copy(track: &str) -> Result<(), String> {
+    use castcorder_recorder::{FlacCheck, Floats, WavToFlac};
+    let js = |e: JsValue| describe(&e);
+    let dir = tracks_dir().await.map_err(js)?;
+    let wav = match open_existing(&dir, &format!("{track}.wav")).await {
+        Opened::Open(h) => h,
+        Opened::Missing => return Err("the WAV is gone".into()),
+        Opened::Busy(why) => return Err(format!("the WAV is in use: {why}")),
+    };
+    let name = format!("{track}.flac");
+    let flac = match open_sync(&dir, &name, true).await {
+        Ok(h) => h,
+        Err(e) => {
+            wav.close();
+            return Err(describe(&e));
+        }
+    };
+    let (w, f) = (
+        OpfsFile::register(format!("{track}.wav"), wav),
+        OpfsFile::register(name.clone(), flac),
+    );
+    let both = |a: &OpfsFile, b: &OpfsFile| (OpfsFile { id: a.id }, OpfsFile { id: b.id });
+    let result: Result<(), String> = async {
+        let (a, b) = both(&w, &f);
+        let mut conv = WavToFlac::start(a, b, Floats::Nearest24).map_err(|e| e.to_string())?;
+        loop {
+            if conv.step().map_err(|e| e.to_string())?.is_some() {
+                break;
+            }
+            yield_now().await;
+        }
+        drop(conv);
+        let (a, b) = both(&w, &f);
+        let mut check = FlacCheck::start(a, b, Floats::Nearest24).map_err(|e| e.to_string())?;
+        while !check.step().map_err(|e| e.to_string())? {
+            yield_now().await;
+        }
+        Ok(())
+    }
+    .await;
+    release(&format!("{track}.wav"));
+    release(&name);
+    match result {
+        Ok(()) => touch(&dir, &format!("{track}{FLAC_OK}")).await.map_err(js),
+        Err(e) => {
+            let _ = JsFuture::from(dir.remove_entry(&name)).await;
+            Err(e)
+        }
+    }
 }
 
 /// Send frames worth about `room` bytes (at least one frame if any is ready).
@@ -465,11 +665,53 @@ pub async fn xfer_in(msg: JsValue) -> Result<(), JsValue> {
             format!("{}.json", c.name.trim_end_matches("-sidecar"))
         } else if let Some(track) = c.name.strip_suffix("-timing") {
             format!("{track}{}", castcorder_core::timing::SUFFIX)
+        } else if let Some(track) = c.name.strip_suffix(castcorder_core::sync::ORIGINAL)
+            && castcorder_core::sync::is_original(&c)
+        {
+            format!("{track}.wav")
         } else {
             format!("{}.{}", c.name, c.format)
         };
+        // A FLAC copy's track keeps its sidecar and timing metadata until
+        // the WAV itself is delivered (see the module docs): they are how a
+        // later page finds the original.
+        let track = file
+            .strip_suffix(".json")
+            .or_else(|| file.strip_suffix(castcorder_core::timing::SUFFIX));
+        let keep = match track {
+            Some(t) if !log => {
+                exists(&dir, &format!("{t}.wav")).await
+                    && exists(&dir, &format!("{t}{FLAC_SENT}")).await
+            }
+            _ => false,
+        };
         release(&file);
-        JsFuture::from(dir.remove_entry(&file)).await?;
+        if keep {
+            info!(track = %c.name, "delivered; kept until the original is delivered");
+        } else {
+            JsFuture::from(dir.remove_entry(&file)).await?;
+        }
+        if c.format == "flac" {
+            touch(&dir, &format!("{}{FLAC_SENT}", c.name)).await?;
+            let _ = JsFuture::from(dir.remove_entry(&format!("{}{FLAC_OK}", c.name))).await;
+        } else if let Some(track) = file.strip_suffix(".wav") {
+            for m in [FLAC_SENT, FLAC_OK, NO_FLAC] {
+                let _ = JsFuture::from(dir.remove_entry(&format!("{track}{m}"))).await;
+            }
+            if castcorder_core::sync::is_original(&c) {
+                // Its sidecar and timing metadata, delivered before and kept
+                // for it, go now.
+                for f in [
+                    format!("{track}.json"),
+                    format!("{track}{}", castcorder_core::timing::SUFFIX),
+                ] {
+                    if exists(&dir, &f).await {
+                        release(&f);
+                        let _ = JsFuture::from(dir.remove_entry(&f)).await;
+                    }
+                }
+            }
+        }
         info!(device = %c.device, take = c.take.0, track = %c.name, file = %file, "local copy deleted after verified receipt");
         let o = object();
         set(&o, "type", "synced");

@@ -8,6 +8,18 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The live transcript shows what someone is saying while they are still talking, as a draft that
+  their finished line replaces, and drops a line the transcription engine repeats word for word.
+- The host now keeps FLAC copies of guests' tracks as well as its own, and a float recording
+  (such as a float microphone or a browser guest) is converted to FLAC too when that loses
+  nothing: every sample is checked against the WAV.
+- Guests using the app send each recording first as a compact 24-bit FLAC, so the host can use a
+  take long before the full-quality original WAV, which follows it, has arrived.
+
+## [0.1.0] - 2026-11-28
+
 First release. Castcorder is a free app for recording podcasts: everyone talks over a live
 call while each machine records its own microphone (and camera) locally at full quality, then
 hands the files to the host.
@@ -68,4 +80,5 @@ hands the files to the host.
   "Show device names" offer appeared), so a quick click on Join is no longer lost on the space
   around it.
 
-[unreleased]: https://github.com/scnerd/castcorder/commits/main
+[0.1.0]: https://github.com/scnerd/castcorder/releases/tag/v0.1.0
+[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.0...HEAD
