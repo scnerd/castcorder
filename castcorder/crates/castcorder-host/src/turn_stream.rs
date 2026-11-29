@@ -86,7 +86,7 @@ pub(crate) fn start(
     kind: Kind,
     roots: Arc<rustls::RootCertStore>,
 ) -> io::Result<Bridge> {
-    let udp = UdpSocket::bind("127.0.0.1:0")?;
+    let udp = bind_bridge_socket()?;
     udp.set_read_timeout(Some(POLL))?;
     let addr = udp.local_addr()?;
     info!(%addr, %host, port, ?kind, "TURN stream bridge started");
@@ -96,6 +96,19 @@ pub(crate) fn start(
         .name(name)
         .spawn(move || run(udp, &host, port, kind, &roots))?;
     Ok(Bridge { addr })
+}
+
+/// The loopback UDP socket the transport sends to. Its receive buffer is made
+/// big: Windows defaults to 64 KB, which holds only about a thousand small
+/// datagrams (each costs 64 bytes), so a bulk upload's burst of
+/// acknowledgements was dropped before the bridge's turn came round.
+fn bind_bridge_socket() -> io::Result<UdpSocket> {
+    use socket2::{Domain, Socket, Type};
+    let sock = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
+    // Best effort: the system may cap it.
+    let _ = sock.set_recv_buffer_size(4 << 20);
+    sock.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())?;
+    Ok(sock.into())
 }
 
 fn web_roots() -> rustls::RootCertStore {
