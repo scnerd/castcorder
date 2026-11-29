@@ -5,7 +5,8 @@
 //! nothing is downloaded). With the `vulkan` feature it uses the GPU when one
 //! is usable and the CPU otherwise. Each utterance is transcribed on its own
 //! (no context carried over), greedy, English, at temperature 0, so the same
-//! audio gives the same text. Non-speech is dropped: segments whisper itself
+//! audio gives the same text, except that a decode that loops is retried
+//! warmer (whisper.cpp's repetition check, see `transcribe`). Non-speech is dropped: segments whisper itself
 //! rates as probably not speech, and markers such as "[BLANK_AUDIO]" or
 //! "(music)".
 //!
@@ -92,6 +93,15 @@ fn hiss(secs: f32) -> Vec<f32> {
 
 /// A segment whisper rates at least this likely to be non-speech is dropped.
 const NO_SPEECH: f32 = 0.6;
+/// How much warmer each retry of a decode that looped is (whisper.cpp's own
+/// default); a loop is retried at 0.2, 0.4, ... up to 1.0.
+const TEMPERATURE_STEP: f32 = 0.2;
+/// A decode whose token entropy is under this is a loop (whisper.cpp's
+/// default, the same as OpenAI's compression ratio check of 2.4).
+const REPETITION_ENTROPY: f32 = 2.4;
+/// Average log probability under which whisper.cpp would also retry warmer:
+/// set so low it never fires, so only a loop causes a retry.
+const NEVER_BY_CONFIDENCE: f32 = -100.0;
 /// Audio quieter than this (RMS, about -50 dBFS) is not given to the model:
 /// whisper invents words for near-silence.
 const QUIET_RMS: f32 = 0.003;
@@ -212,8 +222,16 @@ impl Whisper {
         p.set_language(Some("en"));
         p.set_translate(false);
         p.set_no_context(true);
+        // Greedy at temperature 0 can get stuck in a loop ("Thank you. Thank
+        // you. ..."). whisper.cpp's own guard is on: a decode whose tokens are
+        // too repetitive (entropy under the threshold) is run again at a
+        // warmer temperature, up to 1.0. The other trigger, a low average log
+        // probability, is off (threshold far below any real value), so plain
+        // quiet or unclear speech still decodes once, at temperature 0.
         p.set_temperature(0.0);
-        p.set_temperature_inc(0.0);
+        p.set_temperature_inc(TEMPERATURE_STEP);
+        p.set_entropy_thold(REPETITION_ENTROPY);
+        p.set_logprob_thold(NEVER_BY_CONFIDENCE);
         p.set_suppress_blank(true);
         p.set_suppress_nst(true);
         p.set_print_progress(false);
@@ -252,132 +270,12 @@ impl Whisper {
                 text,
             });
         }
-        Ok(squash_repeats(out))
+        Ok(out)
     }
-}
-
-/// Words of `text` for comparing repeats: lowercase, punctuation dropped.
-fn words(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .map(|w| {
-            w.chars()
-                .filter(|c| c.is_alphanumeric())
-                .collect::<String>()
-                .to_lowercase()
-        })
-        .filter(|w| !w.is_empty())
-        .collect()
-}
-
-/// Collapse a phrase the model repeats in a loop (greedy decoding at
-/// temperature 0 can get stuck: "Thank you. Thank you. Thank you. ...") to one
-/// occurrence. A run of the same 1..=12 words is only a loop from 3 repeats on:
-/// people do say a phrase twice on purpose ("I think so. I think so."), and a
-/// wrong guess here deletes what they said.
-fn squash_text(text: &str) -> String {
-    let toks: Vec<&str> = text.split_whitespace().collect();
-    let keys: Vec<String> = toks.iter().map(|w| words(w).concat()).collect();
-    let mut out: Vec<&str> = Vec::new();
-    let mut i = 0;
-    while i < toks.len() {
-        let mut skipped = false;
-        for n in 1..=12usize.min((toks.len() - i) / 2) {
-            let mut reps = 1;
-            while i + (reps + 1) * n <= toks.len()
-                && keys[i..i + n] == keys[i + reps * n..i + (reps + 1) * n]
-            {
-                reps += 1;
-            }
-            if reps >= 3 {
-                out.extend(&toks[i..i + n]);
-                i += reps * n;
-                skipped = true;
-                break;
-            }
-        }
-        if !skipped {
-            out.push(toks[i]);
-            i += 1;
-        }
-    }
-    out.join(" ")
-}
-
-/// Loops within a segment collapsed, and a run of three or more segments that
-/// all say the same thing reduced to one (its time spans the run). Two in a
-/// row stay: people do repeat themselves ("Yes. Yes.").
-fn squash_repeats(segs: Vec<Segment>) -> Vec<Segment> {
-    // Each kept segment with the segments that said the same, in a row.
-    let mut runs: Vec<(Segment, Vec<Segment>)> = Vec::new();
-    for mut s in segs {
-        s.text = squash_text(&s.text);
-        if s.text.is_empty() {
-            continue;
-        }
-        match runs.last_mut() {
-            Some((first, rest)) if words(&first.text) == words(&s.text) => rest.push(s),
-            _ => runs.push((s, Vec::new())),
-        }
-    }
-    let mut out = Vec::new();
-    for (mut first, rest) in runs {
-        if rest.len() >= 2 {
-            first.end_ms = rest.last().map_or(first.end_ms, |l| l.end_ms);
-            out.push(first);
-        } else {
-            out.push(first);
-            out.extend(rest);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Segment, squash_repeats, squash_text};
-
-    #[test]
-    fn a_looping_phrase_is_said_once_and_real_repeats_stay() {
-        assert_eq!(
-            squash_text("Thank you. Thank you. Thank you. Thank you."),
-            "Thank you."
-        );
-        assert_eq!(squash_text("No no no no no way"), "No way");
-        assert_eq!(
-            squash_text("Well, I think so. I think so. I think so. Maybe."),
-            "Well, I think so. Maybe."
-        );
-        // Said twice on purpose, or just a stutter: untouched.
-        assert_eq!(squash_text("very very good"), "very very good");
-        assert_eq!(
-            squash_text("Well, I think so. I think so. Maybe."),
-            "Well, I think so. I think so. Maybe."
-        );
-        assert_eq!(
-            squash_text("Hello there, welcome back"),
-            "Hello there, welcome back"
-        );
-    }
-
-    #[test]
-    fn a_run_of_three_identical_segments_becomes_one() {
-        let seg = |a, b, t: &str| Segment {
-            start_ms: a,
-            end_ms: b,
-            text: t.into(),
-        };
-        let got = squash_repeats(vec![
-            seg(0, 1000, "Thank you."),
-            seg(1000, 2000, "thank you"),
-            seg(2000, 3000, "Thank you."),
-            seg(3000, 4000, "Next topic."),
-        ]);
-        assert_eq!(got.len(), 2);
-        assert_eq!((got[0].start_ms, got[0].end_ms), (0, 3000));
-        // Twice in a row is the speaker, not a loop.
-        let two = squash_repeats(vec![seg(0, 1000, "Yes."), seg(1000, 2000, "yes")]);
-        assert_eq!(two.len(), 2);
-    }
     #[test]
     fn the_gpu_model_is_tried_first_and_either_rather_than_none() {
         let dir = std::env::temp_dir().join(format!("castcorder-pick-{}", std::process::id()));
