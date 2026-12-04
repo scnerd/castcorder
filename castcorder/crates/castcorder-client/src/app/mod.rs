@@ -645,10 +645,6 @@ fn worker_cmd(cmd: &str) -> JsValue {
     if cmd == "outbox" || cmd == "start" {
         set(&o, "flacCopies", flac_copies());
     }
-    if cmd == "stop" {
-        // The worker keeps the audio captured until now (cast-rnfn).
-        set(&o, "atUs", lifecycle::device_now_us());
-    }
     o
 }
 

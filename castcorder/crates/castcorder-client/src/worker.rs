@@ -480,7 +480,9 @@ impl Active {
 struct Drain {
     /// The source whose reader finishes the stop.
     generation: u32,
-    /// Device time (us) of the stop: audio captured until then is kept.
+    /// This worker's device time (us) when the stop arrived: audio captured
+    /// until then is kept. (Not the page's time: a page's and a worker's
+    /// `performance.timeOrigin` can disagree.)
     until_us: f64,
     /// Device time (us) after which the track stops whatever was read.
     deadline_us: f64,
@@ -931,6 +933,12 @@ async fn read_source(
         if let Some(d) = drain_for(generation) {
             let captured_to = ts + floor + n as f64 * 1e6 / f64::from(rate.max(1));
             if captured_to >= d.until_us || now >= d.deadline_us {
+                info!(
+                    capture_path = path,
+                    behind_ms = (now - captured_to).max(0.0) / 1000.0,
+                    timed_out = captured_to < d.until_us,
+                    "read the audio queued before the stop"
+                );
                 DRAIN.set(None);
                 finish().await?;
                 if SOURCE_GEN.get() != generation {
@@ -1175,21 +1183,15 @@ async fn open_track(msg: JsValue) -> Result<String, JsValue> {
     Ok(name)
 }
 
-/// The `stop` command: at the page's device time `atUs`, when given, so a
-/// reader that is behind first takes the audio captured until then
-/// ([`Drain`]).
-async fn stop_cmd(msg: &JsValue) -> Result<(), JsValue> {
-    let at = get(msg, "atUs").as_f64().filter(|t| *t > 0.0);
+/// The `stop` command: a reader that is behind first takes the audio
+/// captured until now ([`Drain`]).
+async fn stop_cmd() -> Result<(), JsValue> {
     let reading = SOURCE.with(|s| matches!(*s.borrow(), Some(Source::Reader(..))));
-    if let Some(until_us) = at
-        && reading
-        && !STARTING.get()
-        && DRAIN.get().is_none()
-        && ACTIVE.with(|a| a.borrow().is_some())
+    if reading && !STARTING.get() && DRAIN.get().is_none() && ACTIVE.with(|a| a.borrow().is_some())
     {
         DRAIN.set(Some(Drain {
             generation: SOURCE_GEN.get(),
-            until_us,
+            until_us: device_now_us(),
             deadline_us: device_now_us() + DRAIN_MAX_US,
         }));
         let generation = SOURCE_GEN.get();
@@ -1646,7 +1648,7 @@ pub fn main() {
                     }
                 },
                 "start" => start(msg).await,
-                "stop" => stop_cmd(&msg).await,
+                "stop" => stop_cmd().await,
                 "vstart" => crate::video::start(msg).await,
                 "vstarted" | "vchunk" | "vstop" => {
                     crate::video::handle(msg);
