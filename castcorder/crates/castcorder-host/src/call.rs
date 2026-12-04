@@ -25,13 +25,8 @@ use std::path::PathBuf;
 mod link;
 mod offer;
 mod routing;
-#[cfg(test)]
-mod sim;
 mod status;
 mod sync;
-#[cfg(test)]
-#[path = "../../castcorder-transport/tests/support/mod.rs"]
-mod test_guest;
 pub use routing::{CallView, RoomView, Rooms};
 
 use crate::room::{Admission, Effect, Need, Room};

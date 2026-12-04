@@ -31,6 +31,8 @@ pub mod registration;
 mod rendezvous;
 mod room;
 mod rooms;
+#[cfg(test)]
+mod sim;
 mod tls;
 pub use tls::unverified_client;
 mod tracks;
