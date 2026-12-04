@@ -8,6 +8,21 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-04
+
+### Fixed
+
+- Security: the host machine's own page (localhost) now answers only requests from itself, so
+  another website open in the same browser can no longer read the call link or control takes.
+- Security: a guest's offer of a recording is bounded (size, take number, how many tracks, and
+  the free space on the host's disk), so a guest in a room cannot fill the host's disk.
+- Security: guests on the same network need the room's call secret like any other guest. The
+  LAN links the host shows now carry it (`#lan.<secret>`); an old LAN link without it is refused.
+- Security: the app's windows load only the host's own pages or the configured rendezvous.
+- On Windows, a host relaying a call over TCP or TLS (TURN) no longer stalls for seconds at a
+  time: every read on the relay connection waited 8 s instead of a few milliseconds.
+- Transcription retries a passage the speech engine gets stuck repeating ("Thank you. Thank you. ...") instead of showing the loop.
+
 ### Changed
 
 - The live transcript shows what someone is saying while they are still talking, as a draft that
@@ -81,4 +96,5 @@ hands the files to the host.
   around it.
 
 [0.1.0]: https://github.com/scnerd/castcorder/releases/tag/v0.1.0
-[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.0...HEAD
+[0.1.1]: https://github.com/scnerd/castcorder/compare/v0.1.0...v0.1.1
+[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.1...HEAD
