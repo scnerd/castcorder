@@ -803,8 +803,11 @@ impl Contacts {
                 g.board
                     .heard(device, person, &crate::http::clean_label(&a.device), now_ms)
             }
-            // Refused by the rendezvous's rate limit: nothing learned.
-            Err(e) if e.starts_with(castcorder_link::wire::code::RATE_LIMITED) => {}
+            // Refused by the rendezvous's rate limit, or the rendezvous was
+            // not reached (cast-x3t8): nothing learned about the install.
+            Err(e)
+                if e.starts_with(castcorder_link::wire::code::RATE_LIMITED)
+                    || e.starts_with(crate::rendezvous::UNREACHABLE) => {}
             Err(_) => g.board.gone(device, now_ms),
         }
     }
