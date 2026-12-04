@@ -133,8 +133,15 @@ fn finish(
     tcp.set_nodelay(true)?;
     tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+    // The stream's own handle gets the short read timeout (the handshake, on
+    // `raw`, keeps the long one): on Windows a cloned socket handle keeps the
+    // options it had when it was cloned, so setting the timeout on `tcp`
+    // afterwards left every read on the stream waiting CONNECT_TIMEOUT (8 s),
+    // stalling the whole bridge (cast-xl14).
+    let own = tcp.try_clone()?;
+    own.set_read_timeout(Some(POLL))?;
     let stream: Box<dyn Stream> = match kind {
-        Kind::Tcp => Box::new(tcp.try_clone()?),
+        Kind::Tcp => Box::new(own),
         Kind::Tls => {
             let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let cfg = rustls::ClientConfig::builder_with_provider(provider)
@@ -150,7 +157,7 @@ fn finish(
             while conn.is_handshaking() {
                 conn.complete_io(&mut raw)?;
             }
-            Box::new(rustls::StreamOwned::new(conn, tcp.try_clone()?))
+            Box::new(rustls::StreamOwned::new(conn, own))
         }
     };
     // The handshake is done: from here a read waits only POLL.
