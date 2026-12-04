@@ -213,9 +213,32 @@ pub(crate) struct Wire<'a, S> {
     pub(crate) spare: Option<&'a S>,
     pub(crate) relays: &'a mut [Relay; 2],
     pub(crate) now: Duration,
+    /// The relay still draining after a renewal: the guests are being moved
+    /// off its allocation onto the active one.
+    pub(crate) draining: Option<usize>,
+    pub(crate) active: usize,
 }
 
 impl<S: DatagramSocket> Wire<'_, S> {
+    /// `send`, and when the datagram leaves from the allocation being
+    /// drained, also from the active one. A guest whose ICE restart has not
+    /// completed has moved to the new allocation (its browser within seconds)
+    /// and may no longer listen on the old one, while the host cannot use the
+    /// new one before the restart's answer arrives; that answer is several SCTP
+    /// packets and needs the host's acknowledgements to get through
+    /// (cast-n3jb). A copy of a DTLS datagram is dropped by the receiver's
+    /// replay window, so this costs bandwidth only, for the drain.
+    pub(crate) fn send_both(&mut self, source: SocketAddr, to: SocketAddr, contents: &[u8]) {
+        self.send(source, to, contents);
+        let Some(d) = self.draining else { return };
+        if contents.first().is_none_or(|b| *b < 20) || self.relays[d].relayed() != Some(source) {
+            return;
+        }
+        if let Some(new) = self.relays[self.active].relayed() {
+            self.send(new, to, contents);
+        }
+    }
+
     pub(crate) fn send(&mut self, source: SocketAddr, to: SocketAddr, contents: &[u8]) {
         if self.relays[0].relayed() == Some(source) {
             self.relays[0].send(self.socket, to, contents, self.now);
@@ -375,7 +398,13 @@ impl Guest {
             self.negotiate_if_needed();
             match self.rtc.poll_output() {
                 Ok(Output::Timeout(t)) => return Some(t),
-                Ok(Output::Transmit(t)) => wire.send(t.source, t.destination, &t.contents),
+                Ok(Output::Transmit(t)) => {
+                    if self.retired.is_empty() {
+                        wire.send(t.source, t.destination, &t.contents);
+                    } else {
+                        wire.send_both(t.source, t.destination, &t.contents);
+                    }
+                }
                 Ok(Output::Event(e)) => self.handle_event(e, now),
                 Err(e) => {
                     warn!(error = ?e, "poll_output failed, disconnecting");
@@ -722,6 +751,14 @@ impl Guest {
     /// Any frame on control proves the guest is alive.
     fn seen_at(&mut self, now: Instant) {
         self.last_seen = Some(now.saturating_duration_since(self.base));
+    }
+
+    /// A datagram that proves the guest is alive reached its connection; only
+    /// once control is open (before, `connect_timeout` rules).
+    pub(crate) fn heard_at(&mut self, now: Instant) {
+        if self.last_seen.is_some() {
+            self.seen_at(now);
+        }
     }
 
     fn handle_answer(&mut self, sdp: &str) {

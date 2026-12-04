@@ -148,6 +148,8 @@ pub(crate) struct Relay {
     /// [`Relay::exhausted`]).
     exhausted: bool,
     requested: Vec<IpAddr>,
+    /// Peers (by IP) the server has confirmed a permission for.
+    granted: Vec<IpAddr>,
     /// When the next keepalive is due, and the one awaiting its answer.
     keepalive_at: Duration,
     keepalive: Option<castcorder_link::stun::TxId>,
@@ -284,6 +286,12 @@ impl Relay {
         self.requested.clone()
     }
 
+    /// Whether the server has confirmed a permission for `ip` (its datagrams
+    /// reach this allocation).
+    pub(crate) fn permitted(&self, ip: IpAddr) -> bool {
+        self.granted.contains(&ip)
+    }
+
     /// Ask for a permission for `ip` unless asked already.
     pub(crate) fn permit<S: DatagramSocket>(&mut self, socket: &S, ip: IpAddr, now: Duration) {
         let Some(c) = self.client.as_mut() else {
@@ -348,6 +356,7 @@ impl Relay {
             let creds = TurnCredentials::new(&server.username, &server.password);
             let addr = server.address(self.at);
             info!(server = %addr, local = %local, "turn allocation requested");
+            self.granted.clear();
             self.client = Some(TurnClientUdp::allocate(local, addr, TurnConfig::new(creds)));
             self.deadline = Some(now + ALLOCATE_TIMEOUT);
             self.send_failed = false;
@@ -444,6 +453,7 @@ impl Relay {
         self.relayed = None;
         self.refresh_sent_at = None;
         self.requested.clear();
+        self.granted.clear();
         self.stats.failures += 1;
         self.retry_at = now + wait;
     }
@@ -496,11 +506,15 @@ impl Relay {
                 }
                 TurnEvent::PermissionCreated(_, ip) => {
                     info!(peer = %ip, "turn permission created");
+                    if !self.granted.contains(&ip) {
+                        self.granted.push(ip);
+                    }
                     self.stats.permissions += 1;
                 }
                 TurnEvent::PermissionCreateFailed(_, ip) => {
                     warn!(peer = %ip, "turn permission failed");
                     self.requested.retain(|r| *r != ip);
+                    self.granted.retain(|r| *r != ip);
                 }
                 other => debug!(event = ?other, "turn event"),
             }

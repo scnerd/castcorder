@@ -359,6 +359,10 @@ const MAX_WAIT: Duration = Duration::from_millis(100);
 /// to the renewed one (ICE restarts in well under this).
 const RELAY_DRAIN: Duration = Duration::from_secs(8);
 
+/// How long a renewed allocation may wait for its permissions before the
+/// guests are moved to it anyway.
+const PERMIT_PATIENCE: Duration = Duration::from_secs(3);
+
 /// Binds a new socket like the host's own, on a source port not used before.
 pub type SocketFactory<S> = Box<dyn FnMut() -> std::io::Result<S> + Send>;
 
@@ -387,6 +391,8 @@ pub struct Host<S, C> {
     active: usize,
     /// The relay allocating with new credentials, to switch to once granted.
     rotating: Option<usize>,
+    /// Since when a renewed allocation has waited for its permissions.
+    switch_waiting: Option<Duration>,
     /// The replaced relay and when to delete its allocation.
     draining: Option<(usize, Duration)>,
     /// The relayed address the guests were last offered (cast-9h00): when the
@@ -444,6 +450,7 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
             relays: [Relay::default(), Relay::default()],
             active: 0,
             rotating: None,
+            switch_waiting: None,
             draining: None,
             offered: None,
             local_tracks: Vec::new(),
@@ -674,17 +681,10 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
         }
         if let Some(b) = self.rotating
             && self.relays[b].relayed().is_some()
+            && self.ready_to_switch(b, now_d)
         {
             let a = self.active;
             let old = self.relays[a].relayed();
-            let sock = if b == 0 {
-                &self.socket
-            } else {
-                self.spare.as_ref().expect("rotating needs the spare")
-            };
-            for ip in self.relays[a].peers() {
-                self.relays[b].permit(sock, ip, now_d);
-            }
             self.active = b;
             self.rotating = None;
             self.draining = Some((a, now_d + RELAY_DRAIN));
@@ -994,6 +994,8 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
             spare: self.spare.as_ref(),
             relays: &mut self.relays,
             now: now_d,
+            draining: self.draining.map(|(i, _)| i),
+            active: self.active,
         };
         // Poll every guest until only timeouts are left, propagating what each
         // produced; repeat, since propagation makes others produce output.
@@ -1064,6 +1066,31 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
         }
     }
 
+    /// Make before break: guests are offered the renewed allocation only once
+    /// the server will pass what they send to it (a permission for each of
+    /// them). A guest that moves at once (a browser moves within seconds) would
+    /// otherwise be sending into a relay that drops it until the permission
+    /// request, itself subject to loss, has been answered (cast-n3jb). Bounded:
+    /// after `PERMIT_PATIENCE` the switch goes ahead regardless.
+    fn ready_to_switch(&mut self, b: usize, now: Duration) -> bool {
+        let a = self.active;
+        let sock = if b == 0 {
+            &self.socket
+        } else {
+            self.spare.as_ref().expect("rotating needs the spare")
+        };
+        let peers = self.relays[a].peers();
+        for ip in &peers {
+            self.relays[b].permit(sock, *ip, now);
+        }
+        let since = *self.switch_waiting.get_or_insert(now);
+        if peers.iter().all(|ip| self.relays[b].permitted(*ip)) || now >= since + PERMIT_PATIENCE {
+            self.switch_waiting = None;
+            return true;
+        }
+        false
+    }
+
     fn route(&mut self, payload: Vec<u8>, source: SocketAddr, now: Instant, via: usize) {
         let now_d = now.saturating_duration_since(self.base);
         // TURN first: the server's responses and relayed peer data share the
@@ -1122,6 +1149,14 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
         };
         let _e = g.span.clone().entered();
         g.handle_input(input);
+        // Any DTLS, RTP or RTCP datagram the guest sent proves it is alive,
+        // not only a frame that got through control: control is one ordered
+        // stream, so a lost packet of a large message (the restart's answer)
+        // holds every heartbeat behind it for SCTP's retransmit timer, while
+        // the guest itself keeps sending (cast-n3jb).
+        if payload.first().is_some_and(|b| *b >= 20) {
+            g.heard_at(now);
+        }
         // Poll right away: str0m's DTLS layer holds at most 30 unprocessed
         // records and fails the whole connection if fed more without polling.
         let mut wire = Wire {
@@ -1129,6 +1164,8 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
             spare: self.spare.as_ref(),
             relays: &mut self.relays,
             now: now_d,
+            draining: self.draining.map(|(i, _)| i),
+            active: self.active,
         };
         g.poll_until_timeout(&mut wire, now);
         self.queue.extend(g.outbox.drain(..));
