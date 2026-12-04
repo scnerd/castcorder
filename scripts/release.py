@@ -295,7 +295,7 @@ def protocol(base: str | None) -> None:
 # build is universal, so both darwin keys get the same archive. Windows has an entry per
 # installer (`{os}-{arch}-{bundle type}`, which the updater looks for first): an app
 # installed from the .msi updates from the .msi, since the setup.exe would first uninstall
-# the MSI install and Windows asks to confirm that (cast-0upd). The plain key, for
+# the MSI install and Windows asks to confirm that (cast-9y6r). The plain key, for
 # updaters that predate bundle types, stays the setup.exe.
 UPDATER_ARTIFACTS = {
     "windows-x86_64": "-setup.exe",

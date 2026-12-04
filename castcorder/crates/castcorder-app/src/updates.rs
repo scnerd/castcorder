@@ -20,7 +20,7 @@
 //! silently with no window at all, then starts the new version; the .msi
 //! (per machine, so Windows asks to elevate) with its progress bar. A
 //! setup.exe over an MSI install would uninstall that first, and Windows asks
-//! the user to confirm the uninstall (cast-0upd).
+//! the user to confirm the uninstall (cast-9y6r).
 
 use std::sync::Mutex;
 use std::time::Duration;
