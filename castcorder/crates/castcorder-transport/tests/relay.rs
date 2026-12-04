@@ -956,3 +956,38 @@ fn a_relay_that_lapses_offers_guests_its_new_allocation() {
         "B heard {heard} of {sent} frames across the lapse"
     );
 }
+
+#[test]
+fn a_guest_still_sending_on_its_old_pair_through_an_ice_restart_is_not_lost() {
+    // cast-ej4: a browser renews its relay allocation with the host's ICE
+    // restart, answers with a new relayed address, and keeps sending on the
+    // pair it had until the new one is ready (here 6 s, longer than the 4 s
+    // the host waits for a heartbeat). The host used to drop everything from
+    // the old address the moment it took the answer, including the control
+    // heartbeats, and declared the guest gone.
+    init_log();
+    let mut w = World::expiring(Duration::from_secs(60), true);
+    w.run_until(Duration::from_secs(5), |w| w.host.relayed().is_some());
+    w.join("A");
+    w.join("B");
+    w.run_until(Duration::from_secs(15), |w| {
+        w.g(0).channels_open() && w.g(1).channels_open()
+    });
+    let moved_to = w.net.bind(ip(9));
+    w.net.partition(ip(1), ip(9));
+    let old_relay = w.host.relayed().expect("allocated");
+    w.g(0)
+        .migrate_at_next_offer(moved_to, Duration::from_secs(6), old_relay);
+    // The host renews at 48 s and restarts ICE; run past the 6 s the guest
+    // is stuck on its old pair, and past the old allocation's removal.
+    w.step = Duration::from_millis(20);
+    w.run_for(Duration::from_secs(48 + 20));
+    assert!(
+        !w.events
+            .iter()
+            .any(|e| matches!(e, HostEvent::GuestGone { .. })),
+        "no guest dropped: {:?}",
+        w.events
+    );
+    assert!(w.g(0).offers_received >= 1, "the host restarted ICE");
+}
