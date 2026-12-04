@@ -443,6 +443,7 @@ pub(super) fn leave(ui: Ui) {
     flush_logs(true);
     // Release the microphone and camera: every track, clones included.
     stop_tracks(&[engine.raw, engine.live, engine.camera], &engine.sources);
+    release_parked();
     show_preview(None);
     ui.camera_state.set(String::new());
     close_audio(engine.audio, engine.worklet);
