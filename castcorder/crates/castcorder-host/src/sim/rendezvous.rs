@@ -5,6 +5,9 @@
 
 use std::time::Duration;
 
+use castcorder_port_net::LinkConfig;
+use str0m::media::MediaKind;
+
 use super::{Offered, World};
 
 /// Run until the rendezvous has the host online.
@@ -24,9 +27,8 @@ fn offer(w: &mut World, key: u8) -> (super::Shared, Offered) {
 
 /// The host registers; two guests open the call link and join through the
 /// rendezvous; the call counts both. When each joined.
-fn two_guests_join_through_the_rendezvous(seed: u64, lossless_sctp_setup: bool) -> Vec<Duration> {
+fn two_guests_join_through_the_rendezvous(seed: u64) -> Vec<Duration> {
     let mut w = World::new(seed);
-    w.lossless_sctp_setup = lossless_sctp_setup;
     registered(&mut w);
     let (a, got) = offer(&mut w, 1);
     assert_eq!(got, Offered::Answered);
@@ -41,7 +43,7 @@ fn two_guests_join_through_the_rendezvous(seed: u64, lossless_sctp_setup: bool) 
 #[test]
 fn guests_join_a_call_through_the_rendezvous() {
     for seed in [0x00ff_37ed, 5, 6] {
-        two_guests_join_through_the_rendezvous(seed, false);
+        two_guests_join_through_the_rendezvous(seed);
     }
 }
 
@@ -51,8 +53,8 @@ fn guests_join_a_call_through_the_rendezvous() {
 fn the_same_seed_gives_the_same_run_through_the_rendezvous() {
     for seed in 7..=14 {
         assert_eq!(
-            two_guests_join_through_the_rendezvous(seed, true),
-            two_guests_join_through_the_rendezvous(seed, true),
+            two_guests_join_through_the_rendezvous(seed),
+            two_guests_join_through_the_rendezvous(seed),
             "seed {seed:#x}"
         );
     }
@@ -132,5 +134,90 @@ fn renewing_relay_credentials_never_takes_the_host_offline() {
     assert!(
         missed.is_empty(),
         "not answered around the renewal: {missed:?}"
+    );
+}
+
+/// Two guests who reach the host only through its relay join, then A talks to
+/// B for five minutes while the rendezvous's relay credentials, which last a
+/// minute, are renewed five times (each a new allocation beside the live one,
+/// then an ICE restart onto it), every link as `link`: the world, and how many
+/// of A's frames were sent and how many B heard.
+fn relayed_call(seed: u64, link: LinkConfig) -> (World, usize, usize) {
+    let mut w = World::new(seed);
+    w.net.set_default_link(link);
+    w.behind_nat = true;
+    w.turn_ttl = Duration::from_secs(60);
+    registered(&mut w);
+    w.run_until(Duration::from_secs(10), "a relayed address", |w| {
+        w.host.relayed().is_some()
+    });
+    let first = w.host.relayed();
+    let (a, _rpc_a, _) = w.join(1);
+    let (b, _rpc_b, _) = w.join(2);
+    assert_eq!(w.live().guests, 2);
+    // 50 frames a second, as a microphone sends them.
+    w.step = Duration::from_millis(20);
+    let end = w.now() + Duration::from_secs(300);
+    let mut sent = 0;
+    while w.now() < end {
+        a.borrow_mut().send_audio(format!("a-{sent}").as_bytes());
+        sent += 1;
+        w.run_for(w.step);
+    }
+    w.run_for(Duration::from_millis(500));
+    assert_ne!(
+        w.host.relayed(),
+        first,
+        "the relay moved to a renewed allocation"
+    );
+    let heard = b.borrow().received_from("", MediaKind::Audio).len();
+    (w, sent, heard)
+}
+
+#[test]
+fn relayed_guests_stay_in_the_call_across_relay_renewals() {
+    // Slow, jittery links that lose nothing: each renewal's ICE restart costs
+    // a moment, and the call goes on over the newest allocation.
+    let (mut w, sent, heard) = relayed_call(
+        21,
+        LinkConfig {
+            loss_per_million: 0,
+            ..super::faulty()
+        },
+    );
+    let stats = w.host.relay_stats();
+    assert!(
+        stats.allocations >= 6,
+        "one allocation per renewal: {stats:?}"
+    );
+    assert_eq!(stats.failures, 0, "{stats:?}");
+    assert_eq!(
+        w.turn.expired_refusals, 0,
+        "no request used expired credentials"
+    );
+    assert_eq!(w.live().guests, 2, "nobody was dropped");
+    assert!(
+        heard * 100 >= sent * 99,
+        "B heard {heard} of {sent} frames across the renewals"
+    );
+}
+
+#[test]
+#[ignore = "cast-ej4: on lossy links a relayed guest can go silent across an ICE restart and be dropped"]
+fn relayed_guests_stay_in_the_call_across_relay_renewals_on_lossy_links() {
+    // The default faults (2% loss). With seed 1 the first renewal's ICE
+    // restart never completes for A: it sends nothing more and 4 s later is
+    // dropped (HeartbeatTimeout). 8 of seeds 1 to 10 drop a guest at some
+    // renewal (not 2 or 6). Run it with `--ignored`; RUST_LOG=info shows each
+    // guest's ICE states and offers.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
+    let (mut w, sent, heard) = relayed_call(1, super::faulty());
+    assert_eq!(w.live().guests, 2, "nobody was dropped");
+    assert!(
+        heard * 100 >= sent * 85,
+        "B heard {heard} of {sent} frames across the renewals"
     );
 }

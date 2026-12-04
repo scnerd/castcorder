@@ -65,6 +65,9 @@ castcorder-mailbox.workspace = true
 str0m.workspace = true
 # Seeded DTLS, so a simulated call replays from its seed.
 castcorder-transport = { workspace = true, features = ["sim"] }
+# The TURN server of castcorder-transport's relay tests, as the rendezvous's relay.
+turn-client-proto.workspace = true
+turn-server-proto.workspace = true
 
 [features]
 native-capture = ["dep:castcorder-capture-gst"]
