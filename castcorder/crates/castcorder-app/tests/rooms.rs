@@ -1,7 +1,9 @@
 //! Many rooms in one host, one live call at a time (docs/design.md "Rooms
 //! and calls"), across the host's real boundaries: real TCP and UDP, a
-//! library on disk, real str0m guests. Only routing's "now" is simulated (the
-//! clock port), so the idle gap passes without waiting two hours.
+//! library on disk, real str0m guests. Only the host's wall clock is
+//! simulated (the clock port), so the idle gap passes without waiting two
+//! hours; guests sign their offers by that clock too, as a device whose
+//! clock agrees with the host's does.
 //!
 //! - Two rooms coexist; while one room's call is live an offer for the other
 //!   waits (`waiting:`, 503).
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use castcorder_host::{Config, RoutingClock, Running};
 use castcorder_link::identity;
-use castcorder_port_clock::{SimClockConfig, SimTime, SystemClock};
+use castcorder_port_clock::{Clock, SimClockConfig, SimTime, SystemClock};
 use castcorder_port_net::UdpDatagramSocket;
 use support::TestGuest;
 
@@ -44,21 +46,19 @@ fn request(addr: SocketAddr, method: &str, path: &str, body: &str) -> (u16, Stri
     (status, body)
 }
 
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
+/// Wall time by the host's (simulated) clock, ms since the Unix epoch.
+fn now_ms(time: &SimTime) -> u64 {
+    time.clock(SimClockConfig::default()).wall().as_millis() as u64
 }
 
 /// Offer to `room` from a new device; the guest once connected, or the
 /// refusal's status and text.
-fn join(host: &Running, room: &str, key: u8) -> Result<Guest, (u16, String)> {
+fn join(host: &Running, time: &SimTime, room: &str, key: u8) -> Result<Guest, (u16, String)> {
     let (mut guest, offer) = TestGuest::new(
         UdpDatagramSocket::bind_loopback().unwrap(),
         SystemClock::new(),
     );
-    let proof = identity::sign_offer(&[key; 32], host.host_id(), None, now_ms(), &offer);
+    let proof = identity::sign_offer(&[key; 32], host.host_id(), None, now_ms(time), &offer);
     let body = serde_json::json!({
         "type": "offer",
         "sdp": offer,
@@ -177,12 +177,12 @@ fn rooms_route_joins_to_their_current_call_one_live_at_a_time() {
     assert!(host.current_call().is_none(), "no call opens before a join");
 
     // The first one in opens the show's call; the other room waits.
-    let a = join(&host, "show", 1).unwrap();
+    let a = join(&host, &time, "show", 1).unwrap();
     assert_eq!(live_room(&host).as_deref(), Some("show"));
     let (room, first, dir) = current(&host);
     assert_eq!(room, "show");
     assert_eq!(dir, root.join("library").join("show").join(&first));
-    match join(&host, "Late-night", 2) {
+    match join(&host, &time, "Late-night", 2) {
         Err((503, why)) => assert!(why.starts_with("waiting:"), "{why}"),
         other => panic!("expected waiting, got {:?}", other.map(|_| ())),
     }
@@ -192,7 +192,7 @@ fn rooms_route_joins_to_their_current_call_one_live_at_a_time() {
     // Everyone leaves; a rejoin within the gap lands in the same call.
     leave(&host, a);
     time.advance(Duration::from_secs(60 * 60));
-    let a = join(&host, "show", 3).unwrap();
+    let a = join(&host, &time, "show", 3).unwrap();
     assert_eq!(current(&host).1, first, "rejoined the same call");
     assert_eq!(take(&host), 2, "take numbers continue");
     assert!(dir.join("take02").is_dir());
@@ -200,7 +200,7 @@ fn rooms_route_joins_to_their_current_call_one_live_at_a_time() {
 
     // After the idle gap, a new call: a new folder, takes from 01.
     time.advance(Duration::from_secs(2 * 60 * 60 + 1));
-    let a = join(&host, "show", 4).unwrap();
+    let a = join(&host, &time, "show", 4).unwrap();
     let (_, second, dir2) = current(&host);
     assert_ne!(second, first, "a new call after the idle gap");
     assert_eq!(take(&host), 1);
@@ -208,7 +208,7 @@ fn rooms_route_joins_to_their_current_call_one_live_at_a_time() {
     leave(&host, a);
 
     // Nothing is live: the other room opens its own call.
-    let b = join(&host, "Late-night", 5).unwrap();
+    let b = join(&host, &time, "Late-night", 5).unwrap();
     let (room, _, dir3) = current(&host);
     assert_eq!(room, "Late-night");
     assert!(dir3.starts_with(root.join("library").join("Late-night")));
