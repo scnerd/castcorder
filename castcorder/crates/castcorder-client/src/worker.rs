@@ -480,9 +480,9 @@ impl Active {
 struct Drain {
     /// The source whose reader finishes the stop.
     generation: u32,
-    /// This worker's device time (us) when the stop arrived: audio captured
-    /// until then is kept. (Not the page's time: a page's and a worker's
-    /// `performance.timeOrigin` can disagree.)
+    /// Device time (us) of the page's stop: audio captured until then is
+    /// kept. The page's time, not this worker's when the command arrives: a
+    /// worker behind on its reads also takes the command late.
     until_us: f64,
     /// Device time (us) after which the track stops whatever was read.
     deadline_us: f64,
@@ -526,6 +526,10 @@ thread_local! {
     static STOP_PENDING: Cell<bool> = const { Cell::new(false) };
     /// A stop that waits for the audio captured before it (see [`Drain`]).
     static DRAIN: Cell<Option<Drain>> = const { Cell::new(None) };
+    /// Device time (us) by which the audio of the last drained stop had been
+    /// captured: the next track's held audio from before then is dropped, so
+    /// segments do not overlap.
+    static DRAINED_TO: Cell<Option<f64>> = const { Cell::new(None) };
     /// While `start` opens a track's files: the audio that arrived meanwhile
     /// and its frame count (see [`Held`]).
     static HELD: RefCell<Option<(Vec<Held>, u64)>> = const { RefCell::new(None) };
@@ -762,7 +766,9 @@ fn begin_source(source: Source, path: &str) -> u32 {
 
 /// Meter `n` frames of raw audio and append them to the active track, if any
 /// (or hold them for the track being opened). `render_clock`: they came from
-/// the worklet, on the AudioContext's render clock.
+/// the worklet, on the AudioContext's render clock. `captured_us`: the device
+/// time by which the last of them had been captured, when the source knows it
+/// better than their arrival does.
 fn consume(
     planes: &[Vec<f32>],
     n: usize,
@@ -770,6 +776,7 @@ fn consume(
     ts_us: f64,
     render_clock: bool,
     generation: u32,
+    captured_us: Option<f64>,
 ) {
     let (mut level_peak, mut level_frames) = LEVEL.get();
     level_peak = level_peak.max(peak(planes, n));
@@ -782,10 +789,28 @@ fn consume(
         (level_peak, level_frames) = (0.0, 0);
     }
     LEVEL.set((level_peak, level_frames));
-    let arrived = Arrival::now();
+    let mut arrived = Arrival::now();
+    if let Some(c) = captured_us {
+        arrived.device_us = arrived.device_us.min(c);
+    }
     // While an earlier source finishes the recording track's stop, this
     // source's audio belongs to the next track (held while it opens).
     let earlier_draining = DRAIN.get().is_some_and(|d| d.generation != generation);
+    if let Some(c) = captured_us {
+        let from = c - n as f64 * 1e6 / f64::from(rate.max(1));
+        if let Some(d) = DRAIN.get().filter(|_| earlier_draining) {
+            // The new source began capturing (a new microphone can hand over
+            // audio from just before the stop): the stopped track ends there.
+            DRAIN.set(Some(Drain {
+                until_us: d.until_us.min(from),
+                ..d
+            }));
+        } else if DRAINED_TO.get().is_some_and(|t| c <= t) && ACTIVE.with(|a| a.borrow().is_none())
+        {
+            // Already in the track that just stopped.
+            return;
+        }
+    }
     let written = !earlier_draining
         && ACTIVE.with(|a| match a.borrow_mut().as_mut() {
             Some(a) => {
@@ -894,8 +919,9 @@ async fn read_source(
     let mut planes: Vec<Vec<f32>> = Vec::new();
     info!(capture_path = path, "raw source reading");
     let mut watch = TimestampWatch::new();
-    // The least (device time - AudioData timestamp) seen: maps a buffer's
-    // timestamp to device time when this worker reads it without lag.
+    // The least (device time - AudioData timestamp) seen since the last
+    // timestamp jump: maps a buffer's timestamp to the device time by which
+    // it had been captured, as if read without lag.
     let mut floor = f64::INFINITY;
     loop {
         let r = JsFuture::from(Promise::from(call(&reader, "read", &[])?)).await?;
@@ -911,9 +937,12 @@ async fn read_source(
         let ch = (num(&ad, "numberOfChannels") as usize).max(1);
         let rate = num(&ad, "sampleRate") as u32;
         let ts = num(&ad, "timestamp");
+        let now = device_now_us();
         if let Some(d) = watch.observe(ts, n as u64, rate) {
             timestamp_jump(path, d, ts);
+            floor = f64::INFINITY;
         }
+        floor = floor.min(now - ts);
         planes.resize_with(ch, Vec::new);
         let plane = Float32Array::new_with_length(n as u32);
         for (c, p) in planes.iter_mut().enumerate() {
@@ -927,33 +956,34 @@ async fn read_source(
             *acked = true;
             ack(id, path, None);
         }
-        consume(&planes, n, rate, ts, false, generation);
-        let now = device_now_us();
-        floor = floor.min(now - ts);
-        if let Some(d) = drain_for(generation) {
-            let captured_to = ts + floor + n as f64 * 1e6 / f64::from(rate.max(1));
-            if captured_to >= d.until_us || now >= d.deadline_us {
+        // Read late (a busy worker), audio still has its capture time: its
+        // timing must not move by the lag, nor its stop's audio.
+        let captured_to = ts + floor + n as f64 * 1e6 / f64::from(rate.max(1));
+        consume(&planes, n, rate, ts, false, generation, Some(captured_to));
+        if let Some(d) = drain_for(generation)
+            && (captured_to >= d.until_us || now >= d.deadline_us)
+        {
+            info!(
+                capture_path = path,
+                behind_ms = (now - captured_to).max(0.0) / 1000.0,
+                timed_out = captured_to < d.until_us,
+                "read the audio queued before the stop"
+            );
+            DRAINED_TO.set(Some(captured_to));
+            DRAIN.set(None);
+            finish().await?;
+            if SOURCE_GEN.get() != generation {
+                // Replaced while draining: this reader is done.
+                let _ = call(&reader, "cancel", &[])
+                    .map(|p| call(&p, "catch", &[&Closure::once_into_js(|_: JsValue| {})]));
+                if let Some(t) = owned.as_ref() {
+                    let _ = call(t, "stop", &[]);
+                }
                 info!(
                     capture_path = path,
-                    behind_ms = (now - captured_to).max(0.0) / 1000.0,
-                    timed_out = captured_to < d.until_us,
-                    "read the audio queued before the stop"
+                    "raw source ended after its last track stopped"
                 );
-                DRAIN.set(None);
-                finish().await?;
-                if SOURCE_GEN.get() != generation {
-                    // Replaced while draining: this reader is done.
-                    let _ = call(&reader, "cancel", &[])
-                        .map(|p| call(&p, "catch", &[&Closure::once_into_js(|_: JsValue| {})]));
-                    if let Some(t) = owned.as_ref() {
-                        let _ = call(t, "stop", &[]);
-                    }
-                    info!(
-                        capture_path = path,
-                        "raw source ended after its last track stopped"
-                    );
-                    return Ok(());
-                }
+                return Ok(());
             }
         }
     }
@@ -1025,6 +1055,7 @@ fn port_source(msg: &JsValue) -> Result<(), JsValue> {
             num(&d, "frame") / f64::from(rate.max(1)) * 1e6,
             true,
             generation,
+            None,
         );
     });
     port.set_onmessage(Some(onmsg.as_ref().unchecked_ref()));
@@ -1074,6 +1105,7 @@ async fn start(msg: JsValue) -> Result<(), JsValue> {
         }
     });
     let r = open_track(msg).await;
+    DRAINED_TO.set(None);
     HELD.with(|h| h.borrow_mut().take());
     STARTING.set(false);
     let name = r?;
@@ -1184,21 +1216,26 @@ async fn open_track(msg: JsValue) -> Result<String, JsValue> {
 }
 
 /// The `stop` command: a reader that is behind first takes the audio
-/// captured until now ([`Drain`]).
-async fn stop_cmd() -> Result<(), JsValue> {
+/// captured until the page's `atUs` ([`Drain`]).
+async fn stop_cmd(msg: &JsValue) -> Result<(), JsValue> {
     let reading = SOURCE.with(|s| matches!(*s.borrow(), Some(Source::Reader(..))));
     if reading && !STARTING.get() && DRAIN.get().is_none() && ACTIVE.with(|a| a.borrow().is_some())
     {
-        DRAIN.set(Some(Drain {
-            generation: SOURCE_GEN.get(),
-            until_us: device_now_us(),
-            deadline_us: device_now_us() + DRAIN_MAX_US,
-        }));
+        let now = device_now_us();
+        let until_us = get(msg, "atUs")
+            .as_f64()
+            .filter(|t| *t > 0.0)
+            .map_or(now, |t| t.min(now));
         let generation = SOURCE_GEN.get();
+        DRAIN.set(Some(Drain {
+            generation,
+            until_us,
+            deadline_us: now + DRAIN_MAX_US,
+        }));
         // A reader that hears nothing more (its track muted) still stops.
         spawn_local(async move {
             sleep_ms((DRAIN_MAX_US / 1000.0) as i32).await;
-            if drain_for(generation).is_some() {
+            if drain_for(generation).is_some_and(|d| d.until_us == until_us) {
                 DRAIN.set(None);
                 if let Err(e) = finish().await {
                     warn!(error = %describe(&e), "stopping the track after its drain timed out");
@@ -1648,7 +1685,7 @@ pub fn main() {
                     }
                 },
                 "start" => start(msg).await,
-                "stop" => stop_cmd().await,
+                "stop" => stop_cmd(&msg).await,
                 "vstart" => crate::video::start(msg).await,
                 "vstarted" | "vchunk" | "vstop" => {
                     crate::video::handle(msg);
