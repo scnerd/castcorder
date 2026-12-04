@@ -15,8 +15,8 @@
 //! - Closed by this side after [`LINK_IDLE_MS`] without a request (the
 //!   opening side closes it sooner, when it has nothing left to ask).
 
-use castcorder_port_clock::SystemClock;
-use castcorder_port_net::UdpDatagramSocket;
+use castcorder_port_clock::Clock;
+use castcorder_port_net::DatagramSocket;
 use castcorder_protocol::rpc::RpcServer;
 use castcorder_protocol::{ErrorKind, Request, Response, SharedRoom};
 use castcorder_transport::{GoneReason, GuestChannel, GuestId, Host};
@@ -37,12 +37,12 @@ pub struct Linked {
     last_ms: u64,
 }
 
-impl Call {
+impl<C: Clock + Clone> Call<C> {
     /// A contact link offer, already admitted: accept it beside whatever is
     /// live. The answer SDP.
     pub(super) fn offer_link(
         &mut self,
-        host: &mut Host<UdpDatagramSocket, SystemClock>,
+        host: &mut Host<impl DatagramSocket, C>,
         peer: LinkPeer,
         sdp: &str,
     ) -> Result<String, String> {
@@ -59,7 +59,7 @@ impl Call {
             Linked {
                 peer,
                 rpc: RpcServer::new(control),
-                last_ms: crate::wall_ms(),
+                last_ms: self.rooms.now_ms(),
             },
         );
         Ok(answer)
@@ -67,7 +67,7 @@ impl Call {
 
     /// Answer every contact link's requests; close the idle ones.
     pub(super) fn serve_links(&mut self) {
-        let now = crate::wall_ms();
+        let now = self.rooms.now_ms();
         let ids: Vec<GuestId> = self.links.keys().copied().collect();
         for id in ids {
             while let Some(l) = self.links.get_mut(&id) {

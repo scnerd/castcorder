@@ -11,6 +11,7 @@
 //!   a code that parses as one (or a link whose fragment does).
 
 use castcorder_link::person::ContactCode;
+use castcorder_port_clock::Clock;
 use castcorder_protocol::{ErrorKind, Event, ParticipantId, Response};
 use tracing::{info, warn};
 
@@ -18,7 +19,7 @@ use super::Call;
 use crate::room::ConnId;
 use castcorder_transport::GuestId;
 
-impl Call {
+impl<C: Clock + Clone> Call<C> {
     /// Participant `from` offers participant `to` to become contacts.
     pub(super) fn offer_contact(
         &mut self,
