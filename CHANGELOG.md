@@ -8,7 +8,7 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-11-29
+## [0.1.1] - 2026-12-04
 
 ### Fixed
 
@@ -19,6 +19,8 @@ moves them under the new version (docs/release.md).
 - Security: guests on the same network need the room's call secret like any other guest. The
   LAN links the host shows now carry it (`#lan.<secret>`); an old LAN link without it is refused.
 - Security: the app's windows load only the host's own pages or the configured rendezvous.
+- On Windows, a host relaying a call over TCP or TLS (TURN) no longer stalls for seconds at a
+  time: every read on the relay connection waited 8 s instead of a few milliseconds.
 - Transcription retries a passage the speech engine gets stuck repeating ("Thank you. Thank you. ...") instead of showing the loop.
 
 ### Changed
