@@ -16,6 +16,9 @@ permissions:
 # Tests that would skip themselves (no audio device, no LAN address) fail instead.
 env:
   CASTCORDER_CI: 1
+  # whisper.cpp (whisper-rs-sys) builds for the build machine's CPU by default; rust-cache
+  # then restores those objects on runners with other CPUs and the tests die with SIGILL.
+  GGML_NATIVE: "OFF"
 
 jobs:
   hygiene:
@@ -79,6 +82,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           # castcorder/worker is its own workspace (the Cloudflare Worker, wasm32).
           workspaces: |
             castcorder
@@ -105,6 +110,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
 
       # The whisper.cpp contract (castcorder-transcribe) needs a model: CI uses the
@@ -192,6 +199,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: app
 
@@ -239,6 +248,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: gst
 
@@ -266,6 +277,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
 
       # Prebuilt binary; trunk downloads the pinned wasm-bindgen itself (Trunk.toml).
@@ -330,6 +343,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: |
             castcorder
             castcorder/worker
