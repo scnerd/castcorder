@@ -29,7 +29,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use castcorder_link::wire::{
     AnswerPlain, ClientMsg, IceServer, OfferPlain, ServerMsg, b64, from_json, to_json, unb64,
@@ -40,56 +40,12 @@ use tracing::{info, warn};
 use tungstenite::{Message, WebSocket};
 
 use crate::call::Command;
+use crate::registration::{Act, PING_AFTER, READ_TIMEOUT, Registration, Resolve, expiry_of};
 use crate::turn_stream;
+use castcorder_port_clock::{Clock, SystemClock};
 
-/// Silence longer than this means the connection is dead (the server pings
-/// every 20 s, and the host pings after [`PING_AFTER`] of silence).
-const READ_TIMEOUT: Duration = Duration::from_secs(45);
-
-/// Silence after which the host pings the rendezvous itself. A Worker
-/// rendezvous (ADR 0004) holds the host's connection in a hibernating Durable
-/// Object, which sends no pings of its own; the runtime answers ours without
-/// waking it, and the pong is the traffic that keeps [`READ_TIMEOUT`] away.
-const PING_AFTER: Duration = Duration::from_secs(20);
-
-/// How often a blocked read wakes to check the credential renewal deadline.
+/// How often a blocked read wakes to check the deadlines.
 const POLL: Duration = Duration::from_secs(1);
-
-/// Ask for new relay credentials when this fraction (of 100) of the time left
-/// on the current ones has passed, but never sooner than [`RENEW_MIN`] from now.
-const RENEW_AT_PERCENT: u64 = 80;
-const RENEW_MIN: Duration = Duration::from_secs(5);
-/// How long a host over its relay budget (`relay_quota`) waits before asking
-/// the rendezvous again.
-const QUOTA_RETRY: Duration = Duration::from_secs(15 * 60);
-
-/// When relay credentials expire (unix seconds): their `expires` field, else
-/// the coturn REST username's prefix (`<expiry unix seconds>:<host id>`, from
-/// rendezvous versions without the field). `None` if neither says.
-fn expiry_of(s: &IceServer) -> Option<u64> {
-    s.expires
-        .or_else(|| s.username.as_deref()?.split(':').next()?.parse().ok())
-}
-
-/// How long until fresh relay credentials expiring at `expiry` are due, at
-/// `now_unix`.
-fn renew_in(expiry: u64, now_unix: u64) -> Duration {
-    let left = expiry.saturating_sub(now_unix);
-    Duration::from_secs(left * RENEW_AT_PERCENT / 100).max(RENEW_MIN)
-}
-
-/// Relay credentials the host holds: when they expire, if known.
-#[derive(Clone, Copy, Debug)]
-struct Held {
-    expires: Option<u64>,
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
@@ -135,9 +91,6 @@ impl Secrets {
 
 /// [`Secrets`], shared.
 pub type SharedSecrets = Arc<Mutex<Secrets>>;
-
-/// How often the host looks for a changed call link to update its relay gates.
-const GATE_CHECK: Duration = Duration::from_secs(2);
 
 /// The relay gates of every room's current call secret, sorted.
 fn current_gates(cfg: &Config) -> Vec<String> {
@@ -394,7 +347,7 @@ fn read_msg(ws: &mut WebSocket<Box<dyn Stream>>) -> Result<ServerMsg, String> {
 /// `stop` being set ends the wait with an error.
 /// How long a connection has been silent, across reads: the host's
 /// registration reads in short slices (to look at its relay gates every
-/// [`GATE_CHECK`]), so the silence must outlive each one, or the host never
+/// [`crate::registration::GATE_CHECK`]), so the silence must outlive each one, or the host never
 /// pings a Worker rendezvous that sends none and never notices a connection
 /// that died quietly (cast-eb15: contacts and guests then got `host_offline`
 /// from a host that thought it was registered).
@@ -531,217 +484,165 @@ pub fn spawn(
 ) -> thread::JoinHandle<()> {
     thread::Builder::new()
         .name("rendezvous".into())
-        .spawn(move || {
-            let mut on_link = Some(on_link);
-            let mut turn_held: Option<Held> = None;
-            let mut backoff = Duration::from_secs(1);
-            while !stop.load(Ordering::SeqCst) {
-                let ended = session(&cfg, &tx, &mut on_link, &mut turn_held, &stop);
-                set_health(&cfg.health, |h| h.connected = false);
-                match ended {
-                    Ok(()) => backoff = Duration::from_secs(1),
-                    Err(_) if stop.load(Ordering::SeqCst) => break,
-                    Err(e) => {
-                        warn!(rendezvous = %cfg.base, error = %e, retry_s = backoff.as_secs(), "rendezvous connection lost; retrying");
-                    }
-                }
-                let until = Instant::now() + backoff;
-                while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-                    thread::sleep(Duration::from_millis(50));
-                }
-                backoff = (backoff * 2).min(Duration::from_secs(30));
-            }
-            info!("rendezvous connection closed: the host is stopping");
-        })
+        .spawn(move || drive(&cfg, &tx, on_link, &stop))
         .expect("spawn rendezvous thread")
 }
 
-fn session(
+/// Resolves names with the system resolver; the rendezvous's own STUN port
+/// is on `host`, the rendezvous's name.
+struct Dns {
+    host: String,
+}
+
+impl Resolve for Dns {
+    fn turn(&self, servers: &[IceServer]) -> Option<(TurnServer, Option<u64>)> {
+        turn_server(servers)
+    }
+
+    fn stun_port(&self, port: u16) -> Option<SocketAddr> {
+        let all: Vec<SocketAddr> = (self.host.as_str(), port).to_socket_addrs().ok()?.collect();
+        all.iter().find(|a| a.is_ipv4()).or(all.first()).copied()
+    }
+
+    fn stun_url(&self, url: &str) -> Option<SocketAddr> {
+        stun_addr(url)
+    }
+}
+
+/// Drive the [`Registration`] over a real WebSocket until `stop` is set.
+fn drive(
     cfg: &Config,
     tx: &mpsc::Sender<Command>,
-    on_link: &mut Option<impl FnOnce(&str) + Send>,
-    turn_held: &mut Option<Held>,
+    on_link: impl FnOnce(&str) + Send,
     stop: &AtomicBool,
-) -> Result<(), String> {
-    let t = target(&cfg.base)?;
-    let stream = connect(&t).map_err(|e| format!("connect {}:{}: {e}", t.host, t.port))?;
+) {
+    let mut on_link = Some(on_link);
+    let t = match target(&cfg.base) {
+        Ok(t) => t,
+        Err(e) => {
+            warn!(rendezvous = %cfg.base, error = %e, "bad rendezvous address");
+            return;
+        }
+    };
+    let mut reg = Registration::new(
+        &cfg.key,
+        SystemClock::new(),
+        Dns {
+            host: t.host.clone(),
+        },
+    );
+    let clock = SystemClock::new();
+    let mut ws: Option<WebSocket<Box<dyn Stream>>> = None;
+    let mut acts = reg.poll();
+    while !stop.load(Ordering::SeqCst) {
+        let mut next = vec![];
+        for act in acts.drain(..) {
+            match act {
+                Act::Connect => match open(&t, cfg) {
+                    Ok(s) => {
+                        ws = Some(s);
+                        next.extend(reg.opened());
+                    }
+                    Err(e) => next.extend(reg.closed(&e)),
+                },
+                Act::Send(m) => {
+                    if let Some(s) = ws.as_mut()
+                        && let Err(e) = send(s, &m)
+                    {
+                        next.extend(reg.closed(&e));
+                    }
+                }
+                Act::Ping => {
+                    if let Some(s) = ws.as_mut() {
+                        // A failed ping shows up as silence, then the timeout.
+                        let _ = s.send(Message::Ping(Vec::new().into()));
+                    }
+                }
+                Act::Close => {
+                    if let Some(mut s) = ws.take() {
+                        let _ = s.close(None);
+                        let _ = s.flush();
+                    }
+                }
+                Act::Registered(relay) => {
+                    set_health(&cfg.health, |h| {
+                        h.connected = true;
+                        h.relay = relay.state.into();
+                        h.relay_detail = relay.detail;
+                    });
+                    if let Some(link) = cfg.link()
+                        && let Some(f) = on_link.take()
+                    {
+                        f(&link);
+                    }
+                    // Every registration (start, reconnect) pings every
+                    // contact install: they may have missed us while we were
+                    // away.
+                    cfg.contacts.presence_registered();
+                    next.extend(reg.gates(current_gates(cfg)));
+                }
+                Act::Unregistered => set_health(&cfg.health, |h| h.connected = false),
+                Act::Stun(server) => {
+                    set_health(&cfg.health, |h| h.stun = Some(server));
+                    let _ = tx.send(Command::Stun { server });
+                }
+                Act::Turn(server) => {
+                    let _ = tx.send(Command::Turn { server });
+                }
+                // A call link was regenerated, or a room added: tell the
+                // rendezvous.
+                Act::CheckGates => next.extend(reg.gates(current_gates(cfg))),
+                Act::Offer { from, sealed } => {
+                    if let Some(a) = answer(cfg, tx, from, &sealed) {
+                        next.extend(reg.answer(from, a));
+                    }
+                }
+            }
+        }
+        if !next.is_empty() {
+            acts = next;
+            continue;
+        }
+        // Wait for a frame (reads time out every POLL) or the next deadline.
+        match ws.as_mut() {
+            Some(s) => match s.read() {
+                Ok(Message::Text(t)) => acts = reg.text(t.as_str()),
+                Ok(Message::Close(_)) => acts = reg.closed("closed by the rendezvous"),
+                Ok(_) => reg.heard(),
+                Err(tungstenite::Error::Io(e))
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => acts = reg.closed(&e.to_string()),
+            },
+            None => {
+                let until = reg.wake_at().unwrap_or(clock.monotonic() + POLL);
+                while clock.monotonic() < until && !stop.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+        acts.extend(reg.poll());
+    }
+    if let Some(mut s) = ws.take() {
+        let _ = s.close(None);
+        let _ = s.flush();
+    }
+    set_health(&cfg.health, |h| h.connected = false);
+    info!("rendezvous connection closed: the host is stopping");
+}
+
+/// Connect to the host's mailbox at the rendezvous.
+fn open(t: &Target, cfg: &Config) -> Result<WebSocket<Box<dyn Stream>>, String> {
+    let stream = connect(t).map_err(|e| format!("connect {}:{}: {e}", t.host, t.port))?;
     // The rendezvous gives this host relay (TURN) credentials in `registered`,
     // once it has proved its key (a `?host=` here would ask for them in the
     // hello, which is refused while this host is not yet online). It names
     // its own mailbox, which a Worker rendezvous routes on (ADR 0004).
     let url = castcorder_link::wire::mailbox_url(&t.ws_url, &cfg.key.id());
-    let (mut ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
-    let ServerMsg::Hello {
-        nonce,
-        stun_port,
-        ice_servers: hello_servers,
-        ..
-    } = read_msg(&mut ws)?
-    else {
-        return Err("expected hello".into());
-    };
-    let nonce = unb64(&nonce).ok_or("bad nonce")?;
-    send(
-        &mut ws,
-        &ClientMsg::Register {
-            host: cfg.key.id().encode(),
-            sig: b64(&cfg.key.sign_register(&nonce)),
-        },
-    )?;
-    let (ice_servers, relay_error) = match read_msg(&mut ws)? {
-        ServerMsg::Registered {
-            observed,
-            ice_servers,
-            relay_error,
-        } => {
-            info!(rendezvous = %cfg.base, host = %cfg.key.id().short(), observed = %observed, "registered with the rendezvous");
-            (ice_servers, relay_error)
-        }
-        ServerMsg::Error { code, message } => return Err(format!("{code}: {message}")),
-        other => return Err(format!("expected registered, got {other:?}")),
-    };
-    if let Some(port) = stun_port {
-        let server = (t.host.as_str(), port)
-            .to_socket_addrs()
-            .ok()
-            .and_then(|mut a| {
-                let all: Vec<SocketAddr> = a.by_ref().collect();
-                all.iter().find(|a| a.is_ipv4()).or(all.first()).copied()
-            });
-        match server {
-            Some(server) => {
-                set_health(&cfg.health, |h| h.stun = Some(server));
-                let _ = tx.send(Command::Stun { server });
-            }
-            None => warn!(host = %t.host, port, "cannot resolve the rendezvous STUN address"),
-        }
-    } else if let Some(url) = hello_servers
-        .iter()
-        .flat_map(|s| &s.urls)
-        .find(|u| u.starts_with("stun:"))
-    {
-        // No STUN port (the Worker): the hello names STUN servers instead.
-        match stun_addr(url) {
-            Some(server) => {
-                info!(url = %url, server = %server, "STUN server from the rendezvous's ice_servers");
-                set_health(&cfg.health, |h| h.stun = Some(server));
-                let _ = tx.send(Command::Stun { server });
-            }
-            None => warn!(url = %url, "cannot resolve the STUN server the rendezvous named"),
-        }
-    }
-    let relay = match (turn_server(&ice_servers).is_some(), &relay_error) {
-        (true, _) => ("ready", String::new()),
-        (false, Some(e)) if turn_held.is_some() => ("ready", e.clone()),
-        (false, Some(e)) => ("unavailable", e.clone()),
-        (false, None) if turn_held.is_some() => ("ready", String::new()),
-        (false, None) => ("none", String::new()),
-    };
-    set_health(&cfg.health, |h| {
-        h.connected = true;
-        h.relay = relay.0.into();
-        h.relay_detail = relay.1;
-    });
-    match turn_server(&ice_servers) {
-        Some((server, expires)) => {
-            let renewed = turn_held.is_some();
-            let alternates: Vec<String> = server.alternates.iter().map(|a| a.to_string()).collect();
-            info!(server = %server.addr, alternates = ?alternates, expires = ?expires, renewed, "relay (TURN) server from the rendezvous");
-            *turn_held = Some(Held { expires });
-            let _ = tx.send(Command::Turn { server });
-        }
-        None if relay_error.is_some() => {
-            warn!(reason = %relay_error.as_deref().unwrap_or(""), keeping_old = turn_held.is_some(), "the rendezvous gave no relay (TURN) credentials");
-        }
-        None if turn_held.is_some() => {
-            warn!(
-                "the rendezvous gave no fresh relay (TURN) credentials; keeping the old ones and asking again soon"
-            );
-        }
-        None => info!("the rendezvous offers no relay (TURN) server"),
-    }
-    // Credentials expire (the username holds the expiry) and a TURN allocation
-    // cannot outlive them: reconnect for fresh ones before then.
-    let quota = relay_error
-        .as_deref()
-        .is_some_and(|e| e.starts_with(castcorder_link::wire::code::RELAY_QUOTA));
-    let renew_at = if quota {
-        // Over the relay budget: direct connections keep working; ask again
-        // later rather than reconnecting at the renewal pace.
-        Some(Instant::now() + QUOTA_RETRY)
-    } else {
-        turn_held
-            .and_then(|h| h.expires)
-            .map(|e| renew_in(e, unix_now()))
-            .map(|d| Instant::now() + d)
-    };
-    if let Some(at) = renew_at {
-        info!(
-            renew_in_s = at.saturating_duration_since(Instant::now()).as_secs(),
-            "relay credentials will be renewed"
-        );
-    }
-    if let Some(link) = cfg.link()
-        && let Some(f) = on_link.take()
-    {
-        f(&link);
-    }
-    // Every registration (start, reconnect) pings every contact install:
-    // they may have missed us while we were away.
-    cfg.contacts.presence_registered();
-    // The relay gates of every call link we admit (cast-d74): without one, a
-    // guest gets no relay credentials from the rendezvous.
-    let mut gates = current_gates(cfg);
-    send(
-        &mut ws,
-        &ClientMsg::RelayGates {
-            gates: gates.clone(),
-        },
-    )?;
-    // Kept across the short reads below, so the host pings when quiet and
-    // notices a dead connection.
-    let mut live = Liveness::new();
-    loop {
-        let check = Instant::now() + GATE_CHECK;
-        let until = renew_at.map_or(check, |r| r.min(check));
-        let Some(msg) = read_msg_until(&mut ws, Some(until), Some(stop), &mut live)? else {
-            if renew_at.is_some_and(|r| Instant::now() >= r) {
-                info!("renewing relay credentials: reconnecting to the rendezvous");
-                return Ok(());
-            }
-            // A call link was regenerated, or a room added: tell the rendezvous.
-            let now = current_gates(cfg);
-            if now != gates {
-                info!(
-                    gates = now.len(),
-                    "call links changed: updating the relay gates"
-                );
-                send(&mut ws, &ClientMsg::RelayGates { gates: now.clone() })?;
-                gates = now;
-            }
-            continue;
-        };
-        match msg {
-            ServerMsg::Offer { from, sealed } => {
-                if let Some(answer) = answer(cfg, tx, from, &sealed) {
-                    send(
-                        &mut ws,
-                        &ClientMsg::Answer {
-                            to: from,
-                            sealed: answer,
-                        },
-                    )?;
-                }
-            }
-            ServerMsg::Error { code, message } => {
-                warn!(code = %code, message = %message, "rendezvous error");
-                if code == castcorder_link::wire::code::REPLACED {
-                    return Err("another connection registered this host key".into());
-                }
-            }
-            other => warn!(frame = ?other, "unexpected frame from the rendezvous"),
-        }
-    }
+    let (ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
+    Ok(ws)
 }
 
 /// The first server with credentials and a `turn:` or `turns:` URL among
@@ -966,6 +867,7 @@ fn answer(cfg: &Config, tx: &mpsc::Sender<Command>, from: u64, sealed: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registration::renew_in;
 
     /// A WebSocket client of a server on a thread: the server accepts, then
     /// runs `serve` on its side. The client reads in short slices, as the

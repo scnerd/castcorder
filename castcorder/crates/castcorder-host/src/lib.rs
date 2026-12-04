@@ -27,6 +27,7 @@ pub mod person;
 pub mod presence;
 pub mod reach;
 mod recorders;
+pub mod registration;
 mod rendezvous;
 mod room;
 mod rooms;
