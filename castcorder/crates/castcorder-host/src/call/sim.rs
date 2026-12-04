@@ -76,6 +76,10 @@ struct World {
     audience: String,
     seed: u64,
     guests: u8,
+    /// Every guest device, stepped each turn.
+    all: Vec<Shared>,
+    /// Nothing is lost while a joining guest's SCTP association is set up.
+    lossless_sctp_setup: bool,
     _library: Library,
 }
 
@@ -140,31 +144,27 @@ impl World {
             audience: key.id().encode(),
             seed,
             guests: 0,
+            all: vec![],
+            lossless_sctp_setup: false,
             _library: library,
         }
     }
 
-    /// One turn: the host's call loop, then each guest, then time moves on.
-    fn step(&mut self, guests: &[&Shared]) {
+    /// One turn: the host's call loop, then every guest, then time moves on.
+    fn step(&mut self) {
         self.call.step(&mut self.host);
-        for g in guests {
+        for g in &self.all {
             g.borrow_mut().step();
         }
         self.time.advance(STEP);
     }
 
     /// Step until `done` or `limit` of simulated time has passed.
-    fn run_until(
-        &mut self,
-        guests: &[&Shared],
-        limit: Duration,
-        what: &str,
-        mut done: impl FnMut(&mut Self) -> bool,
-    ) {
+    fn run_until(&mut self, limit: Duration, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
         let end = self.time.now() + limit;
         while !done(self) {
             assert!(self.time.now() < end, "{what} within {limit:?}");
-            self.step(guests);
+            self.step();
         }
     }
 
@@ -205,7 +205,9 @@ impl World {
             call: None,
             reply,
         });
-        (Rc::new(RefCell::new(guest)), answer)
+        let guest = Rc::new(RefCell::new(guest));
+        self.all.push(guest.clone());
+        (guest, answer)
     }
 
     /// Offer, connect and Join: the guest, its RPC client, and when (in
@@ -213,10 +215,21 @@ impl World {
     fn join(&mut self, key: u8) -> (Shared, RpcClient<End>, Duration) {
         let (g, answer) = self.offer(key);
         g.borrow_mut().accept_answer(&answer.expect("admitted"));
-        self.run_until(&[&g], Duration::from_secs(15), "connected", |_| {
-            let g = g.borrow();
-            g.connected && g.channels_open()
+        self.run_until(Duration::from_secs(15), "connected", |_| {
+            g.borrow().connected
         });
+        // The data channels' SCTP association starts now (see
+        // [`the_same_seed_gives_the_same_run`]).
+        if self.lossless_sctp_setup {
+            self.net.set_default_link(LinkConfig {
+                loss_per_million: 0,
+                ..faulty()
+            });
+        }
+        self.run_until(Duration::from_secs(15), "channels open", |_| {
+            g.borrow().channels_open()
+        });
+        self.net.set_default_link(faulty());
         let mut rpc = RpcClient::new(End { guest: g.clone() });
         let id = rpc
             .send(Request::Join {
@@ -226,22 +239,17 @@ impl World {
             .unwrap();
         let mut joined = false;
         let mut told = false;
-        self.run_until(
-            &[&g],
-            Duration::from_secs(15),
-            "Joined and Event::Call",
-            |_| {
-                rpc.poll().unwrap();
-                if let Some(r) = rpc.take_response(id) {
-                    assert!(matches!(r, Response::Joined { .. }), "{r:?}");
-                    joined = true;
-                }
-                while let Some(e) = rpc.next_event() {
-                    told |= matches!(e, Event::Call(_));
-                }
-                joined && told
-            },
-        );
+        self.run_until(Duration::from_secs(15), "Joined and Event::Call", |_| {
+            rpc.poll().unwrap();
+            if let Some(r) = rpc.take_response(id) {
+                assert!(matches!(r, Response::Joined { .. }), "{r:?}");
+                joined = true;
+            }
+            while let Some(e) = rpc.next_event() {
+                told |= matches!(e, Event::Call(_));
+            }
+            joined && told
+        });
         let at = self.time.now();
         (g, rpc, at)
     }
@@ -266,24 +274,26 @@ impl MessageChannel for End {
 
 /// Two guests join the call over a slow, jittery, lossy network; the call
 /// counts both, and when one goes silent (its network partitioned away for
-/// good) the host drops it while the other stays. When each joined and when
-/// the silent one was dropped, in simulated time.
-fn two_guests_join_and_one_vanishes(seed: u64) -> Vec<Duration> {
+/// good) the host drops it while the other stays. `lossless_sctp_setup`: see
+/// [`the_same_seed_gives_the_same_run`]. When each joined and when the
+/// silent one was dropped, in simulated time.
+fn two_guests_join_and_one_vanishes(seed: u64, lossless_sctp_setup: bool) -> Vec<Duration> {
     let mut w = World::new(seed);
+    w.lossless_sctp_setup = lossless_sctp_setup;
     assert_eq!(w.live().guests, 0);
-    let (a, _a_rpc, a_at) = w.join(1);
+    let (_a, _a_rpc, a_at) = w.join(1);
     let (b, _b_rpc, b_at) = w.join(2);
     assert_eq!(w.live().guests, 2);
 
     // b's device loses the network for good: the host drops it, a stays.
     let b_ip = b.borrow().local_addr().ip();
     w.net.partition(ip(1), b_ip);
-    w.run_until(&[&a, &b], Duration::from_secs(30), "b dropped", |w| {
+    w.run_until(Duration::from_secs(30), "b dropped", |w| {
         w.live().guests == 1
     });
     let gone_at = w.time.now();
     let later = gone_at + Duration::from_secs(5);
-    w.run_until(&[&a], Duration::from_secs(6), "time passes", |w| {
+    w.run_until(Duration::from_secs(6), "time passes", |w| {
         w.time.now() >= later
     });
     assert_eq!(w.live().guests, 1, "a is still in the call");
@@ -292,21 +302,27 @@ fn two_guests_join_and_one_vanishes(seed: u64) -> Vec<Duration> {
 
 #[test]
 fn guests_join_a_call_and_a_silent_one_is_dropped() {
-    for seed in [0x5eed_ca11, 1, 2] {
-        two_guests_join_and_one_vanishes(seed);
+    for seed in [0x5eed_ca11, 1, 2, 3, 4] {
+        two_guests_join_and_one_vanishes(seed, false);
     }
 }
 
 /// Nothing in the call loop or the transport reads real time or the OS's
 /// randomness where it changes timing: the same seed gives the same run,
-/// faults included from the first datagram (DTLS retransmit jitter is
-/// seeded too).
+/// faults included (DTLS retransmit jitter is seeded:
+/// [`castcorder_transport::sim::seeded_crypto`]).
+///
+/// One real-clock read is left, upstream, so nothing is lost while a
+/// guest's SCTP association is set up: sctp-proto's `Endpoint::connect`
+/// starts the INIT retransmit timer at `Instant::now()`, not the time str0m
+/// passes in, so a lost INIT is resent at a moment that depends on real
+/// elapsed time.
 #[test]
 fn the_same_seed_gives_the_same_run() {
     for seed in 1..=12 {
         assert_eq!(
-            two_guests_join_and_one_vanishes(seed),
-            two_guests_join_and_one_vanishes(seed),
+            two_guests_join_and_one_vanishes(seed, true),
+            two_guests_join_and_one_vanishes(seed, true),
             "seed {seed:#x}"
         );
     }
