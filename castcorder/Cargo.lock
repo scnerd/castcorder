@@ -886,6 +886,7 @@ dependencies = [
  "castcorder-capture-gst",
  "castcorder-core",
  "castcorder-link",
+ "castcorder-mailbox",
  "castcorder-port-capture",
  "castcorder-port-clock",
  "castcorder-port-disk",

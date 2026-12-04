@@ -58,6 +58,10 @@ castcorder-recorder.workspace = true
 ctrlc = "3"
 if-addrs = "0.15"
 
+[dev-dependencies]
+# The rendezvous core both wrappers run, for the registration simulation.
+castcorder-mailbox.workspace = true
+
 [features]
 native-capture = ["dep:castcorder-capture-gst"]
 # Register with the project's public rendezvous (PROJECT_RENDEZVOUS in
