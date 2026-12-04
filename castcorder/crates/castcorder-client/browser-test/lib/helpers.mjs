@@ -2,6 +2,14 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hkdfSync } from 'node:crypto';
 
+// A LAN page's base with the room's call secret as `#lan.<secret>`: a guest on
+// the LAN joins with exactly what any other guest needs (cast-sec-3). The secret
+// is read from the host's library when the page opens.
+export function withLan(base, library, room) {
+  const secret = readFileSync(join(library, room, 'call-secret'), 'utf8').trim();
+  return base + '#lan.' + secret;
+}
+
 // The call folder of a room in a host library that was active last
 // (<library>/<room>/<YYYY-MM-DD>[-N], holding call.json); the room folder
 // itself if it has no call yet.

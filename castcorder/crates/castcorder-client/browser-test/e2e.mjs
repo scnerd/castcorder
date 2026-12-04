@@ -98,7 +98,7 @@ import { makeInput, writeWav16 } from './gen-wav.mjs';
 import { parseWav } from './analyze.mjs';
 import { fileURLToPath } from 'node:url';
 import { ctx } from './lib/ctx.mjs';
-import { sleep, waitFor, text, buttons, json, noErrors, audioFrom, checks, check, opfsNames, callDir } from './lib/helpers.mjs';
+import { sleep, waitFor, text, buttons, json, noErrors, audioFrom, checks, check, opfsNames, callDir, withLan } from './lib/helpers.mjs';
 import { takeChecks } from './lib/take.mjs';
 import { micLostChecks, micRecoveredChecks } from './lib/trackchips.mjs';
 import { liveLevelChecks } from './lib/levels.mjs';
@@ -207,7 +207,7 @@ try {
   const want = (s) => ONLY.length === 0 || ONLY.includes(s);
   if (ONLY.length === 0) {
   const A = await openGuest('A', ['--use-file-for-fake-audio-capture=' + INPUT_WAV], HTTP);
-  const B = await openGuest('B', [], HTTPS);
+  const B = await openGuest('B', [], withLan(HTTPS, LIBRARY, 'browser-test'));
   console.log((MODE === 'firefox' ? 'firefox ' : 'chromium ') + browsers[0].version());
 
   check((await A.locator('#take-start').count()) === 0, 'no producer controls before joining');

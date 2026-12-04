@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, callDir } from './helpers.mjs';
+import { sleep, waitFor, text, check, callDir, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // Display names (cast-2e3), chromium and firefox: a guest named with a space
@@ -31,7 +31,7 @@ export async function namesChecks() {
   });
   // X is the producer (the host machine's localhost page); Y watches over HTTPS.
   const X = await openGuest('X', [], HTTP5, undefined, NAME);
-  const Y = await openGuest('Y', [], HTTPS5, undefined, 'Yan');
+  const Y = await openGuest('Y', [], withLan(HTTPS5, LIB5, 'names-test'), undefined, 'Yan');
   for (const p of [X, Y]) await p.click('#join');
   await waitFor(async () => Y.evaluate(() => [...document.querySelectorAll('#remote .tile .tile-name')].map((e) => e.textContent).includes('Zo\u00eb Lee')),
     'Y shows a tile named with the real display name', 40000);

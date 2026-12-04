@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, noErrors } from './helpers.mjs';
+import { sleep, waitFor, text, check, noErrors, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 import { chips } from './trackchips.mjs';
 
@@ -73,11 +73,11 @@ export async function mobileChecks() {
     };
   });
 
-  const I = await openGuest('MI', [], HTTPS, undefined, 'Ivy', '', phone(devices['iPhone 14']));
+  const I = await openGuest('MI', [], withLan(HTTPS, LIB, 'mobile-test'), undefined, 'Ivy', '', phone(devices['iPhone 14']));
   await lobbyFits(I, 'iPhone', ON_IPHONE);
   const P = await openGuest('MP', [], HTTP, undefined, 'Pat');
   check((await P.locator('#phone-notice').count()) === 0, 'a computer\x27s lobby has no phone notice');
-  const M = await openGuest('MM', [], HTTPS, keepMics, 'Max', '', phone(devices['Pixel 7']));
+  const M = await openGuest('MM', [], withLan(HTTPS, LIB, 'mobile-test'), keepMics, 'Max', '', phone(devices['Pixel 7']));
   await lobbyFits(M, 'Android phone', ON_PHONE);
 
   for (const p of [P, M]) await p.click('#join');

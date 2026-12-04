@@ -1,11 +1,11 @@
 // Call link (cast-s5g): the host machine's page shows the call link in the
 // lobby before anyone joins (no rendezvous in this run, so the host's LAN
-// https link), copyable; once joined, the producer's top bar shows it too.
-import { check, waitFor } from './helpers.mjs';
+// https link with the call secret as #lan.<secret>), copyable; once joined, the producer's top bar shows it too.
+import { check, waitFor, withLan } from './helpers.mjs';
 import { ctx } from './ctx.mjs';
 
 // The host prints its https URL with or without the trailing slash.
-const HTTPS_LINK_OF = () => ctx.HTTPS.replace(/\/?$/, '/');
+const HTTPS_LINK_OF = () => withLan(ctx.HTTPS.replace(/\/?$/, '/'), ctx.LIBRARY, 'browser-test');
 
 export async function lobbyLinkChecks(A) {
   const lobby = A.locator('#call-link-lobby');

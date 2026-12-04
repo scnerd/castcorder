@@ -4,7 +4,7 @@ import { createSocket } from 'node:dgram';
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, callDirs, opfsNames } from './helpers.mjs';
+import { sleep, waitFor, text, check, callDirs, opfsNames, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 // A guest's finished take is delivered later (cast-u9z, cast-7bc). The host restarts while a guest still holds a finished take (cast-7bc),
@@ -44,7 +44,7 @@ export async function hostRestartChecks() {
   };
   let { p: host, urls: [HTTP, HTTPS] } = await start();
   const P = await openGuest('RSP', [], HTTP, undefined, 'Pat');
-  const G = await openGuest('RSG', [], HTTPS, undefined, 'Gil');
+  const G = await openGuest('RSG', [], withLan(HTTPS, LIB, 'restart-show'), undefined, 'Gil');
   const [pUrl, gUrl] = [P.url(), G.url()];
   for (const x of [P, G]) await x.click('#join');
   await waitFor(async () => P.isEnabled('#take-start'), 'P can start a take', 30000);
