@@ -11,6 +11,14 @@
 //! (relay credentials), relay gates, then offers until the connection dies
 //! or the relay credentials are due for renewal. A dead connection is retried
 //! after a backoff (1 s, doubling to 30 s, back to 1 s once registered).
+//!
+//! Renewal is make-before-break (cast-ttbj): a second connection registers
+//! while the first stays open, so the rendezvous always has the host online.
+//! The rendezvous replaces the old connection (`replaced`) once the new one
+//! registers; offers that reached the old one are still answered on it, and
+//! it is closed after [`RETIRE_AFTER`] at the latest. If the new connection
+//! fails, the old one stays and renewal is tried again after the backoff.
+//! Every act and event names its connection ([`ConnRef`]).
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -41,6 +49,10 @@ const RENEW_MIN: Duration = Duration::from_secs(5);
 /// How long a host over its relay budget (`relay_quota`) waits before asking
 /// the rendezvous again.
 pub const QUOTA_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// The longest a replaced connection is kept open after a renewal (for
+/// answers to offers it carried) before it is closed.
+pub const RETIRE_AFTER: Duration = Duration::from_secs(10);
 
 /// The first wait before reconnecting.
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
@@ -83,18 +95,23 @@ pub struct Relay {
     pub detail: String,
 }
 
+/// One of the driver's connections to the rendezvous: a new one for each
+/// [`Act::Connect`]. During a renewal two are open.
+pub type ConnRef = u64;
+
 /// Something the driver must do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    /// Open a connection to the rendezvous (the host's mailbox) and report
-    /// [`Registration::opened`] or [`Registration::closed`].
-    Connect,
-    /// Send this frame on the open connection.
-    Send(ClientMsg),
-    /// Send a WebSocket ping on the open connection.
-    Ping,
-    /// Drop the open connection; nothing more is read from it.
-    Close,
+    /// Open a new connection to the rendezvous (the host's mailbox), keeping
+    /// any other open, and report [`Registration::opened`] or
+    /// [`Registration::closed`] for it.
+    Connect(ConnRef),
+    /// Send this frame on that connection.
+    Send(ConnRef, ClientMsg),
+    /// Send a WebSocket ping on that connection.
+    Ping(ConnRef),
+    /// Drop that connection; nothing more is read from it.
+    Close(ConnRef),
     /// Registered: the call links work and contacts can be told (call
     /// [`Registration::gates`] with the current relay gates).
     Registered(Relay),
@@ -146,6 +163,16 @@ pub struct Registration<C, R> {
     next_gate_check: Duration,
     /// The STUN server the hello named, handed on once registered.
     stun: Option<SocketAddr>,
+    /// The current connection (the last one asked for).
+    conn: ConnRef,
+    /// The registered connection a renewal is replacing, and when it is
+    /// closed at the latest.
+    retiring: Option<(ConnRef, Duration)>,
+    /// Offers that arrived on the retiring connection, unanswered.
+    via_retiring: std::collections::BTreeSet<u64>,
+    /// Their answers, held while the new connection's `register` is on its
+    /// way (the rendezvous may already have replaced the old one).
+    held_answers: Vec<(u64, String)>,
 }
 
 impl<C: Clock, R: Resolve> Registration<C, R> {
@@ -164,6 +191,10 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
             gates: None,
             next_gate_check: now,
             stun: None,
+            conn: 0,
+            retiring: None,
+            via_retiring: Default::default(),
+            held_answers: vec![],
         }
     }
 
@@ -180,6 +211,12 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
     /// When [`Self::poll`] next has something to do (monotonic), if ever
     /// without new input.
     pub fn wake_at(&self) -> Option<Duration> {
+        let state = self.state_wake_at();
+        let retire = self.retiring.map(|(_, at)| at);
+        [state, retire].into_iter().flatten().min()
+    }
+
+    fn state_wake_at(&self) -> Option<Duration> {
         match self.state {
             State::Waiting { at } => Some(at),
             State::Connecting => None,
@@ -202,10 +239,23 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
     /// silent one, renew relay credentials, look at the gates.
     pub fn poll(&mut self) -> Vec<Act> {
         let now = self.clock.monotonic();
+        let mut acts = vec![];
+        if let Some((old, at)) = self.retiring
+            && now >= at
+        {
+            self.retire();
+            acts.push(Act::Close(old));
+        }
+        acts.extend(self.poll_state(now));
+        acts
+    }
+
+    fn poll_state(&mut self, now: Duration) -> Vec<Act> {
         match self.state {
             State::Waiting { at } if now >= at => {
                 self.state = State::Connecting;
-                vec![Act::Connect]
+                self.conn += 1;
+                vec![Act::Connect(self.conn)]
             }
             State::Waiting { .. } | State::Connecting => vec![],
             State::Hello | State::Registering | State::Registered { .. } => {
@@ -216,13 +266,20 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
                 if !self.pinged && now >= self.quiet + PING_AFTER {
                     // A failed ping shows up as silence, then the timeout.
                     self.pinged = true;
-                    acts.push(Act::Ping);
+                    acts.push(Act::Ping(self.conn));
                 }
                 if let State::Registered { renew } = self.state {
-                    if renew.is_some_and(|r| now >= r) {
-                        info!("renewing relay credentials: reconnecting to the rendezvous");
-                        self.backoff = BACKOFF_MIN;
-                        return self.drop_conn(now + BACKOFF_MIN);
+                    if renew.is_some_and(|r| now >= r) && self.retiring.is_none() {
+                        // Make before break: the current connection stays
+                        // registered until the new one is (cast-ttbj).
+                        info!(
+                            "renewing relay credentials: registering a new connection before closing this one"
+                        );
+                        self.retiring = Some((self.conn, now + READ_TIMEOUT + RETIRE_AFTER));
+                        self.state = State::Connecting;
+                        self.conn += 1;
+                        acts.push(Act::Connect(self.conn));
+                        return acts;
                     }
                     if now >= self.next_gate_check {
                         self.next_gate_check = now + GATE_CHECK;
@@ -235,34 +292,52 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
     }
 
     /// The connection asked for by [`Act::Connect`] is open.
-    pub fn opened(&mut self) -> Vec<Act> {
-        if self.state == State::Connecting {
+    pub fn opened(&mut self, conn: ConnRef) -> Vec<Act> {
+        if conn == self.conn && self.state == State::Connecting {
             self.state = State::Hello;
-            self.heard();
+            self.alive();
         }
         vec![]
     }
 
     /// The connection could not be opened, or closed or failed: `why`.
-    pub fn closed(&mut self, why: &str) -> Vec<Act> {
+    pub fn closed(&mut self, conn: ConnRef, why: &str) -> Vec<Act> {
+        if self.retiring.is_some_and(|(old, _)| old == conn) {
+            info!(error = %why, "the replaced rendezvous connection closed");
+            self.retire();
+            return vec![];
+        }
+        if conn != self.conn {
+            return vec![];
+        }
         match self.state {
             State::Waiting { .. } => vec![],
             _ => self.lost(why),
         }
     }
 
-    /// A frame other than text (a pong, a ping) arrived.
-    pub fn heard(&mut self) {
+    /// A frame other than text (a pong, a ping) arrived on `conn`.
+    pub fn heard(&mut self, conn: ConnRef) {
+        if conn == self.conn {
+            self.alive();
+        }
+    }
+
+    /// The current connection carried something: a fresh liveness window.
+    fn alive(&mut self) {
         self.quiet = self.clock.monotonic();
         self.pinged = false;
     }
 
-    /// A text frame arrived.
-    pub fn text(&mut self, text: &str) -> Vec<Act> {
-        if !self.is_connected() {
+    /// A text frame arrived on `conn`.
+    pub fn text(&mut self, conn: ConnRef, text: &str) -> Vec<Act> {
+        if self.retiring.is_some_and(|(old, _)| old == conn) {
+            return self.retiring_frame(conn, text);
+        }
+        if conn != self.conn || !self.is_connected() {
             return vec![];
         }
-        self.heard();
+        self.alive();
         match castcorder_link::wire::from_json::<ServerMsg>(text) {
             Some(msg) => self.frame(msg),
             None => self.lost(&format!("unrecognised frame {text}")),
@@ -285,10 +360,13 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
                 };
                 self.state = State::Registering;
                 self.stun = self.stun(stun_port, &ice_servers);
-                vec![Act::Send(ClientMsg::Register {
-                    host: self.key.id().encode(),
-                    sig: b64(&self.key.sign_register(&nonce)),
-                })]
+                vec![Act::Send(
+                    self.conn,
+                    ClientMsg::Register {
+                        host: self.key.id().encode(),
+                        sig: b64(&self.key.sign_register(&nonce)),
+                    },
+                )]
             }
             (State::Hello, other) => self.lost(&format!("expected hello, got {other:?}")),
             (
@@ -323,6 +401,30 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
                 vec![]
             }
         }
+    }
+
+    /// A frame on the connection a renewal is replacing: offers are still
+    /// answered on it; `replaced` closes it.
+    fn retiring_frame(&mut self, conn: ConnRef, text: &str) -> Vec<Act> {
+        match castcorder_link::wire::from_json::<ServerMsg>(text) {
+            Some(ServerMsg::Offer { from, sealed }) => {
+                self.via_retiring.insert(from);
+                vec![Act::Offer { from, sealed }]
+            }
+            Some(ServerMsg::Error { code, .. }) if code == code::REPLACED => {
+                info!("the renewed connection replaced the old one at the rendezvous");
+                self.retire();
+                vec![Act::Close(conn)]
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Forget the retiring connection (closed, or about to be). Answers to
+    /// offers it carried go on the current connection from now on: the
+    /// rendezvous routes an answer by the host, not by its connection.
+    fn retire(&mut self) {
+        self.retiring = None;
     }
 
     fn stun(&self, stun_port: Option<u16>, hello_servers: &[IceServer]) -> Option<SocketAddr> {
@@ -408,7 +510,8 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
         self.gates = None;
         self.next_gate_check = now + GATE_CHECK;
         // A fresh liveness window once registered.
-        self.heard();
+        self.alive();
+        acts.extend(self.release_answers(self.conn));
         acts
     }
 
@@ -426,21 +529,68 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
             );
         }
         self.gates = Some(gates.clone());
-        vec![Act::Send(ClientMsg::RelayGates { gates })]
+        vec![Act::Send(self.conn, ClientMsg::RelayGates { gates })]
     }
 
     /// The sealed answer to the guest offer from `to`.
+    ///
+    /// The rendezvous takes an answer from whichever connection has the host
+    /// registered now. During a renewal that is the old connection until the
+    /// new one's `register` arrives, so an answer to an offer the old one
+    /// carried goes on the old one before `register` is sent, is held while
+    /// it is on its way, and goes on the new one once registered.
     pub fn answer(&mut self, to: u64, sealed: String) -> Vec<Act> {
+        if self.via_retiring.remove(&to) {
+            match (self.state, self.retiring) {
+                (State::Registering, Some(_)) => {
+                    self.held_answers.push((to, sealed));
+                    return vec![];
+                }
+                (State::Connecting | State::Hello, Some((old, _))) => {
+                    return vec![Act::Send(old, ClientMsg::Answer { to, sealed })];
+                }
+                _ => {}
+            }
+        }
         if !self.is_registered() {
             return vec![];
         }
-        vec![Act::Send(ClientMsg::Answer { to, sealed })]
+        vec![Act::Send(self.conn, ClientMsg::Answer { to, sealed })]
+    }
+
+    /// Send the held answers on `conn`, now that it has the host registered.
+    fn release_answers(&mut self, conn: ConnRef) -> Vec<Act> {
+        self.held_answers
+            .drain(..)
+            .map(|(to, sealed)| Act::Send(conn, ClientMsg::Answer { to, sealed }))
+            .collect()
     }
 
     /// Lost the connection: drop it and try again after the backoff.
     fn lost(&mut self, why: &str) -> Vec<Act> {
         let now = self.clock.monotonic();
         let wait = self.backoff;
+        if let Some((old, _)) = self.retiring {
+            // The renewal's connection failed: the old one is still
+            // registered. Keep it, and try renewing again after the backoff.
+            warn!(error = %why, retry_s = wait.as_secs(), "renewing relay credentials failed; keeping the registered connection");
+            self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
+            let failed = self.conn;
+            let was = self.state;
+            self.retire();
+            self.conn = old;
+            self.state = State::Registered {
+                renew: Some(now + wait),
+            };
+            self.alive();
+            let mut acts = if matches!(was, State::Connecting) {
+                vec![]
+            } else {
+                vec![Act::Close(failed)]
+            };
+            acts.extend(self.release_answers(old));
+            return acts;
+        }
         warn!(error = %why, retry_s = wait.as_secs(), "rendezvous connection lost; retrying");
         self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
         self.drop_conn(now + wait)
@@ -451,7 +601,7 @@ impl<C: Clock, R: Resolve> Registration<C, R> {
         self.state = State::Waiting { at };
         let mut acts = vec![];
         if !matches!(was, State::Connecting) {
-            acts.push(Act::Close);
+            acts.push(Act::Close(self.conn));
         }
         acts.push(Act::Unregistered);
         acts

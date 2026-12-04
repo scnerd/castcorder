@@ -40,12 +40,17 @@ use tracing::{info, warn};
 use tungstenite::{Message, WebSocket};
 
 use crate::call::Command;
-use crate::registration::{Act, PING_AFTER, READ_TIMEOUT, Registration, Resolve, expiry_of};
+use crate::registration::{
+    Act, ConnRef, PING_AFTER, READ_TIMEOUT, Registration, Resolve, expiry_of,
+};
 use crate::turn_stream;
 use castcorder_port_clock::{Clock, SystemClock};
 
 /// How often a blocked read wakes to check the deadlines.
 const POLL: Duration = Duration::from_secs(1);
+/// Each read of a rendezvous connection waits at most this long, so two open
+/// at once (a renewal) are both read promptly.
+const READ_SLICE: Duration = Duration::from_millis(100);
 
 pub(crate) fn random<const N: usize>() -> io::Result<[u8; N]> {
     let mut b = [0u8; N];
@@ -319,7 +324,7 @@ impl<T: Read + Write + Send> Stream for T {}
 
 fn connect(t: &Target) -> io::Result<Box<dyn Stream>> {
     let tcp = TcpStream::connect((t.host.as_str(), t.port))?;
-    tcp.set_read_timeout(Some(POLL))?;
+    tcp.set_read_timeout(Some(READ_SLICE))?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
     tcp.set_nodelay(true)?;
     if !t.tls {
@@ -509,47 +514,62 @@ impl Resolve for Dns {
     }
 }
 
-/// The host's connection to the rendezvous, as [`act`] uses it: a real
-/// WebSocket ([`Ws`]), or a simulation's.
+/// The host's connections to the rendezvous, as [`act`] uses them: real
+/// WebSockets ([`Ws`]), or a simulation's. Two are open during a renewal.
 pub(crate) trait Conn {
-    /// Open a connection (closing any open one first is the caller's job).
-    fn open(&mut self) -> Result<(), String>;
-    /// Send a frame on the open connection; an error means it is lost.
-    fn send(&mut self, m: &ClientMsg) -> Result<(), String>;
-    /// Send a WebSocket ping; a failed ping shows up as silence.
-    fn ping(&mut self);
-    /// Drop the open connection.
-    fn close(&mut self);
+    /// Open connection `c`, keeping any other open.
+    fn open(&mut self, c: ConnRef) -> Result<(), String>;
+    /// Send a frame on `c`; an error means `c` is lost.
+    fn send(&mut self, c: ConnRef, m: &ClientMsg) -> Result<(), String>;
+    /// Send a WebSocket ping on `c`; a failed ping shows up as silence.
+    fn ping(&mut self, c: ConnRef);
+    /// Drop `c`.
+    fn close(&mut self, c: ConnRef);
 }
 
-/// The real connection: a WebSocket to the rendezvous at `t`.
+/// The real connections: WebSockets to the rendezvous at `t`.
 struct Ws<'a> {
     t: &'a Target,
     cfg: &'a Config,
-    ws: Option<WebSocket<Box<dyn Stream>>>,
+    open: Vec<(ConnRef, WebSocket<Box<dyn Stream>>)>,
+}
+
+impl Ws<'_> {
+    fn get(&mut self, c: ConnRef) -> Option<&mut WebSocket<Box<dyn Stream>>> {
+        self.open.iter_mut().find(|(r, _)| *r == c).map(|(_, s)| s)
+    }
+
+    fn close_all(&mut self) {
+        for (_, mut s) in self.open.drain(..) {
+            let _ = s.close(None);
+            let _ = s.flush();
+        }
+    }
 }
 
 impl Conn for Ws<'_> {
-    fn open(&mut self) -> Result<(), String> {
-        self.ws = Some(open(self.t, self.cfg)?);
+    fn open(&mut self, c: ConnRef) -> Result<(), String> {
+        let s = open(self.t, self.cfg)?;
+        self.open.push((c, s));
         Ok(())
     }
 
-    fn send(&mut self, m: &ClientMsg) -> Result<(), String> {
-        match self.ws.as_mut() {
+    fn send(&mut self, c: ConnRef, m: &ClientMsg) -> Result<(), String> {
+        match self.get(c) {
             Some(s) => send(s, m),
             None => Ok(()),
         }
     }
 
-    fn ping(&mut self) {
-        if let Some(s) = self.ws.as_mut() {
+    fn ping(&mut self, c: ConnRef) {
+        if let Some(s) = self.get(c) {
             let _ = s.send(Message::Ping(Vec::new().into()));
         }
     }
 
-    fn close(&mut self) {
-        if let Some(mut s) = self.ws.take() {
+    fn close(&mut self, c: ConnRef) {
+        if let Some(i) = self.open.iter().position(|(r, _)| *r == c) {
+            let (_, mut s) = self.open.remove(i);
             let _ = s.close(None);
             let _ = s.flush();
         }
@@ -570,20 +590,20 @@ pub(crate) fn act<C: Clock, R: Resolve>(
     act: Act,
 ) -> Vec<Act> {
     match act {
-        Act::Connect => match conn.open() {
-            Ok(()) => reg.opened(),
-            Err(e) => reg.closed(&e),
+        Act::Connect(c) => match conn.open(c) {
+            Ok(()) => reg.opened(c),
+            Err(e) => reg.closed(c, &e),
         },
-        Act::Send(m) => match conn.send(&m) {
+        Act::Send(c, m) => match conn.send(c, &m) {
             Ok(()) => vec![],
-            Err(e) => reg.closed(&e),
+            Err(e) => reg.closed(c, &e),
         },
-        Act::Ping => {
-            conn.ping();
+        Act::Ping(c) => {
+            conn.ping(c);
             vec![]
         }
-        Act::Close => {
-            conn.close();
+        Act::Close(c) => {
+            conn.close(c);
             vec![]
         }
         Act::Registered(relay) => {
@@ -654,7 +674,7 @@ fn drive(
     let mut conn = Ws {
         t: &t,
         cfg,
-        ws: None,
+        open: Vec::new(),
     };
     let mut acts = reg.poll();
     while !stop.load(Ordering::SeqCst) {
@@ -666,29 +686,38 @@ fn drive(
             acts = next;
             continue;
         }
-        // Wait for a frame (reads time out every POLL) or the next deadline.
-        match conn.ws.as_mut() {
-            Some(s) => match s.read() {
-                Ok(Message::Text(t)) => acts = reg.text(t.as_str()),
-                Ok(Message::Close(_)) => acts = reg.closed("closed by the rendezvous"),
-                Ok(_) => reg.heard(),
+        // Wait for a frame (each read times out after READ_SLICE) or the
+        // next deadline. During a renewal two connections are read in turn.
+        if conn.open.is_empty() {
+            let until = reg.wake_at().unwrap_or(clock.monotonic() + POLL);
+            while clock.monotonic() < until && !stop.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let refs: Vec<ConnRef> = conn.open.iter().map(|(r, _)| *r).collect();
+        for c in refs {
+            let Some(s) = conn.get(c) else { continue };
+            match s.read() {
+                Ok(Message::Text(t)) => acts.extend(reg.text(c, t.as_str())),
+                Ok(Message::Close(_)) => {
+                    conn.close(c);
+                    acts.extend(reg.closed(c, "closed by the rendezvous"));
+                }
+                Ok(_) => reg.heard(c),
                 Err(tungstenite::Error::Io(e))
                     if matches!(
                         e.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) => {}
-                Err(e) => acts = reg.closed(&e.to_string()),
-            },
-            None => {
-                let until = reg.wake_at().unwrap_or(clock.monotonic() + POLL);
-                while clock.monotonic() < until && !stop.load(Ordering::SeqCst) {
-                    thread::sleep(Duration::from_millis(50));
+                Err(e) => {
+                    conn.close(c);
+                    acts.extend(reg.closed(c, &e.to_string()));
                 }
             }
         }
         acts.extend(reg.poll());
     }
-    conn.close();
+    conn.close_all();
     set_health(&cfg.health, |h| h.connected = false);
     info!("rendezvous connection closed: the host is stopping");
 }
