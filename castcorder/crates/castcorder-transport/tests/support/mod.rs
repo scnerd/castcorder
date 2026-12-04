@@ -86,10 +86,29 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
 
     /// With media (`Some(simulcast)`) or data channels only (`None`).
     fn build(socket: S, clock: C, media: Option<bool>) -> (Self, String) {
+        Self::build_with(socket, clock, media, crypto())
+    }
+
+    /// A guest with media and its first offer, on `crypto` (a simulation
+    /// passes a seeded one: castcorder-transport `sim`).
+    pub fn with_crypto(
+        socket: S,
+        clock: C,
+        crypto: Arc<str0m::crypto::CryptoProvider>,
+    ) -> (Self, String) {
+        Self::build_with(socket, clock, Some(false), crypto)
+    }
+
+    fn build_with(
+        socket: S,
+        clock: C,
+        media: Option<bool>,
+        crypto: Arc<str0m::crypto::CryptoProvider>,
+    ) -> (Self, String) {
         let base = Instant::now();
         let now = base + clock.monotonic();
         let mut rtc = Rtc::builder()
-            .set_crypto_provider(crypto())
+            .set_crypto_provider(crypto)
             .set_sctp_max_buffered_amount(4 * 1024 * 1024)
             .clear_codecs()
             .enable_opus(true, false)

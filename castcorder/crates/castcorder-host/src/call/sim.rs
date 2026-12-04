@@ -74,6 +74,7 @@ struct World {
     call: Call<SimClock>,
     /// What device proofs are signed for: this host's id.
     audience: String,
+    seed: u64,
     guests: u8,
     _library: Library,
 }
@@ -127,6 +128,8 @@ impl World {
             room,
             ROOM.into(),
         );
+        // DTLS retransmits follow the seed (each peer draws its own).
+        host.set_crypto(castcorder_transport::sim::seeded_crypto(seed));
         call.attach(&mut host);
         Self {
             time,
@@ -135,6 +138,7 @@ impl World {
             host,
             call,
             audience: key.id().encode(),
+            seed,
             guests: 0,
             _library: library,
         }
@@ -179,9 +183,10 @@ impl World {
     /// rendezvous or LAN page passes it on: the guest and the host's answer.
     fn offer(&mut self, key: u8) -> (Shared, Result<String, String>) {
         self.guests += 1;
-        let (guest, offer) = Guest::new(
+        let (guest, offer) = Guest::with_crypto(
             self.net.bind(ip(self.guests + 1)),
             self.time.clock(SimClockConfig::default()),
+            castcorder_transport::sim::seeded_crypto(self.seed ^ (u64::from(self.guests) << 56)),
         );
         let now_ms = self.clock.wall().as_millis() as u64;
         let proof = identity::sign_offer(&[key; 32], &self.audience, None, now_ms, &offer);
@@ -259,25 +264,16 @@ impl MessageChannel for End {
     }
 }
 
-/// Two guests join the call; the call counts both, and when one goes
-/// silent (its network partitioned away for good) the host drops it while
-/// the other stays. `clean_handshake`: the network is faultless until both
-/// have joined (see [`the_same_seed_gives_the_same_run`]). When each joined
-/// and when the silent one was dropped, in simulated time.
-fn two_guests_join_and_one_vanishes(seed: u64, clean_handshake: bool) -> Vec<Duration> {
+/// Two guests join the call over a slow, jittery, lossy network; the call
+/// counts both, and when one goes silent (its network partitioned away for
+/// good) the host drops it while the other stays. When each joined and when
+/// the silent one was dropped, in simulated time.
+fn two_guests_join_and_one_vanishes(seed: u64) -> Vec<Duration> {
     let mut w = World::new(seed);
-    if clean_handshake {
-        w.net.set_default_link(LinkConfig {
-            latency: faulty().latency,
-            jitter: Duration::ZERO,
-            loss_per_million: 0,
-        });
-    }
     assert_eq!(w.live().guests, 0);
     let (a, _a_rpc, a_at) = w.join(1);
     let (b, _b_rpc, b_at) = w.join(2);
     assert_eq!(w.live().guests, 2);
-    w.net.set_default_link(faulty());
 
     // b's device loses the network for good: the host drops it, a stays.
     let b_ip = b.borrow().local_addr().ip();
@@ -297,21 +293,20 @@ fn two_guests_join_and_one_vanishes(seed: u64, clean_handshake: bool) -> Vec<Dur
 #[test]
 fn guests_join_a_call_and_a_silent_one_is_dropped() {
     for seed in [0x5eed_ca11, 1, 2] {
-        two_guests_join_and_one_vanishes(seed, false);
+        two_guests_join_and_one_vanishes(seed);
     }
 }
 
-/// Nothing in the call loop reads real time or the OS's randomness: the
-/// same seed gives the same run. The handshake is faultless here because a
-/// lost DTLS flight is resent after a randomly jittered timeout (dimpl seeds
-/// its generator from the OS unless told otherwise); once seeded DTLS is
-/// wired through the transport, this runs with faults from the start.
+/// Nothing in the call loop or the transport reads real time or the OS's
+/// randomness where it changes timing: the same seed gives the same run,
+/// faults included from the first datagram (DTLS retransmit jitter is
+/// seeded too).
 #[test]
 fn the_same_seed_gives_the_same_run() {
-    for seed in [0xd5_7e9d, 3, 4] {
+    for seed in 1..=12 {
         assert_eq!(
-            two_guests_join_and_one_vanishes(seed, true),
-            two_guests_join_and_one_vanishes(seed, true),
+            two_guests_join_and_one_vanishes(seed),
+            two_guests_join_and_one_vanishes(seed),
             "seed {seed:#x}"
         );
     }
