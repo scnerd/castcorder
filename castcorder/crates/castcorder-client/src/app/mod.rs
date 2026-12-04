@@ -338,6 +338,38 @@ fn quiet(p: Result<impl Into<JsValue>, JsValue>, what: &'static str) {
     }
 }
 
+thread_local! {
+    /// A replaced microphone's raw stream and clones, kept open until the
+    /// worker has closed the recording track (`stopped`), so the audio it had
+    /// not read yet still reaches that track (cast-rnfn).
+    static PARKED: RefCell<Vec<(Vec<MediaStream>, Vec<MediaStreamTrack>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// How long parked tracks wait for the worker's `stopped` (its drain gives up
+/// after 5 s).
+const PARK_MAX_MS: i32 = 6_000;
+
+/// Stop `streams` and `tracks` once the worker has closed the recording
+/// track it just asked to stop, or after [`PARK_MAX_MS`].
+fn stop_tracks_after_drain(streams: &[Option<MediaStream>], tracks: Vec<MediaStreamTrack>) {
+    let streams: Vec<MediaStream> = streams.iter().flatten().cloned().collect();
+    PARKED.with(|p| p.borrow_mut().push((streams, tracks)));
+    let release = Closure::once_into_js(release_parked);
+    let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(
+        release.unchecked_ref(),
+        PARK_MAX_MS,
+    );
+}
+
+/// Stop every parked track (see [`stop_tracks_after_drain`]).
+fn release_parked() {
+    for (streams, tracks) in PARKED.with(|p| std::mem::take(&mut *p.borrow_mut())) {
+        let streams: Vec<Option<MediaStream>> = streams.into_iter().map(Some).collect();
+        stop_tracks(&streams, &tracks);
+    }
+}
+
 /// Stop every track of `streams` and `tracks`.
 fn stop_tracks(streams: &[Option<MediaStream>], tracks: &[MediaStreamTrack]) {
     for s in streams.iter().flatten() {
@@ -613,6 +645,10 @@ fn worker_cmd(cmd: &str) -> JsValue {
     if cmd == "outbox" || cmd == "start" {
         set(&o, "flacCopies", flac_copies());
     }
+    if cmd == "stop" {
+        // The worker keeps the audio captured until now (cast-rnfn).
+        set(&o, "atUs", lifecycle::device_now_us());
+    }
     o
 }
 
@@ -686,7 +722,10 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     rpc::ack_source(take, "mic", SourceKind::Audio, SourceState::Recording);
                 }
             }
-            "stopped" => ui.recording.set(format!("stopped {}", string(&d, "name"))),
+            "stopped" => {
+                ui.recording.set(format!("stopped {}", string(&d, "name")));
+                release_parked();
+            }
             "vrecording" => {
                 ui.video_rec
                     .set(format!("recording {}", string(&d, "name")));

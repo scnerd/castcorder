@@ -471,6 +471,37 @@ impl Active {
     }
 }
 
+/// A stop of the recording track that waits until the reader has the audio
+/// captured before the page asked (cast-rnfn). A MediaStreamTrackProcessor
+/// queues what this worker has not read yet (up to [`MSTP_MAX_BUFFER`]); a
+/// busy worker can be a second or more behind, and stopping at once, or
+/// cancelling the reader for a new microphone, threw that tail away.
+#[derive(Clone, Copy)]
+struct Drain {
+    /// The source whose reader finishes the stop.
+    generation: u32,
+    /// Device time (us) of the stop: audio captured until then is kept.
+    until_us: f64,
+    /// Device time (us) after which the track stops whatever was read.
+    deadline_us: f64,
+}
+
+/// The longest a stop waits for queued audio.
+const DRAIN_MAX_US: f64 = 5_000_000.0;
+
+/// The pending stop for source `generation`, if any.
+fn drain_for(generation: u32) -> Option<Drain> {
+    DRAIN.get().filter(|d| d.generation == generation)
+}
+
+/// Resolve after `ms` milliseconds (worker timers).
+async fn sleep_ms(ms: i32) {
+    let p = Promise::new(&mut |resolve, _| {
+        let _ = scope().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+    });
+    let _ = JsFuture::from(p).await;
+}
+
 /// The raw audio source being read.
 enum Source {
     /// A ReadableStream reader of a MediaStreamTrackProcessor, and the track
@@ -491,6 +522,8 @@ thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
     static STARTING: Cell<bool> = const { Cell::new(false) };
     static STOP_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// A stop that waits for the audio captured before it (see [`Drain`]).
+    static DRAIN: Cell<Option<Drain>> = const { Cell::new(None) };
     /// While `start` opens a track's files: the audio that arrived meanwhile
     /// and its frame count (see [`Held`]).
     static HELD: RefCell<Option<(Vec<Held>, u64)>> = const { RefCell::new(None) };
@@ -728,7 +761,14 @@ fn begin_source(source: Source, path: &str) -> u32 {
 /// Meter `n` frames of raw audio and append them to the active track, if any
 /// (or hold them for the track being opened). `render_clock`: they came from
 /// the worklet, on the AudioContext's render clock.
-fn consume(planes: &[Vec<f32>], n: usize, rate: u32, ts_us: f64, render_clock: bool) {
+fn consume(
+    planes: &[Vec<f32>],
+    n: usize,
+    rate: u32,
+    ts_us: f64,
+    render_clock: bool,
+    generation: u32,
+) {
     let (mut level_peak, mut level_frames) = LEVEL.get();
     level_peak = level_peak.max(peak(planes, n));
     level_frames += n as u64;
@@ -741,13 +781,17 @@ fn consume(planes: &[Vec<f32>], n: usize, rate: u32, ts_us: f64, render_clock: b
     }
     LEVEL.set((level_peak, level_frames));
     let arrived = Arrival::now();
-    let written = ACTIVE.with(|a| match a.borrow_mut().as_mut() {
-        Some(a) => {
-            a.record(planes, n, rate, ts_us, arrived, render_clock);
-            true
-        }
-        None => false,
-    });
+    // While an earlier source finishes the recording track's stop, this
+    // source's audio belongs to the next track (held while it opens).
+    let earlier_draining = DRAIN.get().is_some_and(|d| d.generation != generation);
+    let written = !earlier_draining
+        && ACTIVE.with(|a| match a.borrow_mut().as_mut() {
+            Some(a) => {
+                a.record(planes, n, rate, ts_us, arrived, render_clock);
+                true
+            }
+            None => false,
+        });
     if !written {
         hold(Held::Frames {
             planes: planes.iter().map(|p| p[..n].to_vec()).collect(),
@@ -841,15 +885,23 @@ async fn read_source(
     acked: &mut bool,
 ) -> Result<(), JsValue> {
     let reader = call(&readable, "getReader", &[])?;
+    let owned = track.clone();
     let generation = begin_source(Source::Reader(reader.clone(), track), path);
     let opts = object();
     set(&opts, "format", "f32-planar");
     let mut planes: Vec<Vec<f32>> = Vec::new();
     info!(capture_path = path, "raw source reading");
     let mut watch = TimestampWatch::new();
+    // The least (device time - AudioData timestamp) seen: maps a buffer's
+    // timestamp to device time when this worker reads it without lag.
+    let mut floor = f64::INFINITY;
     loop {
         let r = JsFuture::from(Promise::from(call(&reader, "read", &[])?)).await?;
         if get(&r, "done").is_truthy() {
+            if drain_for(generation).is_some() {
+                DRAIN.set(None);
+                finish().await?;
+            }
             break;
         }
         let ad = get(&r, "value");
@@ -873,7 +925,29 @@ async fn read_source(
             *acked = true;
             ack(id, path, None);
         }
-        consume(&planes, n, rate, ts, false);
+        consume(&planes, n, rate, ts, false, generation);
+        let now = device_now_us();
+        floor = floor.min(now - ts);
+        if let Some(d) = drain_for(generation) {
+            let captured_to = ts + floor + n as f64 * 1e6 / f64::from(rate.max(1));
+            if captured_to >= d.until_us || now >= d.deadline_us {
+                DRAIN.set(None);
+                finish().await?;
+                if SOURCE_GEN.get() != generation {
+                    // Replaced while draining: this reader is done.
+                    let _ = call(&reader, "cancel", &[])
+                        .map(|p| call(&p, "catch", &[&Closure::once_into_js(|_: JsValue| {})]));
+                    if let Some(t) = owned.as_ref() {
+                        let _ = call(t, "stop", &[]);
+                    }
+                    info!(
+                        capture_path = path,
+                        "raw source ended after its last track stopped"
+                    );
+                    return Ok(());
+                }
+            }
+        }
     }
     info!(capture_path = path, "raw source ended");
     if SOURCE_GEN.get() != generation {
@@ -892,7 +966,7 @@ fn port_source(msg: &JsValue) -> Result<(), JsValue> {
     let ch = (num(msg, "channels") as usize).max(1);
     let rate = num(msg, "sampleRate") as u32;
     let path = "worklet";
-    begin_source(Source::Port(port.clone()), path);
+    let generation = begin_source(Source::Port(port.clone()), path);
     info!(
         capture_path = path,
         sample_rate = rate,
@@ -942,6 +1016,7 @@ fn port_source(msg: &JsValue) -> Result<(), JsValue> {
             rate,
             num(&d, "frame") / f64::from(rate.max(1)) * 1e6,
             true,
+            generation,
         );
     });
     port.set_onmessage(Some(onmsg.as_ref().unchecked_ref()));
@@ -951,6 +1026,14 @@ fn port_source(msg: &JsValue) -> Result<(), JsValue> {
 }
 
 async fn start(msg: JsValue) -> Result<(), JsValue> {
+    if DRAIN.get().is_some() && !STARTING.get() {
+        // The last track is still taking the audio queued before its stop
+        // (a microphone switch): hold the new source's audio meanwhile.
+        HELD.with(|h| *h.borrow_mut() = Some((Vec::new(), 0)));
+        while DRAIN.get().is_some() {
+            sleep_ms(10).await;
+        }
+    }
     if ACTIVE.with(|a| a.borrow().is_some()) || STARTING.get() {
         return Err("a track is already recording".into());
     }
@@ -976,7 +1059,12 @@ async fn start(msg: JsValue) -> Result<(), JsValue> {
             }
         }
     }
-    HELD.with(|h| *h.borrow_mut() = Some((Vec::new(), 0)));
+    HELD.with(|h| {
+        let mut h = h.borrow_mut();
+        if h.is_none() {
+            *h = Some((Vec::new(), 0));
+        }
+    });
     let r = open_track(msg).await;
     HELD.with(|h| h.borrow_mut().take());
     STARTING.set(false);
@@ -1087,11 +1175,49 @@ async fn open_track(msg: JsValue) -> Result<String, JsValue> {
     Ok(name)
 }
 
+/// The `stop` command: at the page's device time `atUs`, when given, so a
+/// reader that is behind first takes the audio captured until then
+/// ([`Drain`]).
+async fn stop_cmd(msg: &JsValue) -> Result<(), JsValue> {
+    let at = get(msg, "atUs").as_f64().filter(|t| *t > 0.0);
+    let reading = SOURCE.with(|s| matches!(*s.borrow(), Some(Source::Reader(..))));
+    if let Some(until_us) = at
+        && reading
+        && !STARTING.get()
+        && DRAIN.get().is_none()
+        && ACTIVE.with(|a| a.borrow().is_some())
+    {
+        DRAIN.set(Some(Drain {
+            generation: SOURCE_GEN.get(),
+            until_us,
+            deadline_us: device_now_us() + DRAIN_MAX_US,
+        }));
+        let generation = SOURCE_GEN.get();
+        // A reader that hears nothing more (its track muted) still stops.
+        spawn_local(async move {
+            sleep_ms((DRAIN_MAX_US / 1000.0) as i32).await;
+            if drain_for(generation).is_some() {
+                DRAIN.set(None);
+                if let Err(e) = finish().await {
+                    warn!(error = %describe(&e), "stopping the track after its drain timed out");
+                }
+            }
+        });
+        return Ok(());
+    }
+    stop().await
+}
+
 async fn stop() -> Result<(), JsValue> {
     if STARTING.get() {
         STOP_PENDING.set(true);
         return Ok(());
     }
+    finish().await
+}
+
+/// Close the recording track with the audio it has.
+async fn finish() -> Result<(), JsValue> {
     let Some(mut a) = ACTIVE.with(|a| a.borrow_mut().take()) else {
         return Ok(());
     };
@@ -1136,6 +1262,11 @@ pub(crate) fn is_busy() -> bool {
 }
 
 fn close_source() {
+    if drain_for(SOURCE_GEN.get()).is_some() {
+        // Its reader takes the queued audio, then cancels itself.
+        SOURCE.with(|s| s.borrow_mut().take());
+        return;
+    }
     match SOURCE.with(|s| s.borrow_mut().take()) {
         Some(Source::Reader(r, track)) => {
             if let Ok(p) = call(&r, "cancel", &[]) {
@@ -1515,7 +1646,7 @@ pub fn main() {
                     }
                 },
                 "start" => start(msg).await,
-                "stop" => stop().await,
+                "stop" => stop_cmd(&msg).await,
                 "vstart" => crate::video::start(msg).await,
                 "vstarted" | "vchunk" | "vstop" => {
                     crate::video::handle(msg);

@@ -441,7 +441,14 @@ async fn switch_mic(ui: Ui, epoch: u32) {
         post_worker(&worker_cmd("stop"), None);
     }
     post_worker(&worker_cmd("close-source"), None);
-    stop_tracks(&[old_raw, old_live], &sources);
+    if take.is_some() {
+        // The worker may still be reading the old microphone's queued audio
+        // for the segment just stopped: its capture stays open until then.
+        stop_tracks(&[old_live], &[]);
+        stop_tracks_after_drain(&[old_raw], sources);
+    } else {
+        stop_tracks(&[old_raw, old_live], &sources);
+    }
     close_audio(audio, worklet);
     put_mic_on_sender();
     apply_mute(ui);
