@@ -8,6 +8,12 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- A relayed call no longer drops a guest when relay credentials renew. The host's ICE restart
+  made it ignore everything the guest's browser still sent on its previous connection for a few
+  seconds (media and the call's heartbeats), so the guest was declared gone and had to rejoin.
+
 ## [0.1.1] - 2026-12-04
 
 ### Fixed
