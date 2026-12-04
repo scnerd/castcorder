@@ -1095,7 +1095,17 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
                 contents,
             },
         );
-        let Some(g) = self.guests.iter_mut().find(|g| g.rtc.accepts(&input)) else {
+        // A guest still sending on the pair an ICE restart replaced (its
+        // browser moves to the new one a few seconds later, cast-ej4) is not
+        // accepted by str0m any more, but media and control are still its.
+        let mut found = self.guests.iter().position(|g| g.rtc.accepts(&input));
+        if found.is_none() && payload.first().is_some_and(|b| *b >= 20) {
+            found = self
+                .guests
+                .iter()
+                .position(|g| g.accepts_retired(source, now_d));
+        }
+        let Some(g) = found.map(|i| &mut self.guests[i]) else {
             debug!(from = %source, "no guest accepts datagram, dropped");
             return;
         };
