@@ -13,7 +13,7 @@ use castcorder_core::library::{CallSet, Library, Puller};
 use castcorder_core::safety::{self, SafetyRecorder, SafetyWriter};
 use castcorder_port_clock::{Clock, SystemClock};
 use castcorder_port_disk::FsStorage;
-use castcorder_port_net::UdpDatagramSocket;
+use castcorder_port_net::DatagramSocket;
 use castcorder_protocol::rpc::RpcServer;
 use castcorder_protocol::{
     DeviceDisk, ErrorKind, Event, PROTOCOL_VERSION, ParticipantId, ParticipantName,
@@ -25,8 +25,13 @@ use std::path::PathBuf;
 mod link;
 mod offer;
 mod routing;
+#[cfg(test)]
+mod sim;
 mod status;
 mod sync;
+#[cfg(test)]
+#[path = "../../castcorder-transport/tests/support/mod.rs"]
+mod test_guest;
 pub use routing::{CallView, RoomView, Rooms};
 
 use crate::room::{Admission, Effect, Need, Room};
@@ -353,7 +358,7 @@ pub struct Participant {
 }
 
 /// The producer-side state of the call.
-pub struct Call {
+pub struct Call<C: Clock = SystemClock> {
     status: TakeStatus,
     last_take: u32,
     /// Who waits for a producer, by (room, device): their name and when they
@@ -373,7 +378,7 @@ pub struct Call {
     pullers: BTreeMap<GuestId, Puller<FsStorage, GuestChannel>>,
     participant: Option<Participant>,
     local: Option<LocalAudio>,
-    timeline: HostTimeline<SystemClock>,
+    timeline: HostTimeline<C>,
     /// Each guest's live Opus stream, kept per take (safety tracks), written
     /// and synced on their own thread, never this one.
     safety: SafetyWriter<FsStorage>,
@@ -563,13 +568,13 @@ fn transcript_chunks(
     out
 }
 
-impl Call {
+impl<C: Clock + Clone> Call<C> {
     /// The host's rooms, with `room` (the security of the room named
     /// `room_name`) loaded and no call open yet: the first person to enter a
     /// room opens its current call ([`routing`]). Clock pongs and take times
     /// are on `timeline`.
     pub fn new(
-        timeline: HostTimeline<SystemClock>,
+        timeline: HostTimeline<C>,
         rooms: routing::Rooms,
         room: Room,
         room_name: String,
@@ -1184,7 +1189,7 @@ impl Call {
     /// Add the host's own participant (`Command::JoinNative`).
     fn join_native(
         &mut self,
-        host: &mut Host<UdpDatagramSocket, SystemClock>,
+        host: &mut Host<impl DatagramSocket, C>,
         p: Participant,
     ) -> Result<(), String> {
         if self.participant.is_some() {
@@ -1220,7 +1225,7 @@ impl Call {
     /// Remove the host's own participant (`Command::LeaveNative`).
     fn leave_native(
         &mut self,
-        host: &mut Host<UdpDatagramSocket, SystemClock>,
+        host: &mut Host<impl DatagramSocket, C>,
     ) -> Result<Option<mpsc::Receiver<Vec<String>>>, String> {
         let Some(p) = self.participant.take() else {
             return Err("the host microphone is not in the call".into());
@@ -1926,17 +1931,115 @@ impl Call {
 
     /// Drive `host` and this call on a new thread until `Command::Stop`, taking commands
     /// from `rx`.
-    pub fn spawn(
+    /// Make `host` ready for this call: the guest audio tap is always on
+    /// (the safety tracks keep every guest's frames). Once, before [`step`].
+    ///
+    /// [`step`]: Self::step
+    pub fn attach(&self, host: &mut Host<impl DatagramSocket, C>) {
+        host.set_guest_audio_tap(true);
+    }
+
+    /// One turn of the call loop: drive `host`, act on its events and guests'
+    /// requests, publish what changed. I/O only through `host`'s ports and
+    /// the clock; no sleeping. Returns the host's next deadline (monotonic):
+    /// the caller steps again by then, or sooner when datagrams may arrive.
+    /// Commands go to [`command`] between steps.
+    ///
+    /// [`command`]: Self::command
+    pub fn step(&mut self, host: &mut Host<impl DatagramSocket, C>) -> Duration {
+        let deadline = host.poll();
+        while let Some(e) = host.next_event() {
+            match e {
+                HostEvent::GuestGone { guest, reason } if self.syncers.contains_key(&guest) => {
+                    self.sync_gone(guest, &reason);
+                }
+                HostEvent::GuestGone { guest, reason } if self.links.contains_key(&guest) => {
+                    self.link_gone(guest, &reason);
+                }
+                HostEvent::GuestGone { guest, reason } => {
+                    info!(guest = guest.0, reason = ?reason, "guest left");
+                    self.rpc.remove(&guest);
+                    self.data.remove(&guest);
+                    self.names.remove(&guest);
+                    if let Some(t) = &self.transcripts {
+                        t.gone(guest.0);
+                    }
+                    self.disk.remove(&guest);
+                    self.cameras.remove(&guest);
+                    self.paths.remove(&guest);
+                    if self.sources.remove(&guest).is_some() {
+                        self.sources_dirty = true;
+                    }
+                    self.unmet.remove(&guest);
+                    self.recorders.left(guest.0);
+                    self.recorders_dirty = true;
+                    self.drop_puller(guest);
+                    self.safety.guest_gone(guest.0);
+                    self.hear(Heard::Gone(guest));
+                    self.room.left(guest.0);
+                    self.broadcast_room();
+                    self.calls_sent.remove(&guest.0);
+                }
+                HostEvent::GuestConnected { guest } => {
+                    info!(guest = guest.0, "guest connected");
+                }
+                HostEvent::GuestPath { guest, relayed } => {
+                    self.paths.insert(guest, relayed);
+                    self.tell_path(guest);
+                }
+                HostEvent::ChannelOpen { .. } => {}
+            }
+        }
+        while let Some(a) = host.next_guest_audio() {
+            if let Some(who) = self.names.get(&a.guest) {
+                self.transcribe(a.guest.0, who, a.rtp_time, &a.data);
+            }
+            if self.safety.recording()
+                && let Some(who) = self.names.get(&a.guest)
+            {
+                let now = self.timeline.now_us();
+                self.safety.audio(a.guest.0, who, a.rtp_time, &a.data, now);
+            }
+            self.hear(Heard::Audio(a));
+        }
+        if self.serve() {
+            host.poll();
+        }
+        self.serve_syncers();
+        self.serve_links();
+        for id in std::mem::take(&mut self.remove) {
+            // Kicked (or refused at Join): flush its last answer,
+            // then drop it; it is reported gone next poll.
+            host.poll();
+            info!(guest = id.0, "removing guest from the call");
+            host.remove(id);
+        }
+        self.sync();
+        self.publish_tracks();
+        self.publish_disk();
+        self.publish_recorders();
+        self.publish_sources();
+        self.publish_calls();
+        self.publish_transcript();
+        self.keep_active();
+        deadline
+    }
+
+    /// Run the call loop on its own thread on real ports: commands from `rx`
+    /// between steps, until [`Command::Stop`].
+    pub fn spawn<S: DatagramSocket + Send + 'static>(
         mut self,
-        mut host: Host<UdpDatagramSocket, SystemClock>,
-        clock: SystemClock,
+        mut host: Host<S, C>,
+        clock: C,
         rx: mpsc::Receiver<Command>,
-    ) -> thread::JoinHandle<()> {
+    ) -> thread::JoinHandle<()>
+    where
+        C: Send + 'static,
+    {
         thread::Builder::new()
             .name("host".into())
             .spawn(move || {
-                // Always on: the safety tracks keep every guest's frames.
-                host.set_guest_audio_tap(true);
+                self.attach(&mut host);
                 loop {
                     while let Ok(c) = rx.try_recv() {
                         if matches!(c, Command::Stop) {
@@ -1945,85 +2048,7 @@ impl Call {
                         }
                         self.command(&mut host, c);
                     }
-                    let deadline = host.poll();
-                    while let Some(e) = host.next_event() {
-                        match e {
-                            HostEvent::GuestGone { guest, reason }
-                                if self.syncers.contains_key(&guest) =>
-                            {
-                                self.sync_gone(guest, &reason);
-                            }
-                            HostEvent::GuestGone { guest, reason }
-                                if self.links.contains_key(&guest) =>
-                            {
-                                self.link_gone(guest, &reason);
-                            }
-                            HostEvent::GuestGone { guest, reason } => {
-                                info!(guest = guest.0, reason = ?reason, "guest left");
-                                self.rpc.remove(&guest);
-                                self.data.remove(&guest);
-                                self.names.remove(&guest);
-                                if let Some(t) = &self.transcripts {
-                                    t.gone(guest.0);
-                                }
-                                self.disk.remove(&guest);
-                                self.cameras.remove(&guest);
-                                self.paths.remove(&guest);
-                                if self.sources.remove(&guest).is_some() {
-                                    self.sources_dirty = true;
-                                }
-                                self.unmet.remove(&guest);
-                                self.recorders.left(guest.0);
-                                self.recorders_dirty = true;
-                                self.drop_puller(guest);
-                                self.safety.guest_gone(guest.0);
-                                self.hear(Heard::Gone(guest));
-                                self.room.left(guest.0);
-                                self.broadcast_room();
-                                self.calls_sent.remove(&guest.0);
-                            }
-                            HostEvent::GuestConnected { guest } => {
-                                info!(guest = guest.0, "guest connected");
-                            }
-                            HostEvent::GuestPath { guest, relayed } => {
-                                self.paths.insert(guest, relayed);
-                                self.tell_path(guest);
-                            }
-                            HostEvent::ChannelOpen { .. } => {}
-                        }
-                    }
-                    while let Some(a) = host.next_guest_audio() {
-                        if let Some(who) = self.names.get(&a.guest) {
-                            self.transcribe(a.guest.0, who, a.rtp_time, &a.data);
-                        }
-                        if self.safety.recording()
-                            && let Some(who) = self.names.get(&a.guest)
-                        {
-                            let now = self.timeline.now_us();
-                            self.safety.audio(a.guest.0, who, a.rtp_time, &a.data, now);
-                        }
-                        self.hear(Heard::Audio(a));
-                    }
-                    if self.serve() {
-                        host.poll();
-                    }
-                    self.serve_syncers();
-                    self.serve_links();
-                    for id in std::mem::take(&mut self.remove) {
-                        // Kicked (or refused at Join): flush its last answer,
-                        // then drop it; it is reported gone next poll.
-                        host.poll();
-                        info!(guest = id.0, "removing guest from the call");
-                        host.remove(id);
-                    }
-                    self.sync();
-                    self.publish_tracks();
-                    self.publish_disk();
-                    self.publish_recorders();
-                    self.publish_sources();
-                    self.publish_calls();
-                    self.publish_transcript();
-                    self.keep_active();
+                    let deadline = self.step(&mut host);
                     // The net port has no readiness wait: sleep until the
                     // deadline but never long, so datagrams are read promptly.
                     let wait = deadline.saturating_sub(clock.monotonic());
@@ -2033,7 +2058,11 @@ impl Call {
             .expect("spawn host thread")
     }
 
-    fn command(&mut self, host: &mut Host<UdpDatagramSocket, SystemClock>, c: Command) {
+    /// Act on one command (an offer, a take, a room change, ...), between
+    /// [`step`]s. [`Command::Stop`] is the driver's to handle.
+    ///
+    /// [`step`]: Self::step
+    pub fn command(&mut self, host: &mut Host<impl DatagramSocket, C>, c: Command) {
         match c {
             Command::Offer {
                 room,
@@ -2090,10 +2119,7 @@ impl Call {
                     let _ = reply.send(Err(e));
                     return;
                 }
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or_default();
+                let now_ms = self.rooms.now_ms();
                 let verified =
                     self.room
                         .verify(&device, proof.as_ref(), &audience, &offer_sdp, now_ms);

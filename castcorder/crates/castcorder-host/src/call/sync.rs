@@ -23,9 +23,9 @@ use std::collections::BTreeMap;
 
 use castcorder_core::library::{CallSet, Library, Puller};
 use castcorder_link::DeviceProof;
-use castcorder_port_clock::SystemClock;
+use castcorder_port_clock::Clock;
 use castcorder_port_disk::FsStorage;
-use castcorder_port_net::UdpDatagramSocket;
+use castcorder_port_net::DatagramSocket;
 use castcorder_protocol::rpc::RpcServer;
 use castcorder_protocol::{CallRef, ErrorKind, Request, Response, TrackOffer};
 use castcorder_transport::{GoneReason, GuestChannel, GuestId, Host};
@@ -70,13 +70,13 @@ fn refuse(kind: ErrorKind, message: String) -> Response {
     Response::Error { kind, message }
 }
 
-impl Call {
+impl<C: Clock + Clone> Call<C> {
     /// A sync-only offer: verify the device key, refuse a device kicked from
     /// the room it names, accept it beside whatever is live. The answer SDP.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn offer_sync(
         &mut self,
-        host: &mut Host<UdpDatagramSocket, SystemClock>,
+        host: &mut Host<impl DatagramSocket, C>,
         room: Option<&str>,
         name: &str,
         sdp: &str,
@@ -91,7 +91,7 @@ impl Call {
         }
         let device = self
             .room
-            .verify(device, proof, audience, sdp, crate::wall_ms())
+            .verify(device, proof, audience, sdp, self.rooms.now_ms())
             .map_err(|r| r.message().to_string())?;
         let alias = proof.and_then(|p| p.alias.as_deref());
         self.judge(&room, |r| r.admit_sync(&device, alias, seat))

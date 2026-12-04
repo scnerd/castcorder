@@ -229,7 +229,7 @@ pub struct RoomView {
 /// (guests ask again every 2.5 s).
 const WAITING_FOR_MS: u64 = 10_000;
 
-impl Call {
+impl<C: Clock + Clone> Call<C> {
     /// Anyone in the call (a connection or the host's own participant), or a
     /// take recording.
     pub(super) fn is_live(&self) -> bool {
@@ -695,7 +695,7 @@ impl Call {
     /// calls, which [`RoomsPlan::finish`] reads off the call thread (cast-0af).
     pub(super) fn rooms_view(&mut self) -> RoomsPlan {
         let now = self.rooms.now_ms();
-        let wall = crate::wall_ms();
+        let wall = self.rooms.now_ms();
         self.waiting
             .retain(|_, (_, at)| wall.saturating_sub(*at) <= WAITING_FOR_MS);
         let live = self.is_live();

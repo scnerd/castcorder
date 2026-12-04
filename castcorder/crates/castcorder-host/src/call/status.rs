@@ -22,6 +22,7 @@
 //!   (in a live room it lands in the live call, where the in-call Continue
 //!   applies). Anyone else is refused `not_current:`.
 
+use castcorder_port_clock::Clock;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -111,7 +112,7 @@ impl StatusPlan {
     }
 }
 
-impl Call {
+impl<C: Clock + Clone> Call<C> {
     /// Answer a status query of `device`: every room of this host it was in.
     /// `nonce` is what its proof signs.
     /// `person` is the person its certificate vouches for (verified against
@@ -128,7 +129,7 @@ impl Call {
     ) -> Result<StatusPlan, String> {
         let device = self
             .room
-            .verify(device, proof, audience, nonce, crate::wall_ms())
+            .verify(device, proof, audience, nonce, self.rooms.now_ms())
             .map_err(|r| r.message().to_string())?;
         let alias = proof.and_then(|p| p.alias.clone());
         let revoked = self.rooms.persons.is_revoked(&device);
