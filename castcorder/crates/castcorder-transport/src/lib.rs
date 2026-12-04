@@ -91,7 +91,9 @@
 //! clock.monotonic()`. str0m and its DTLS layer also take process-wide anchors of
 //! their own but are otherwise driven only by the instants passed in. DTLS keys
 //! come from the crypto provider, so simulated runs are behaviourally, not
-//! byte-for-byte, deterministic.
+//! byte-for-byte, deterministic, provided DTLS retransmit jitter is seeded:
+//! a simulation gives the host and each guest `sim::seeded_crypto` (feature
+//! `sim`) through [`Host::set_crypto`].
 //!
 //! # Logging
 //!
@@ -133,6 +135,8 @@ pub mod dial;
 mod guest;
 mod relay;
 pub mod signal;
+#[cfg(feature = "sim")]
+pub mod sim;
 
 pub use channel::{ChannelError, ChannelKind, GuestChannel, MAX_MESSAGE};
 pub use relay::{ALLOCATE_TIMEOUT, RelayStats, TurnServer};
@@ -514,6 +518,13 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
         };
         let working = self.relays[a].working();
         self.relays[a].set_server(server, working, local, sock, now_d);
+    }
+
+    /// Use `crypto` for every connection accepted from now on, in place of
+    /// the build's default provider. Simulations pass `sim::seeded_crypto`
+    /// (feature `sim`) so DTLS retransmit timing follows the seed.
+    pub fn set_crypto(&mut self, crypto: Arc<CryptoProvider>) {
+        self.crypto = crypto;
     }
 
     /// A second socket (bound like the first, on its own port) for the

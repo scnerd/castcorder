@@ -16,6 +16,8 @@ default = ["aws-lc-rs"]
 # DTLS/SRTP crypto backend, forwarded to str0m. Exactly one; never openssl.
 aws-lc-rs = ["str0m/aws-lc-rs"]
 rust-crypto = ["str0m/rust-crypto"]
+# Seeded DTLS for deterministic simulations (`sim`); tests only, aws-lc-rs.
+sim = ["aws-lc-rs", "dep:dimpl", "dep:str0m-aws-lc-rs"]
 
 [dependencies]
 castcorder-port-clock.workspace = true
@@ -23,6 +25,12 @@ castcorder-port-net.workspace = true
 castcorder-link.workspace = true
 castcorder-protocol.workspace = true
 str0m.workspace = true
+# Only for `sim`: the same DTLS stack str0m uses, built with a seed. Pinned
+# to the versions str0m 0.26 resolves to.
+dimpl = { version = "=0.9.0", default-features = false, features = [
+  "aws-lc-rs",
+], optional = true }
+str0m-aws-lc-rs = { version = "=0.7.0", optional = true }
 turn-client-proto.workspace = true
 tracing.workspace = true
 serde.workspace = true

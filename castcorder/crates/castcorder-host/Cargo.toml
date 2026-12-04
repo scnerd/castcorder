@@ -63,6 +63,8 @@ if-addrs = "0.15"
 castcorder-mailbox.workspace = true
 # The str0m guest of castcorder-transport's tests, for the call simulation.
 str0m.workspace = true
+# Seeded DTLS, so a simulated call replays from its seed.
+castcorder-transport = { workspace = true, features = ["sim"] }
 
 [features]
 native-capture = ["dep:castcorder-capture-gst"]
