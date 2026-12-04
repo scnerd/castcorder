@@ -26,6 +26,9 @@ permissions:
 
 env:
   CASTCORDER_CI: 1
+  # whisper.cpp (whisper-rs-sys) builds for the build machine's CPU by default; rust-cache
+  # then restores those objects on runners with other CPUs and the tests die with SIGILL.
+  GGML_NATIVE: "OFF"
 
 jobs:
   # The #[ignore]d long runs: 200 MB transfer with cuts, crashes and bit flips, and the
@@ -44,6 +47,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: nightly-heavy
 
@@ -79,6 +84,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: nightly-camtoggle
 
@@ -132,6 +139,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: nightly-${{ matrix.os }}
 
@@ -167,6 +176,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: nightly-windows-gst
 
@@ -223,6 +234,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: nightly-degraded
 
@@ -304,6 +317,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
+          # v1: caches from before GGML_NATIVE=OFF hold whisper.cpp built for another CPU.
+          prefix-key: v1-rust
           workspaces: castcorder
           key: nightly-nemesis
 
