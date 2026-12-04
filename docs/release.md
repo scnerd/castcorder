@@ -89,8 +89,11 @@ The private key must never enter the repository.
    ```
 
 3. The next release signs the NSIS and MSI installers, the macOS `.app.tar.gz` and the
-   AppImage, and attaches `latest.json` (windows-x86_64, darwin-x86_64, darwin-aarch64,
-   linux-x86_64). Tauri's updater reads it from
+   AppImage, and attaches `latest.json` (windows-x86_64, windows-x86_64-nsis,
+   windows-x86_64-msi, darwin-x86_64, darwin-aarch64, linux-x86_64). On Windows an app
+   updates from the installer it was installed with: a setup.exe install silently, with
+   no window, then starts the new version; an MSI install through msiexec's progress bar
+   (it is per machine, so Windows asks to elevate). Tauri's updater reads it from
    `https://github.com/scnerd/castcorder/releases/latest/download/latest.json`.
 
 4. The app side is done (cast-qci, cast-b3k): signed builds carry the public key and
