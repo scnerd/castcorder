@@ -292,9 +292,15 @@ def protocol(base: str | None) -> None:
 # Tauri updater manifest
 
 # Platform key -> the signed updater artifact release.yml builds for it. The macOS
-# build is universal, so both darwin keys get the same archive.
+# build is universal, so both darwin keys get the same archive. Windows has an entry per
+# installer (`{os}-{arch}-{bundle type}`, which the updater looks for first): an app
+# installed from the .msi updates from the .msi, since the setup.exe would first uninstall
+# the MSI install and Windows asks to confirm that (cast-0upd). The plain key, for
+# updaters that predate bundle types, stays the setup.exe.
 UPDATER_ARTIFACTS = {
     "windows-x86_64": "-setup.exe",
+    "windows-x86_64-nsis": "-setup.exe",
+    "windows-x86_64-msi": ".msi",
     "darwin-x86_64": ".app.tar.gz",
     "darwin-aarch64": ".app.tar.gz",
     "linux-x86_64": ".AppImage",
