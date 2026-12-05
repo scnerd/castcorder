@@ -8,6 +8,8 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-05
+
 ### Fixed
 
 - A relayed call no longer drops a guest when relay credentials renew. The host's ICE restart
@@ -16,6 +18,21 @@ moves them under the new version (docs/release.md).
   On lossy links a guest could still be dropped at the same moment: the host moved guests to the
   renewed relay before the relay would pass their packets, and one lost packet of the restart's
   answer silenced every heartbeat behind it.
+- The host no longer shows as offline to guests and contacts for a moment every few minutes. Each
+  renewal of the relay credentials reconnected to the rendezvous, and anyone opening the call
+  link or calling by contact in that gap was told the host was offline. The new connection now
+  takes over before the old one closes.
+- A contact no longer shows as offline because your own connection to the rendezvous briefly
+  failed. Only an answer from the rendezvous changes whether a contact is shown online.
+- Switching microphones mid-take, or stopping a take, no longer loses the last second or so of
+  audio a busy browser had captured but not yet saved, and the new microphone's part of the take
+  is placed right after the old one's instead of overlapping it.
+
+### Changed
+
+- On Windows, an update uses the same kind of installer the app came from. An app installed with
+  setup.exe updates silently and restarts; one installed from the .msi updates with the .msi
+  instead of being uninstalled and reinstalled.
 
 ## [0.1.1] - 2026-12-04
 
@@ -106,4 +123,5 @@ hands the files to the host.
 
 [0.1.0]: https://github.com/scnerd/castcorder/releases/tag/v0.1.0
 [0.1.1]: https://github.com/scnerd/castcorder/compare/v0.1.0...v0.1.1
-[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.1...HEAD
+[0.1.2]: https://github.com/scnerd/castcorder/compare/v0.1.1...v0.1.2
+[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.2...HEAD
