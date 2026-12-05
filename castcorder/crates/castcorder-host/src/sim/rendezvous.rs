@@ -100,3 +100,37 @@ fn an_offer_before_the_host_registers_is_refused_host_offline() {
         other => panic!("expected host_offline, got {other:?}"),
     }
 }
+
+/// cast-ttbj: renewing relay credentials must not take the host offline.
+/// Guests open the link every 20 ms from just before the first renewal is
+/// due (the Worker's credentials last 10 minutes; the host renews at 80%)
+/// until well after: every one is answered, none is told `host_offline`,
+/// none waits for good.
+#[test]
+fn renewing_relay_credentials_never_takes_the_host_offline() {
+    let mut w = World::new(13);
+    registered(&mut w);
+    let first = w.connects().len();
+    let renew_at = w.now() + Duration::from_secs(480);
+    w.run_for(renew_at - Duration::from_millis(300) - w.now());
+    assert_eq!(w.connects().len(), first, "no renewal yet");
+    let mut guests = vec![];
+    for key in 1..=30u8 {
+        guests.push(w.offer_via_rendezvous(key));
+        w.run_for(Duration::from_millis(20));
+    }
+    w.run_for(Duration::from_secs(3));
+    assert!(w.connects().len() > first, "the credentials were renewed");
+    let missed: Vec<_> = guests
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| match w.offered(g) {
+            super::Offered::Answered => None,
+            other => Some((i + 1, other)),
+        })
+        .collect();
+    assert!(
+        missed.is_empty(),
+        "not answered around the renewal: {missed:?}"
+    );
+}

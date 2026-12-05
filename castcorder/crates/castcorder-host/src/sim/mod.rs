@@ -45,7 +45,7 @@ use castcorder_protocol::{Event, PROTOCOL_VERSION, Request, Response};
 use castcorder_transport::{Host, HostConfig, TurnServer};
 
 use crate::call::{Call, Command, LiveStatus, Rooms};
-use crate::registration::{Act, Registration, Resolve, expiry_of};
+use crate::registration::{Act, ConnRef, Registration, Resolve, expiry_of};
 use crate::room::Room;
 use test_guest::TestGuest;
 
@@ -160,9 +160,10 @@ struct Worker {
     epoch: u64,
     /// Connecting fails while set.
     down: bool,
-    /// The host's connection and the epoch it was opened in.
-    host: Option<(ConnId, u64)>,
-    to_host: VecDeque<(Duration, ToHost)>,
+    /// The host's open connections: its ref for each, the rendezvous's id,
+    /// and the epoch it was opened in.
+    host: Vec<(ConnRef, ConnId, u64)>,
+    to_host: VecDeque<(Duration, ConnRef, ToHost)>,
     to_worker: VecDeque<(Duration, ConnId, u64, String)>,
     /// Frames for guests' connections, by connection and epoch.
     to_guest: VecDeque<(Duration, ConnId, u64, ServerMsg)>,
@@ -176,7 +177,7 @@ impl Worker {
             mailbox: Mailbox::new(Limits::default()),
             epoch: 0,
             down: false,
-            host: None,
+            host: vec![],
             to_host: VecDeque::new(),
             to_worker: VecDeque::new(),
             to_guest: VecDeque::new(),
@@ -188,14 +189,23 @@ impl Worker {
     fn deliver(&mut self, now: Duration, outs: Vec<Out>) {
         let at = now + RDV_LATENCY;
         for o in outs {
-            let to_host = |c| self.host.is_some_and(|(h, e)| h == c && e == self.epoch);
+            let epoch = self.epoch;
+            let host = |c| {
+                self.host
+                    .iter()
+                    .find(|(_, h, e)| *h == c && *e == epoch)
+                    .map(|(r, ..)| *r)
+            };
             match o {
-                Out::Send(c, msg) if to_host(c) => {
-                    self.to_host.push_back((at, ToHost::Text(to_json(&msg))));
+                Out::Send(c, msg) => match host(c) {
+                    Some(r) => self.to_host.push_back((at, r, ToHost::Text(to_json(&msg)))),
+                    None => self.to_guest.push_back((at, c, epoch, msg)),
+                },
+                Out::Close(c, _) => {
+                    if let Some(r) = host(c) {
+                        self.to_host.push_back((at, r, ToHost::Close));
+                    }
                 }
-                Out::Close(c, _) if to_host(c) => self.to_host.push_back((at, ToHost::Close)),
-                Out::Send(c, msg) => self.to_guest.push_back((at, c, self.epoch, msg)),
-                Out::Close(..) => {}
             }
         }
     }
@@ -224,8 +234,18 @@ struct HostConn<'a> {
     host_id: String,
 }
 
+impl HostConn<'_> {
+    fn conn(&self, c: ConnRef) -> Option<(ConnId, u64)> {
+        self.worker
+            .host
+            .iter()
+            .find(|(r, ..)| *r == c)
+            .map(|(_, h, e)| (*h, *e))
+    }
+}
+
 impl crate::rendezvous::Conn for HostConn<'_> {
-    fn open(&mut self) -> Result<(), String> {
+    fn open(&mut self, c: ConnRef) -> Result<(), String> {
         let w = &mut *self.worker;
         w.connects.push(self.now);
         if w.down {
@@ -235,48 +255,49 @@ impl crate::rendezvous::Conn for HostConn<'_> {
         nonce[..8].copy_from_slice(&self.now.as_nanos().to_le_bytes()[..8]);
         let query = format!("mailbox={}", self.host_id);
         let peer = SocketAddr::new(ip(1), 50_000);
+        let at = self.now + RDV_LATENCY;
         match w.mailbox.open_url(ip(1), peer, nonce, &query, ms(self.now)) {
-            Ok(c) => {
-                w.host = Some((c, w.epoch));
+            Ok(id) => {
+                w.host.push((c, id, w.epoch));
                 let hello = to_json(&Worker::hello(nonce));
-                w.to_host
-                    .push_back((self.now + RDV_LATENCY, ToHost::Text(hello)));
+                w.to_host.push_back((at, c, ToHost::Text(hello)));
             }
             Err(r) => {
-                let at = self.now + RDV_LATENCY;
-                w.to_host.push_back((at, ToHost::Text(to_json(&r.frame))));
-                w.to_host.push_back((at, ToHost::Close));
+                w.to_host
+                    .push_back((at, c, ToHost::Text(to_json(&r.frame))));
+                w.to_host.push_back((at, c, ToHost::Close));
             }
         }
         Ok(())
     }
 
-    fn send(&mut self, m: &ClientMsg) -> Result<(), String> {
-        if let Some((c, e)) = self.worker.host {
+    fn send(&mut self, c: ConnRef, m: &ClientMsg) -> Result<(), String> {
+        if let Some((id, e)) = self.conn(c) {
             let at = self.now + RDV_LATENCY;
-            self.worker.to_worker.push_back((at, c, e, to_json(m)));
+            self.worker.to_worker.push_back((at, id, e, to_json(m)));
         }
         Ok(())
     }
 
-    fn ping(&mut self) {
-        let w = &mut *self.worker;
-        if w.host.is_some_and(|(_, e)| e == w.epoch) {
-            w.to_host
-                .push_back((self.now + 2 * RDV_LATENCY, ToHost::Pong));
+    fn ping(&mut self, c: ConnRef) {
+        // The runtime answers a ping on a live connection.
+        if self.conn(c).is_some_and(|(_, e)| e == self.worker.epoch) {
+            let at = self.now + 2 * RDV_LATENCY;
+            self.worker.to_host.push_back((at, c, ToHost::Pong));
         }
     }
 
-    fn close(&mut self) {
+    fn close(&mut self, c: ConnRef) {
         let w = &mut *self.worker;
-        if let Some((c, e)) = w.host.take()
-            && e == w.epoch
-        {
-            let outs = w.mailbox.close(c);
-            w.deliver(self.now, outs);
+        if let Some(i) = w.host.iter().position(|(r, ..)| *r == c) {
+            let (_, id, e) = w.host.remove(i);
+            if e == w.epoch {
+                let outs = w.mailbox.close(id);
+                w.deliver(self.now, outs);
+            }
         }
         // Frames still on their way to the dropped connection are not read.
-        w.to_host.clear();
+        w.to_host.retain(|(_, r, _)| *r != c);
     }
 }
 
@@ -407,7 +428,7 @@ impl World {
         }
     }
 
-    fn now(&self) -> Duration {
+    pub(crate) fn now(&self) -> Duration {
         self.time.now()
     }
 
@@ -474,14 +495,17 @@ impl World {
         }
         // Frames that reached the host.
         while self.worker.to_host.front().is_some_and(|f| f.0 <= now) {
-            let (_, f) = self.worker.to_host.pop_front().expect("due");
+            let (_, c, f) = self.worker.to_host.pop_front().expect("due");
             let acts = match f {
-                ToHost::Text(t) => self.reg.text(&t),
+                ToHost::Text(t) => self.reg.text(c, &t),
                 ToHost::Pong => {
-                    self.reg.heard();
+                    self.reg.heard(c);
                     vec![]
                 }
-                ToHost::Close => self.reg.closed("closed by the rendezvous"),
+                ToHost::Close => {
+                    self.worker.host.retain(|(r, ..)| *r != c);
+                    self.reg.closed(c, "closed by the rendezvous")
+                }
             };
             self.act(acts);
         }

@@ -13,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use castcorder_host::registration::{
-    Act, BACKOFF_MAX, PING_AFTER, READ_TIMEOUT, Registration, Resolve, expiry_of,
+    Act, BACKOFF_MAX, ConnRef, PING_AFTER, READ_TIMEOUT, Registration, Resolve, expiry_of,
 };
 use castcorder_link::HostKey;
 use castcorder_link::wire::{ClientMsg, IceServer, ServerMsg, b64, code, to_json};
@@ -98,10 +98,10 @@ struct World {
     mailbox: Mailbox,
     /// Bumped by every redeploy: frames for an older one go nowhere.
     epoch: u64,
-    /// The host's connection as the driver holds it: the rendezvous's id for
-    /// it and the epoch it was opened in.
-    conn: Option<(ConnId, u64)>,
-    to_host: VecDeque<(Duration, ToHost)>,
+    /// The host's connections as the driver holds them (two during a
+    /// renewal): its ref, the rendezvous's id and the epoch it was opened in.
+    conns: Vec<(ConnRef, ConnId, u64)>,
+    to_host: VecDeque<(Duration, ConnRef, ToHost)>,
     to_rendezvous: VecDeque<(Duration, ConnId, u64, String)>,
     /// Connecting fails while set (the rendezvous is down).
     down: bool,
@@ -137,7 +137,7 @@ impl World {
             host,
             mailbox: Mailbox::new(Limits::default()),
             epoch: 0,
-            conn: None,
+            conns: vec![],
             to_host: VecDeque::new(),
             to_rendezvous: VecDeque::new(),
             down: false,
@@ -190,15 +190,31 @@ impl World {
         n
     }
 
+    /// The connection `c` as the rendezvous knows it, if open.
+    fn conn(&self, c: ConnRef) -> Option<(ConnId, u64)> {
+        self.conns
+            .iter()
+            .find(|(r, ..)| *r == c)
+            .map(|(_, id, e)| (*id, *e))
+    }
+
+    /// The host's ref for the rendezvous's connection `id`, in this epoch.
+    fn host_ref(&self, id: ConnId) -> Option<ConnRef> {
+        self.conns
+            .iter()
+            .find(|(_, h, e)| *h == id && *e == self.epoch)
+            .map(|(r, ..)| *r)
+    }
+
     /// Carry out the host's acts, and the acts they lead to.
     fn act(&mut self, acts: Vec<Act>) {
         let mut queue: VecDeque<Act> = acts.into();
         while let Some(act) = queue.pop_front() {
             let more = match act {
-                Act::Connect => {
+                Act::Connect(c) => {
                     self.connects.push(self.now());
                     if self.down || self.partitioned {
-                        self.host.closed("connection refused")
+                        self.host.closed(c, "connection refused")
                     } else {
                         let nonce = self.nonce();
                         let query = format!("mailbox={}", self.key.id().encode());
@@ -207,55 +223,52 @@ impl World {
                             .mailbox
                             .open_url(HOST_IP, peer, nonce, &query, ms(self.now()))
                         {
-                            Ok(c) => {
-                                self.conn = Some((c, self.epoch));
+                            Ok(id) => {
+                                self.conns.push((c, id, self.epoch));
                                 let hello = to_json(&self.hello(nonce));
-                                self.send_host(ToHost::Text(hello));
-                                self.host.opened()
+                                self.send_host(c, ToHost::Text(hello));
+                                self.host.opened(c)
                             }
                             Err(r) => {
-                                self.send_host(ToHost::Text(to_json(&r.frame)));
-                                self.send_host(ToHost::Close);
-                                self.host.opened()
+                                self.send_host(c, ToHost::Text(to_json(&r.frame)));
+                                self.send_host(c, ToHost::Close);
+                                self.host.opened(c)
                             }
                         }
                     }
                 }
-                Act::Send(m) => {
+                Act::Send(c, m) => {
                     if let ClientMsg::RelayGates { gates } = &m {
                         self.gates_sent.push(gates.clone());
                     }
-                    if let Some((c, e)) = self.conn
+                    if let Some((id, e)) = self.conn(c)
                         && !self.partitioned
                     {
                         let at = self.now() + LATENCY;
-                        self.to_rendezvous.push_back((at, c, e, to_json(&m)));
+                        self.to_rendezvous.push_back((at, id, e, to_json(&m)));
                     }
                     vec![]
                 }
-                Act::Ping => {
+                Act::Ping(c) => {
                     // The runtime answers a ping on a live connection.
-                    if let Some((_, e)) = self.conn
-                        && e == self.epoch
-                        && !self.partitioned
-                    {
+                    if self.conn(c).is_some_and(|(_, e)| e == self.epoch) && !self.partitioned {
                         let at = self.now() + 2 * LATENCY;
-                        self.to_host.push_back((at, ToHost::Pong));
+                        self.to_host.push_back((at, c, ToHost::Pong));
                     }
                     vec![]
                 }
-                Act::Close => {
-                    // A close sent into a partition never arrives.
-                    if let Some((c, e)) = self.conn.take()
-                        && e == self.epoch
-                        && !self.partitioned
-                    {
-                        let outs = self.mailbox.close(c);
-                        self.deliver(outs);
+                Act::Close(c) => {
+                    if let Some(i) = self.conns.iter().position(|(r, ..)| *r == c) {
+                        let (_, id, e) = self.conns.remove(i);
+                        // A close sent into a partition never arrives.
+                        if e == self.epoch && !self.partitioned {
+                            let outs = self.mailbox.close(id);
+                            self.deliver(outs);
+                        }
                     }
                     // Frames still on their way to the dropped connection
                     // are not read.
-                    self.to_host.clear();
+                    self.to_host.retain(|(_, r, _)| *r != c);
                     vec![]
                 }
                 Act::Registered(_) => self.host.gates(vec!["gate-a".into()]),
@@ -278,9 +291,9 @@ impl World {
         }
     }
 
-    fn send_host(&mut self, f: ToHost) {
+    fn send_host(&mut self, c: ConnRef, f: ToHost) {
         if !self.partitioned {
-            self.to_host.push_back((self.now() + LATENCY, f));
+            self.to_host.push_back((self.now() + LATENCY, c, f));
         }
     }
 
@@ -288,11 +301,13 @@ impl World {
     fn deliver(&mut self, outs: Vec<Out>) {
         for o in outs {
             match o {
-                Out::Send(c, msg) if self.conn.is_some_and(|(h, e)| h == c && e == self.epoch) => {
-                    self.send_host(ToHost::Text(to_json(&msg)));
+                Out::Send(c, msg) if self.host_ref(c).is_some() => {
+                    let r = self.host_ref(c).expect("checked");
+                    self.send_host(r, ToHost::Text(to_json(&msg)));
                 }
-                Out::Close(c, _) if self.conn.is_some_and(|(h, e)| h == c && e == self.epoch) => {
-                    self.send_host(ToHost::Close);
+                Out::Close(c, _) if self.host_ref(c).is_some() => {
+                    let r = self.host_ref(c).expect("checked");
+                    self.send_host(r, ToHost::Close);
                 }
                 Out::Send(c, msg) if self.guest.is_some_and(|(g, e)| g == c && e == self.epoch) => {
                     self.guest_got.push(msg);
@@ -376,14 +391,17 @@ impl World {
             self.deliver(outs);
         }
         while self.to_host.front().is_some_and(|f| f.0 <= now) {
-            let (_, f) = self.to_host.pop_front().expect("due");
+            let (_, c, f) = self.to_host.pop_front().expect("due");
             let acts = match f {
-                ToHost::Text(t) => self.host.text(&t),
+                ToHost::Text(t) => self.host.text(c, &t),
                 ToHost::Pong => {
-                    self.host.heard();
+                    self.host.heard(c);
                     vec![]
                 }
-                ToHost::Close => self.host.closed("closed by the rendezvous"),
+                ToHost::Close => {
+                    self.conns.retain(|(r, ..)| *r != c);
+                    self.host.closed(c, "closed by the rendezvous")
+                }
             };
             self.act(acts);
         }
@@ -465,11 +483,20 @@ fn a_redeploy_that_closes_nothing_is_noticed_and_the_host_registers_again() {
     );
 }
 
+/// Renewal is make-before-break (cast-ttbj): the host is online at the
+/// rendezvous at every moment of an hour of renewals, and the old
+/// connection is closed once replaced.
 #[test]
 fn relay_credentials_are_renewed_before_they_expire() {
     let mut w = World::new(4);
-    w.run_until(secs(3600));
-    assert!(w.online());
+    w.run_until(secs(1));
+    while w.now() < secs(3600) {
+        let t = w.now() + Duration::from_millis(20);
+        w.run_until(t);
+        assert!(w.online(), "online at {:?}", w.now());
+        assert!(w.conns.len() <= 2, "at most the old and the new connection");
+    }
+    assert_eq!(w.conns.len(), 1, "replaced connections are closed");
     assert!(
         w.turns.len() >= 6,
         "renewed about every 8 minutes: {:?}",
@@ -484,6 +511,36 @@ fn relay_credentials_are_renewed_before_they_expire() {
             "fresh credentials at {got_next:?} came before the old ones expired at {expiry}"
         );
     }
+}
+
+/// A renewal whose new connection cannot be opened keeps the registered
+/// one: the host stays online, and renews once the rendezvous takes
+/// connections again.
+#[test]
+fn a_failed_renewal_keeps_the_registered_connection() {
+    let mut w = World::new(6);
+    w.run_until(secs(1));
+    let renewed = w.turns.len();
+    // New connections are refused from just before the first renewal (480 s)
+    // for a minute; the open one is untouched.
+    w.run_until(secs(470));
+    w.down = true;
+    while w.now() < secs(540) {
+        let t = w.now() + Duration::from_millis(100);
+        w.run_until(t);
+        assert!(w.online(), "online at {:?}", w.now());
+        assert!(w.host.is_registered());
+    }
+    assert!(
+        w.connects.len() > 2,
+        "renewal was tried while the rendezvous refused: {:?}",
+        w.connects
+    );
+    w.down = false;
+    w.run_until(secs(600));
+    assert!(w.online());
+    assert!(w.turns.len() > renewed, "renewed once it could connect");
+    assert_eq!(w.conns.len(), 1);
 }
 
 #[test]
@@ -551,9 +608,9 @@ fn under_seeded_faults_the_host_is_never_registered_only_in_its_own_mind() {
             } else {
                 stale_since = None;
             }
-            // Back soon after every fault. Renewing relay credentials
-            // reconnects, which leaves the host offline for the first
-            // backoff (a second), so only a longer gap counts.
+            // Back soon after every fault, and never offline otherwise:
+            // renewing relay credentials registers a new connection before
+            // the old one closes (cast-ttbj).
             if w.online() {
                 offline_since = None;
             } else {
@@ -565,7 +622,7 @@ fn under_seeded_faults_the_host_is_never_registered_only_in_its_own_mind() {
                 && let Some(since) = offline_since
             {
                 assert!(
-                    w.now() - since <= secs(3),
+                    w.now() - since <= Duration::ZERO,
                     "seed {seed}: offline since {since:?} at {:?}, the last fault ended at {fault_ends:?}",
                     w.now()
                 );
