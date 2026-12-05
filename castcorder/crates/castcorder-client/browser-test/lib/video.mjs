@@ -68,13 +68,21 @@ export async function videoChecks(A, B) {
     'B\x27s tile for A turns camera-off ' + (off === null ? 'never' : (off - tOff) + ' ms') + ' after A turns its camera off, from A\x27s signalled state');
   const live = await A.evaluate(() => window.__tracks.filter((t) => t.kind === 'video' && t.readyState !== 'ended').length);
   check(live === 0, 'turning the camera off releases it (' + live + ' live video tracks)');
-  await sleep(1500);
+  // The page refreshes the inbound counters once a second, and a loaded
+  // runner delays that and the decode of frames already in flight: wait until
+  // the count has stopped moving (two readings 1.3 s apart agree), then count
+  // frames over a quiet window. Frames that start again after that fail.
+  await waitFor(async () => {
+    const p = videoFrom(await json(B, '#debug-inbound'), 'A').frames;
+    await sleep(1300);
+    return videoFrom(await json(B, '#debug-inbound'), 'A').frames === p ? true : null;
+  }, 'B stops decoding A\x27s video after its camera is off', 15000, 100);
   const x = videoFrom(await json(B, '#debug-inbound'), 'A');
   const audio = await audioRising(B, 'A');
   await sleep(1000);
   const y = videoFrom(await json(B, '#debug-inbound'), 'A');
   check(y.frames - x.frames <= 2 && audio > 0,
-    'with A\x27s camera off B decodes no new frames from A (' + (y.frames - x.frames) + ' in 3 s) and still gets A\x27s audio (' + audio + ' packets in 2 s)');
+    'with A\x27s camera off B decodes no new frames from A once it has stopped (' + (y.frames - x.frames) + ' in 3 s) and still gets A\x27s audio (' + audio + ' packets in 2 s)');
   const onLogs = ctx.logs.B.length;
   await A.click('#camera');
   await waitFor(async () => (await text(A, '#camera-state')) === 'on', 'A camera on again', 10000);
