@@ -467,12 +467,14 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         prepare_later();
     }
     add_log_files().await?;
-    let (offers, rooms, calls) = (Array::new(), Array::new(), Array::new());
+    let (offers, rooms, calls, scopes) = (Array::new(), Array::new(), Array::new(), Array::new());
     OUTBOX.with(|o| {
         if let Some(o) = o.borrow().as_ref() {
             for offer in o.pending() {
                 let scope = ITEM_CALL.with(|m| m.borrow().get(&offer.name).cloned());
-                let (room, call) = offer_call(&scope.unwrap_or_default());
+                let scope = scope.unwrap_or_default();
+                let (room, call) = offer_call(&scope);
+                scopes.push(&JsValue::from(scope));
                 offers.push(&Uint8Array::from(&castcorder_protocol::encode(&offer)[..]));
                 rooms.push(&JsValue::from(room));
                 calls.push(&JsValue::from(call));
@@ -484,6 +486,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     set(&out, "offers", offers);
     set(&out, "rooms", rooms);
     set(&out, "calls", calls);
+    // Where each was recorded: the page (which sends on the call it is in
+    // now) works out which are another call's when it sends.
+    set(&out, "scopes", scopes);
     post(&out);
     Ok(())
 }
