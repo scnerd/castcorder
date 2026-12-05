@@ -522,6 +522,119 @@ impl Resolve for Dns {
     }
 }
 
+/// The host's connection to the rendezvous, as [`act`] uses it: a real
+/// WebSocket ([`Ws`]), or a simulation's.
+pub(crate) trait Conn {
+    /// Open a connection (closing any open one first is the caller's job).
+    fn open(&mut self) -> Result<(), String>;
+    /// Send a frame on the open connection; an error means it is lost.
+    fn send(&mut self, m: &ClientMsg) -> Result<(), String>;
+    /// Send a WebSocket ping; a failed ping shows up as silence.
+    fn ping(&mut self);
+    /// Drop the open connection.
+    fn close(&mut self);
+}
+
+/// The real connection: a WebSocket to the rendezvous at `t`.
+struct Ws<'a> {
+    t: &'a Target,
+    cfg: &'a Config,
+    ws: Option<WebSocket<Box<dyn Stream>>>,
+}
+
+impl Conn for Ws<'_> {
+    fn open(&mut self) -> Result<(), String> {
+        self.ws = Some(open(self.t, self.cfg)?);
+        Ok(())
+    }
+
+    fn send(&mut self, m: &ClientMsg) -> Result<(), String> {
+        match self.ws.as_mut() {
+            Some(s) => send(s, m),
+            None => Ok(()),
+        }
+    }
+
+    fn ping(&mut self) {
+        if let Some(s) = self.ws.as_mut() {
+            let _ = s.send(Message::Ping(Vec::new().into()));
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(mut s) = self.ws.take() {
+            let _ = s.close(None);
+            let _ = s.flush();
+        }
+    }
+}
+
+/// Carry out one of the registration's acts on `conn`; the acts it leads
+/// to. Commands for the call thread go to `ask` (false: it is gone); its
+/// replies are awaited on their channels, so a caller that handles a
+/// command at once (a simulation) never waits. `on_link` runs at every
+/// registration with the default room's call link.
+pub(crate) fn act<C: Clock, R: Resolve>(
+    cfg: &Config,
+    reg: &mut Registration<C, R>,
+    conn: &mut impl Conn,
+    ask: &mut dyn FnMut(Command) -> bool,
+    on_link: &mut dyn FnMut(&str),
+    act: Act,
+) -> Vec<Act> {
+    match act {
+        Act::Connect => match conn.open() {
+            Ok(()) => reg.opened(),
+            Err(e) => reg.closed(&e),
+        },
+        Act::Send(m) => match conn.send(&m) {
+            Ok(()) => vec![],
+            Err(e) => reg.closed(&e),
+        },
+        Act::Ping => {
+            conn.ping();
+            vec![]
+        }
+        Act::Close => {
+            conn.close();
+            vec![]
+        }
+        Act::Registered(relay) => {
+            set_health(&cfg.health, |h| {
+                h.connected = true;
+                h.relay = relay.state.into();
+                h.relay_detail = relay.detail;
+            });
+            if let Some(link) = cfg.link() {
+                on_link(&link);
+            }
+            // Every registration (start, reconnect) pings every contact
+            // install: they may have missed us while we were away.
+            cfg.contacts.presence_registered();
+            reg.gates(current_gates(cfg))
+        }
+        Act::Unregistered => {
+            set_health(&cfg.health, |h| h.connected = false);
+            vec![]
+        }
+        Act::Stun(server) => {
+            set_health(&cfg.health, |h| h.stun = Some(server));
+            ask(Command::Stun { server });
+            vec![]
+        }
+        Act::Turn(server) => {
+            ask(Command::Turn { server });
+            vec![]
+        }
+        // A call link was regenerated, or a room added: tell the rendezvous.
+        Act::CheckGates => reg.gates(current_gates(cfg)),
+        Act::Offer { from, sealed } => match answer(cfg, ask, from, &sealed) {
+            Some(a) => reg.answer(from, a),
+            None => vec![],
+        },
+    }
+}
+
 /// Drive the [`Registration`] over a real WebSocket until `stop` is set.
 fn drive(
     cfg: &Config,
@@ -530,6 +643,12 @@ fn drive(
     stop: &AtomicBool,
 ) {
     let mut on_link = Some(on_link);
+    let mut on_link = |link: &str| {
+        if let Some(f) = on_link.take() {
+            f(link);
+        }
+    };
+    let mut ask = |c: Command| tx.send(c).is_ok();
     let t = match target(&cfg.base) {
         Ok(t) => t,
         Err(e) => {
@@ -545,79 +664,23 @@ fn drive(
         },
     );
     let clock = SystemClock::new();
-    let mut ws: Option<WebSocket<Box<dyn Stream>>> = None;
+    let mut conn = Ws {
+        t: &t,
+        cfg,
+        ws: None,
+    };
     let mut acts = reg.poll();
     while !stop.load(Ordering::SeqCst) {
         let mut next = vec![];
-        for act in acts.drain(..) {
-            match act {
-                Act::Connect => match open(&t, cfg) {
-                    Ok(s) => {
-                        ws = Some(s);
-                        next.extend(reg.opened());
-                    }
-                    Err(e) => next.extend(reg.closed(&e)),
-                },
-                Act::Send(m) => {
-                    if let Some(s) = ws.as_mut()
-                        && let Err(e) = send(s, &m)
-                    {
-                        next.extend(reg.closed(&e));
-                    }
-                }
-                Act::Ping => {
-                    if let Some(s) = ws.as_mut() {
-                        // A failed ping shows up as silence, then the timeout.
-                        let _ = s.send(Message::Ping(Vec::new().into()));
-                    }
-                }
-                Act::Close => {
-                    if let Some(mut s) = ws.take() {
-                        let _ = s.close(None);
-                        let _ = s.flush();
-                    }
-                }
-                Act::Registered(relay) => {
-                    set_health(&cfg.health, |h| {
-                        h.connected = true;
-                        h.relay = relay.state.into();
-                        h.relay_detail = relay.detail;
-                    });
-                    if let Some(link) = cfg.link()
-                        && let Some(f) = on_link.take()
-                    {
-                        f(&link);
-                    }
-                    // Every registration (start, reconnect) pings every
-                    // contact install: they may have missed us while we were
-                    // away.
-                    cfg.contacts.presence_registered();
-                    next.extend(reg.gates(current_gates(cfg)));
-                }
-                Act::Unregistered => set_health(&cfg.health, |h| h.connected = false),
-                Act::Stun(server) => {
-                    set_health(&cfg.health, |h| h.stun = Some(server));
-                    let _ = tx.send(Command::Stun { server });
-                }
-                Act::Turn(server) => {
-                    let _ = tx.send(Command::Turn { server });
-                }
-                // A call link was regenerated, or a room added: tell the
-                // rendezvous.
-                Act::CheckGates => next.extend(reg.gates(current_gates(cfg))),
-                Act::Offer { from, sealed } => {
-                    if let Some(a) = answer(cfg, tx, from, &sealed) {
-                        next.extend(reg.answer(from, a));
-                    }
-                }
-            }
+        for a in acts.drain(..) {
+            next.extend(act(cfg, &mut reg, &mut conn, &mut ask, &mut on_link, a));
         }
         if !next.is_empty() {
             acts = next;
             continue;
         }
         // Wait for a frame (reads time out every POLL) or the next deadline.
-        match ws.as_mut() {
+        match conn.ws.as_mut() {
             Some(s) => match s.read() {
                 Ok(Message::Text(t)) => acts = reg.text(t.as_str()),
                 Ok(Message::Close(_)) => acts = reg.closed("closed by the rendezvous"),
@@ -638,15 +701,11 @@ fn drive(
         }
         acts.extend(reg.poll());
     }
-    if let Some(mut s) = ws.take() {
-        let _ = s.close(None);
-        let _ = s.flush();
-    }
+    conn.close();
     set_health(&cfg.health, |h| h.connected = false);
     info!("rendezvous connection closed: the host is stopping");
 }
 
-/// Connect to the host's mailbox at the rendezvous.
 fn open(t: &Target, cfg: &Config) -> Result<WebSocket<Box<dyn Stream>>, String> {
     let stream = connect(t).map_err(|e| format!("connect {}:{}: {e}", t.host, t.port))?;
     // The rendezvous gives this host relay (TURN) credentials in `registered`,
@@ -762,7 +821,15 @@ fn resolve_udp(hostport: &str) -> Option<SocketAddr> {
 /// Open one guest's offer and produce the sealed answer (or `None` if it
 /// cannot be opened, so no answer can be sealed either, or if it is a
 /// presence ping that gets no answer).
-fn answer(cfg: &Config, tx: &mpsc::Sender<Command>, from: u64, sealed: &str) -> Option<String> {
+/// Open a guest's sealed offer and answer it, sealed; `None`: unanswerable
+/// (it could not be opened, or only a contact is answered and this is not
+/// one). Commands for the call thread go to `ask`.
+pub(crate) fn answer(
+    cfg: &Config,
+    ask: &mut dyn FnMut(Command) -> bool,
+    from: u64,
+    sealed: &str,
+) -> Option<String> {
     let Some((plain, reply)) = unb64(sealed).and_then(|s| cfg.key.open_offer(&s).ok()) else {
         warn!(
             guest_conn = from,
@@ -794,14 +861,14 @@ fn answer(cfg: &Config, tx: &mpsc::Sender<Command>, from: u64, sealed: &str) -> 
             let peer = cfg.contacts.answer_link(&o, crate::wall_ms())?;
             info!(guest_conn = from, device = %peer.device, person = %peer.person, "contact link offer through the rendezvous");
             let (reply_tx, rx) = mpsc::channel();
-            let sent = tx.send(Command::ContactLink {
+            let sent = ask(Command::ContactLink {
                 peer,
                 offer_sdp: o.sdp,
                 reply: reply_tx,
             });
             match sent
-                .ok()
-                .and_then(|_| rx.recv_timeout(Duration::from_secs(10)).ok())
+                .then(|| rx.recv_timeout(Duration::from_secs(10)).ok())
+                .flatten()
             {
                 Some(Ok(sdp)) => AnswerPlain::Sdp(sdp),
                 Some(Err(e)) => AnswerPlain::Rejected(e),
@@ -819,7 +886,7 @@ fn answer(cfg: &Config, tx: &mpsc::Sender<Command>, from: u64, sealed: &str) -> 
             // Only whether the link it came through still opens a room (cast-lot).
             let link_changed = current.is_none();
             let (reply_tx, rx) = mpsc::channel();
-            let sent = tx.send(Command::HostStatus {
+            let sent = ask(Command::HostStatus {
                 device: o.device,
                 proof: o.proof,
                 cert: o.cert,
@@ -828,8 +895,8 @@ fn answer(cfg: &Config, tx: &mpsc::Sender<Command>, from: u64, sealed: &str) -> 
                 reply: reply_tx,
             });
             match sent
-                .ok()
-                .and_then(|_| rx.recv_timeout(Duration::from_secs(10)).ok())
+                .then(|| rx.recv_timeout(Duration::from_secs(10)).ok())
+                .flatten()
             {
                 Some(Ok(mut st)) => {
                     st.link_changed = link_changed;
@@ -850,7 +917,7 @@ fn answer(cfg: &Config, tx: &mpsc::Sender<Command>, from: u64, sealed: &str) -> 
             let name = crate::http::clean_name(&o.name);
             info!(guest_conn = from, name = %name, room = %room, "offer through the rendezvous");
             let (reply_tx, rx) = mpsc::channel();
-            let sent = tx.send(Command::Offer {
+            let sent = ask(Command::Offer {
                 room: Some(room),
                 name,
                 offer_sdp: o.sdp,
@@ -865,8 +932,8 @@ fn answer(cfg: &Config, tx: &mpsc::Sender<Command>, from: u64, sealed: &str) -> 
                 reply: reply_tx,
             });
             match sent
-                .ok()
-                .and_then(|_| rx.recv_timeout(Duration::from_secs(10)).ok())
+                .then(|| rx.recv_timeout(Duration::from_secs(10)).ok())
+                .flatten()
             {
                 Some(Ok(sdp)) => AnswerPlain::Sdp(sdp),
                 Some(Err(e)) => AnswerPlain::Rejected(e),
@@ -1177,7 +1244,7 @@ mod tests {
         };
 
         let (sealed, guest) = seal(&CallSecret([8; 16]), 1);
-        let a = answer(&cfg, &tx, 5, &b64(&sealed)).unwrap();
+        let a = answer(&cfg, &mut |c| tx.send(c).is_ok(), 5, &b64(&sealed)).unwrap();
         assert!(
             matches!(open(&guest, &a), AnswerPlain::Rejected(r) if r.contains("wrong call secret"))
         );
@@ -1224,7 +1291,7 @@ mod tests {
             }
             _ => panic!("expected an offer"),
         });
-        let a = answer(&cfg, &tx, 6, &b64(&sealed)).unwrap();
+        let a = answer(&cfg, &mut |c| tx.send(c).is_ok(), 6, &b64(&sealed)).unwrap();
         host.join().unwrap();
         assert_eq!(open(&guest, &a), AnswerPlain::Sdp("answer-sdp".into()));
     }
@@ -1249,7 +1316,7 @@ mod tests {
         let me = HostKey::from_secret([8; 32]);
         let (tx, rx) = mpsc::channel();
         let mut exchange = |sealed: &[u8]| {
-            answer(&cfg, &tx, 1, &b64(sealed))
+            answer(&cfg, &mut |c| tx.send(c).is_ok(), 1, &b64(sealed))
                 .and_then(|a| unb64(&a))
                 .ok_or_else(|| "no answer".to_string())
         };
@@ -1304,7 +1371,7 @@ mod tests {
         let other = crate::person::Persons::load_or_create(&dir, &me, 1).unwrap();
         let (tx, rx) = mpsc::channel();
         let mut exchange = |sealed: &[u8]| {
-            answer(&cfg, &tx, 1, &b64(sealed))
+            answer(&cfg, &mut |c| tx.send(c).is_ok(), 1, &b64(sealed))
                 .and_then(|a| unb64(&a))
                 .ok_or_else(|| "no answer".to_string())
         };
@@ -1385,7 +1452,7 @@ mod tests {
         let (sealed, guest) =
             castcorder_link::GuestSeal::seal(&cfg.key.id(), [4; 32], to_json(&plain).as_bytes())
                 .unwrap();
-        let a = answer(&cfg, &tx, 7, &b64(&sealed)).unwrap();
+        let a = answer(&cfg, &mut |c| tx.send(c).is_ok(), 7, &b64(&sealed)).unwrap();
         let r: AnswerPlain =
             serde_json::from_slice(&guest.open_reply(&unb64(&a).unwrap()).unwrap()).unwrap();
         assert!(matches!(r, AnswerPlain::Rejected(w) if w.contains("wrong call secret")));
@@ -1419,7 +1486,7 @@ mod tests {
             }
             _ => panic!("expected a status query"),
         });
-        let a = answer(&cfg, &tx, 8, &b64(&sealed)).unwrap();
+        let a = answer(&cfg, &mut |c| tx.send(c).is_ok(), 8, &b64(&sealed)).unwrap();
         host.join().unwrap();
         let r: AnswerPlain =
             serde_json::from_slice(&guest.open_reply(&unb64(&a).unwrap()).unwrap()).unwrap();
