@@ -47,13 +47,23 @@ pub(super) fn video_offers(msg: &JsValue) -> usize {
 
 pub(super) fn offer_tracks(msg: &JsValue) {
     let ctx = with_engine(|e| e.ctx.clone());
-    let (rooms, calls) = (
+    let (rooms, calls, scopes) = (
         Array::from(&get(msg, "rooms")),
         Array::from(&get(msg, "calls")),
+        Array::from(&get(msg, "scopes")),
     );
     for (i, bytes) in Array::from(&get(msg, "offers")).iter().enumerate() {
-        let room = rooms.get(i as u32).as_string().unwrap_or_default();
-        let call = calls.get(i as u32).as_string().unwrap_or_default();
+        // Which call it is for is decided here, as it is sent, from the call
+        // this connection is in now: the worker prepared it earlier, and a
+        // producer moving everyone to a new call in between (a take just
+        // stopped) would otherwise have it recorded in the new call.
+        let (room, call) = match scopes.get(i as u32).as_string() {
+            Some(scope) => crate::scope::offer_call(&scope, &ctx.call, &ctx.host_scope),
+            None => (
+                rooms.get(i as u32).as_string().unwrap_or_default(),
+                calls.get(i as u32).as_string().unwrap_or_default(),
+            ),
+        };
         let bytes = Uint8Array::new(&bytes).to_vec();
         let Ok(offer) = castcorder_protocol::decode::<TrackOffer>(&bytes) else {
             warn!("bad offer from worker");
