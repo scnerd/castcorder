@@ -436,20 +436,30 @@ pub fn exchange(
     exchange_within(base, to, sealed, Duration::from_secs(20))
 }
 
+/// The start of an [`exchange_within`] error that tells nothing about the
+/// other device: the rendezvous could not be reached, or the connection to
+/// it failed before an answer (a redeploy, a lost uplink).
+pub const UNREACHABLE: &str = "rendezvous unreachable";
+
 /// [`exchange`], waiting at most `wait` for the answer (a presence ping,
 /// castcorder-host `presence`). An install that is not registered fails at
-/// once with the rendezvous's `host_offline`.
+/// once with the rendezvous's `host_offline`; one that does not answer in
+/// time fails with silence. Failing to reach the rendezvous, or losing the
+/// connection to it, fails with [`UNREACHABLE`].
 pub fn exchange_within(
     base: &str,
     to: &castcorder_link::HostId,
     sealed: &[u8],
     wait: Duration,
 ) -> Result<Vec<u8>, String> {
-    let t = target(base)?;
-    let stream = connect(&t).map_err(|e| format!("connect {}:{}: {e}", t.host, t.port))?;
+    let unreachable = |e: String| format!("{UNREACHABLE}: {e}");
+    let t = target(base).map_err(unreachable)?;
+    let stream =
+        connect(&t).map_err(|e| unreachable(format!("connect {}:{}: {e}", t.host, t.port)))?;
     let url = castcorder_link::wire::mailbox_url(&t.ws_url, to);
-    let (mut ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
-    match read_msg(&mut ws)? {
+    let (mut ws, _) =
+        tungstenite::client(url.as_str(), stream).map_err(|e| unreachable(e.to_string()))?;
+    match read_msg(&mut ws).map_err(unreachable)? {
         ServerMsg::Hello { .. } => {}
         ServerMsg::Error { code, message } => return Err(format!("{code}: {message}")),
         _ => return Err("expected hello".into()),
@@ -460,10 +470,13 @@ pub fn exchange_within(
             to: to.encode(),
             sealed: b64(sealed),
         },
-    )?;
+    )
+    .map_err(unreachable)?;
     let until = Instant::now() + wait;
     loop {
-        match read_msg_until(&mut ws, Some(until), None, &mut Liveness::new())? {
+        match read_msg_until(&mut ws, Some(until), None, &mut Liveness::new())
+            .map_err(unreachable)?
+        {
             Some(ServerMsg::Answer { sealed }) => {
                 let _ = ws.close(None);
                 return unb64(&sealed).ok_or_else(|| "the answer is not base64url".into());
