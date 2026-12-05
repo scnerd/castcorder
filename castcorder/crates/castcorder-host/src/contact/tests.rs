@@ -484,6 +484,20 @@ fn a_contact_is_answered_and_both_sides_learn_who_is_online() {
         b.contacts.view(now).contacts[0].presence.online,
         vec!["Desk"]
     );
+    // The rendezvous could not be reached, or it was redeployed mid-ping
+    // (cast-x3t8): that says nothing about Ann's install.
+    for why in [
+        "rendezvous unreachable: connect 127.0.0.1:9: Connection refused",
+        "rendezvous unreachable: closed by the rendezvous",
+    ] {
+        b.contacts
+            .presence_result(&dev, &ann, Err(why.into()), now + 1);
+        assert_eq!(
+            b.contacts.view(now + 1).contacts[0].presence.online,
+            vec!["Desk"],
+            "{why}"
+        );
+    }
     b.contacts
         .presence_result(&dev, &ann, Err("host_offline".into()), now + 1);
     let v = b.contacts.view(now + 1);

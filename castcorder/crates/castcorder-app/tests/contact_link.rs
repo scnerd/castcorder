@@ -243,13 +243,20 @@ fn a_contact_install_back_within_seconds_still_answers() {
     b.trust_person("show", &ann, true).unwrap();
     wait("Bob's call link", || b.room_link("show").is_some());
 
-    // The rendezvous is redeployed (killed outright) and Ann asks while it
-    // is down; Bob still shows online (not yet stale). It is back on the
-    // same address two seconds later and Bob registers again.
+    // The rendezvous is redeployed (killed outright). Ann's presence pings
+    // Bob while it is down and gets no answer (cast-x3t8: that must not show
+    // Bob offline, it says nothing about him); then she asks, still while it
+    // is down. Bob still shows online (not yet stale). The rendezvous is back
+    // on the same address soon after and Bob registers again.
+    let pinged = a.contacts().presence_traffic.sent;
     rv.kill();
+    wait("Ann to ping Bob while the rendezvous is down", || {
+        a.contacts().presence_traffic.sent > pinged
+    });
+    sleep(Duration::from_millis(500));
     let (shared, rv) = std::thread::scope(|s| {
         let asking = s.spawn(|| a.shared_rooms(&bob).unwrap());
-        sleep(Duration::from_secs(2));
+        sleep(Duration::from_secs(1));
         let rv = rendezvous_on(at);
         (asking.join().unwrap(), rv)
     });
