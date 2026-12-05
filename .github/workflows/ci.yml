@@ -319,6 +319,13 @@ jobs:
           ip -4 addr show
           task test:browser
 
+      - name: Upload browser test logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-logs
+          path: castcorder/crates/castcorder-client/browser-test/test-results/*.log
+
   # Tier 3, forced relay: coturn in Docker (the runner's Docker Engine), the real host
   # and rendezvous as processes, two relay-only headless Chromium guests; spans a TURN
   # credential renewal (relay.mjs). Then the local dev stack (docker-compose.yml) is
