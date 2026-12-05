@@ -203,21 +203,27 @@ fn relayed_guests_stay_in_the_call_across_relay_renewals() {
 }
 
 #[test]
-#[ignore = "cast-ej4: on lossy links a relayed guest can go silent across an ICE restart and be dropped"]
 fn relayed_guests_stay_in_the_call_across_relay_renewals_on_lossy_links() {
-    // The default faults (2% loss). With seed 1 the first renewal's ICE
-    // restart never completes for A: it sends nothing more and 4 s later is
-    // dropped (HeartbeatTimeout). 8 of seeds 1 to 10 drop a guest at some
-    // renewal (not 2 or 6). Run it with `--ignored`; RUST_LOG=info shows each
-    // guest's ICE states and offers.
+    // The default faults (2% loss), ten seeds; 8 of them dropped a guest at
+    // some renewal (4 s of silence, or ICE disconnected) before cast-n3jb:
+    // - guests are offered a renewed allocation only once it has a permission
+    //   for each of them, else a guest that moved at once sent into a relay
+    //   that dropped it until a lost permission request was retried;
+    // - while a restart is unanswered the host sends the guest's datagrams
+    //   from the old and the new allocation, since the guest may no longer
+    //   hear the old one and the answer needs the host's SCTP acks;
+    // - any DTLS/RTP/RTCP datagram is liveness, not only a control frame,
+    //   which one lost chunk of the (5-chunk) answer holds back.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_test_writer()
         .try_init();
-    let (mut w, sent, heard) = relayed_call(1, super::faulty());
-    assert_eq!(w.live().guests, 2, "nobody was dropped");
-    assert!(
-        heard * 100 >= sent * 85,
-        "B heard {heard} of {sent} frames across the renewals"
-    );
+    for seed in 1..=10 {
+        let (mut w, sent, heard) = relayed_call(seed, super::faulty());
+        assert_eq!(w.live().guests, 2, "seed {seed}: nobody was dropped");
+        assert!(
+            heard * 100 >= sent * 85,
+            "seed {seed}: B heard {heard} of {sent} frames across the renewals"
+        );
+    }
 }
