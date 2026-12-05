@@ -236,6 +236,12 @@ pub(crate) struct Timing {
     pub(crate) data_flush_limit: usize,
 }
 
+/// How long after an ICE restart a guest's datagrams from the pair it had
+/// are still taken (`Guest::accepts_retired`): longer than a browser takes
+/// to move to the new pair (a few seconds) and about as long as the old relay
+/// allocation lives (it is deleted `RELAY_DRAIN` after the switch).
+const RETIRED_GRACE: Duration = Duration::from_secs(8);
+
 pub(crate) struct Guest {
     pub(crate) id: GuestId,
     pub(crate) device: String,
@@ -264,6 +270,16 @@ pub(crate) struct Guest {
     pub(crate) remote_relays: Vec<SocketAddr>,
     /// Whether the selected pair goes through a TURN relay, as last told.
     pub(crate) relayed: Option<bool>,
+    /// Remote addresses of the pairs in use when ICE last restarted. The
+    /// guest's browser keeps sending on its old pair until its new one is
+    /// ready, and the old pair stays valid until then (RFC 8445 s9), but
+    /// str0m forgets the old remote candidates once it takes the answer, so
+    /// the host's datagram routing hands such datagrams to this guest
+    /// (`accepts_retired`) until `retired_until` (cast-ej4).
+    retired: Vec<SocketAddr>,
+    /// When `retired` stops being honoured; `None` until the next tick
+    /// stamps it.
+    retired_until: Option<Duration>,
     /// The next renegotiation restarts ICE (the host's relayed address changed).
     ice_restart: bool,
     /// The initial bandwidth estimate, or `None` without estimation.
@@ -316,6 +332,8 @@ impl Guest {
             pair: None,
             remote_relays: Vec::new(),
             relayed: None,
+            retired: Vec::new(),
+            retired_until: None,
             ice_restart: false,
             bwe_initial,
             bwe_cap,
@@ -373,6 +391,13 @@ impl Guest {
     pub(crate) fn tick(&mut self, now: Duration, timing: &Timing) -> Duration {
         if self.gone.is_some() {
             return now;
+        }
+        if !self.retired.is_empty() {
+            let until = *self.retired_until.get_or_insert(now + RETIRED_GRACE);
+            if now >= until {
+                self.retired.clear();
+                self.retired_until = None;
+            }
         }
         let Some(last_seen) = self.last_seen else {
             let deadline = self.created + timing.connect_timeout;
@@ -864,6 +889,25 @@ impl Guest {
     /// Offer the guest a fresh ICE negotiation (new host candidates).
     pub(crate) fn restart_ice(&mut self) {
         self.ice_restart = true;
+        // The pairs in use now stay in use by the guest until its new one is
+        // ready (see `retired`).
+        self.retired = self.remote_relays.clone();
+        if let Some((_, remote)) = self.pair
+            && !self.retired.contains(&remote)
+        {
+            self.retired.push(remote);
+        }
+        self.retired_until = None;
+    }
+
+    /// Whether a datagram from `source` is the guest still sending on a pair
+    /// that an ICE restart replaced, which its browser keeps doing for a few
+    /// seconds (cast-ej4): the restart's answer made str0m forget the old
+    /// remote candidates, so `Rtc::accepts` refuses it, and everything the
+    /// guest sent meanwhile (media, the heartbeats on control) was lost: the
+    /// guest was declared gone after 4 s of that.
+    pub(crate) fn accepts_retired(&self, source: SocketAddr, now: Duration) -> bool {
+        self.retired.contains(&source) && self.retired_until.is_none_or(|until| now < until)
     }
 
     pub(crate) fn handle_track_open(&mut self, track_in: Weak<TrackIn>) {

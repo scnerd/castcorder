@@ -14,6 +14,13 @@
 //! restarts, refused while a call is on. Quit installs a downloaded update
 //! too, so nobody stays on an old version for long. With nothing downloaded,
 //! the tray item checks now.
+//!
+//! On Windows an update installs from the same kind of installer as the app
+//! (the release manifest has one per bundle type): the setup.exe, per user,
+//! silently with no window at all, then starts the new version; the .msi
+//! (per machine, so Windows asks to elevate) with its progress bar. A
+//! setup.exe over an MSI install would uninstall that first, and Windows asks
+//! the user to confirm the uninstall (cast-9y6r).
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -134,7 +141,7 @@ fn check(app: &AppHandle, say: bool) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let found = match app.updater() {
+        let found = match updater(&app) {
             Ok(u) => u.check().await,
             Err(e) => Err(e),
         };
@@ -180,6 +187,23 @@ fn check(app: &AppHandle, say: bool) {
             *b = false;
         }
     });
+}
+
+/// The updater, set up for how this copy was installed.
+fn updater(app: &AppHandle) -> tauri_plugin_updater::Result<tauri_plugin_updater::Updater> {
+    let builder = app.updater_builder();
+    // The setup.exe (NSIS, per user, no elevation) runs silent: `/S` on top
+    // of the plugin's passive `/P`. Not the .msi: a quiet msiexec cannot ask
+    // to elevate, so its per-machine install would fail.
+    let builder = if matches!(
+        tauri::utils::platform::bundle_type(),
+        Some(tauri::utils::config::BundleType::Nsis)
+    ) {
+        builder.installer_arg("/S")
+    } else {
+        builder
+    };
+    builder.build()
 }
 
 /// Take the downloaded update.

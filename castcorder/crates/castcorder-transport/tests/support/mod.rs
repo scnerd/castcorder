@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,12 @@ pub struct TestGuest<S, C> {
     pub host_heartbeats: usize,
     pub control_in: Vec<Vec<u8>>,
     pub data_in: Vec<Vec<u8>>,
+    /// A second socket the guest moves to at the next host offer (see
+    /// [`TestGuest::migrate_at_next_offer`]).
+    migrate: Option<(S, Duration, SocketAddr)>,
+    /// The socket it moved to, the time until which it still sends its
+    /// media and data on the old pair, and that pair's remote address.
+    moved: Option<(S, Duration, SocketAddr)>,
 }
 
 fn crypto() -> Arc<str0m::crypto::CryptoProvider> {
@@ -178,8 +185,20 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
             host_heartbeats: 0,
             control_in: vec![],
             data_in: vec![],
+            migrate: None,
+            moved: None,
         };
         (g, offer.to_sdp_string())
+    }
+
+    /// Behave like a browser that renews its relay allocation with the host's
+    /// ICE restart: at the next host offer the guest answers with a new
+    /// candidate on `socket` (the old one is left out of the answer) and
+    /// answers the host's checks there, but keeps sending its media and data
+    /// to `old_remote` from its old address for `linger`, as a browser does
+    /// until it moves to its new pair.
+    pub fn migrate_at_next_offer(&mut self, socket: S, linger: Duration, old_remote: SocketAddr) {
+        self.migrate = Some((socket, linger, old_remote));
     }
 
     pub fn accept_answer(&mut self, sdp: &str) {
@@ -217,6 +236,34 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
                     contents,
                 },
             );
+            // Once moved, nothing is heard on the old address: the old
+            // allocation answers no ICE check of the restarted session.
+            if self.moved.is_none() && self.rtc.accepts(&input) {
+                self.rtc.handle_input(input).unwrap();
+                self.poll();
+            }
+        }
+        let mut moved_in = vec![];
+        let mut moved_addr = None;
+        if let Some((socket, _, _)) = &self.moved {
+            moved_addr = Some(socket.local_addr());
+            while let Ok(Some(d)) = socket.try_recv_from() {
+                moved_in.push(d);
+            }
+        }
+        for (payload, source) in moved_in {
+            let Ok(contents) = payload.as_slice().try_into() else {
+                continue;
+            };
+            let input = Input::Receive(
+                now,
+                Receive {
+                    proto: Protocol::Udp,
+                    source,
+                    destination: moved_addr.expect("read from the moved socket"),
+                    contents,
+                },
+            );
             if self.rtc.accepts(&input) {
                 self.rtc.handle_input(input).unwrap();
                 self.poll();
@@ -236,7 +283,21 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
             match self.rtc.poll_output().unwrap() {
                 Output::Timeout(_) => break,
                 Output::Transmit(t) => {
-                    let _ = self.socket.send_to(&t.contents, t.destination);
+                    let lingering = self
+                        .moved
+                        .as_ref()
+                        .filter(|(_, until, _)| self.clock.monotonic() < *until)
+                        // Media and data, not the ICE checks of the new pair.
+                        .filter(|_| t.contents.first().is_some_and(|b| *b >= 20));
+                    if let Some((_, _, old_remote)) = lingering {
+                        let _ = self.socket.send_to(&t.contents, *old_remote);
+                        continue;
+                    }
+                    let socket = match &self.moved {
+                        Some((s, _, _)) if s.local_addr() == t.source => s,
+                        _ => &self.socket,
+                    };
+                    let _ = socket.send_to(&t.contents, t.destination);
                 }
                 Output::Event(e) => self.handle_event(e),
             }
@@ -288,11 +349,31 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
                         self.offers_received += 1;
                         self.last_offer = Some(sdp.clone());
                         let offer = SdpOffer::from_sdp_string(&sdp).unwrap();
+                        let moved = self.migrate.take().map(|(socket, linger, old_remote)| {
+                            let addr = socket.local_addr();
+                            self.rtc
+                                .add_local_candidate(Candidate::host(addr, "udp").unwrap());
+                            (socket, linger, old_remote)
+                        });
                         let answer = self.rtc.sdp_api().accept_offer(offer).unwrap();
-                        let json = Signal::Answer {
-                            sdp: answer.to_sdp_string(),
+                        let mut answer = answer.to_sdp_string();
+                        if let Some((socket, linger, old_remote)) = moved {
+                            // Only the new candidate is offered.
+                            let old = self.socket.local_addr();
+                            let (ip, port) = (old.ip().to_string(), old.port().to_string());
+                            answer = answer
+                                .split_inclusive('\n')
+                                .filter(|l| {
+                                    let f: Vec<&str> = l.split_whitespace().collect();
+                                    !(l.starts_with("a=candidate:")
+                                        && f.get(4) == Some(&ip.as_str())
+                                        && f.get(5) == Some(&port.as_str()))
+                                })
+                                .collect();
+                            self.moved =
+                                Some((socket, self.clock.monotonic() + linger, old_remote));
                         }
-                        .to_json();
+                        let json = Signal::Answer { sdp: answer }.to_json();
                         self.send_text(&json);
                     }
                     other => panic!("unexpected control frame {other:?}"),
