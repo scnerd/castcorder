@@ -93,7 +93,7 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
 
     /// With media (`Some(simulcast)`) or data channels only (`None`).
     fn build(socket: S, clock: C, media: Option<bool>) -> (Self, String) {
-        Self::build_with(socket, clock, media, crypto())
+        Self::build_with(socket, clock, media, crypto(), Duration::ZERO)
     }
 
     /// A guest with media and its first offer, on `crypto` (a simulation
@@ -103,7 +103,18 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
         clock: C,
         crypto: Arc<str0m::crypto::CryptoProvider>,
     ) -> (Self, String) {
-        Self::build_with(socket, clock, Some(false), crypto)
+        // str0m's SCTP starts its INIT timer on the real clock (sctp-proto's
+        // Endpoint::connect), so the INIT goes out after a delay that
+        // depends on how fast the test runs. Anchored a day ahead, that timer
+        // has always expired on simulated time: the INIT is sent at the next
+        // retry, which the simulated clock alone decides.
+        Self::build_with(
+            socket,
+            clock,
+            Some(false),
+            crypto,
+            Duration::from_secs(86_400),
+        )
     }
 
     fn build_with(
@@ -111,8 +122,9 @@ impl<S: DatagramSocket, C: Clock> TestGuest<S, C> {
         clock: C,
         media: Option<bool>,
         crypto: Arc<str0m::crypto::CryptoProvider>,
+        ahead: Duration,
     ) -> (Self, String) {
-        let base = Instant::now();
+        let base = Instant::now() + ahead;
         let now = base + clock.monotonic();
         let mut rtc = Rtc::builder()
             .set_crypto_provider(crypto)

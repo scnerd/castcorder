@@ -9,12 +9,10 @@ use super::{World, ip};
 
 /// Two guests join the call over a slow, jittery, lossy network; the call
 /// counts both, and when one goes silent (its network partitioned away for
-/// good) the host drops it while the other stays. `lossless_sctp_setup`: see
-/// [`the_same_seed_gives_the_same_run`]. When each joined and when the
-/// silent one was dropped, in simulated time.
-fn two_guests_join_and_one_vanishes(seed: u64, lossless_sctp_setup: bool) -> Vec<Duration> {
+/// good) the host drops it while the other stays. When each joined and when
+/// the silent one was dropped, in simulated time.
+fn two_guests_join_and_one_vanishes(seed: u64) -> Vec<Duration> {
     let mut w = World::new(seed);
-    w.lossless_sctp_setup = lossless_sctp_setup;
     assert_eq!(w.live().guests, 0);
     let (_a, _a_rpc, a_at) = w.join(1);
     let (b, _b_rpc, b_at) = w.join(2);
@@ -35,7 +33,7 @@ fn two_guests_join_and_one_vanishes(seed: u64, lossless_sctp_setup: bool) -> Vec
 #[test]
 fn guests_join_a_call_and_a_silent_one_is_dropped() {
     for seed in [0x5eed_ca11, 1, 2, 3, 4] {
-        two_guests_join_and_one_vanishes(seed, false);
+        two_guests_join_and_one_vanishes(seed);
     }
 }
 
@@ -44,17 +42,17 @@ fn guests_join_a_call_and_a_silent_one_is_dropped() {
 /// faults included (DTLS retransmit jitter is seeded:
 /// [`castcorder_transport::sim::seeded_crypto`]).
 ///
-/// One real-clock read is left, upstream, so nothing is lost while a
-/// guest's SCTP association is set up: sctp-proto's `Endpoint::connect`
-/// starts the INIT retransmit timer at `Instant::now()`, not the time str0m
-/// passes in, so a lost INIT is resent at a moment that depends on real
-/// elapsed time.
+/// One real-clock read is left, upstream: sctp-proto's `Endpoint::connect`
+/// starts a guest's SCTP INIT timer at `Instant::now()`, not the time str0m
+/// passes in. The simulated guests' clocks run a day ahead of the real one
+/// (`TestGuest::with_crypto`), so that timer has always expired and its
+/// retries follow simulated time alone.
 #[test]
 pub(super) fn the_same_seed_gives_the_same_run() {
     for seed in 1..=12 {
         assert_eq!(
-            two_guests_join_and_one_vanishes(seed, true),
-            two_guests_join_and_one_vanishes(seed, true),
+            two_guests_join_and_one_vanishes(seed),
+            two_guests_join_and_one_vanishes(seed),
             "seed {seed:#x}"
         );
     }

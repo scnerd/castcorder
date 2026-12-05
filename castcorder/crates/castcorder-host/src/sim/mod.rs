@@ -21,6 +21,9 @@ mod rendezvous;
 #[path = "../../../castcorder-transport/tests/support/mod.rs"]
 #[allow(clippy::all, missing_docs)]
 mod test_guest;
+#[path = "../../../castcorder-transport/tests/support/turn.rs"]
+#[allow(clippy::all, missing_docs)]
+mod turn;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -48,6 +51,7 @@ use crate::call::{Call, Command, LiveStatus, Rooms};
 use crate::registration::{Act, ConnRef, Registration, Resolve, expiry_of};
 use crate::room::Room;
 use test_guest::TestGuest;
+use turn::SimTurn;
 
 type Guest = TestGuest<SimSocket, SimClock>;
 type Shared = Rc<RefCell<Guest>>;
@@ -59,8 +63,8 @@ const ROOM: &str = "show";
 const RDV_LATENCY: Duration = Duration::from_millis(40);
 /// Relay credentials last this long (the Worker's are about 10 minutes).
 const TURN_TTL: Duration = Duration::from_secs(600);
-/// Where the rendezvous's STUN and TURN would be (nobody answers there).
-const RDV_IP: &str = "192.0.2.10";
+/// Where the rendezvous's STUN and TURN server is.
+const RDV_IP: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10));
 
 fn ip(n: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, n))
@@ -169,11 +173,14 @@ struct Worker {
     to_guest: VecDeque<(Duration, ConnId, u64, ServerMsg)>,
     /// When the host's connections opened, and the frames it sent.
     connects: Vec<Duration>,
+    /// The STUN server its hello names.
+    stun: SocketAddr,
 }
 
 impl Worker {
-    fn new() -> Self {
+    fn new(stun: SocketAddr) -> Self {
         Self {
+            stun,
             mailbox: Mailbox::new(Limits::default()),
             epoch: 0,
             down: false,
@@ -211,12 +218,12 @@ impl Worker {
     }
 
     /// The Worker's hello: no STUN port of its own, a STUN URL instead.
-    fn hello(nonce: [u8; 32]) -> ServerMsg {
+    fn hello(&self, nonce: [u8; 32]) -> ServerMsg {
         ServerMsg::Hello {
             nonce: b64(&nonce),
             stun_port: None,
             ice_servers: vec![IceServer {
-                urls: vec![format!("stun:{RDV_IP}:3478")],
+                urls: vec![format!("stun:{}", self.stun)],
                 username: None,
                 credential: None,
                 expires: None,
@@ -259,7 +266,7 @@ impl crate::rendezvous::Conn for HostConn<'_> {
         match w.mailbox.open_url(ip(1), peer, nonce, &query, ms(self.now)) {
             Ok(id) => {
                 w.host.push((c, id, w.epoch));
-                let hello = to_json(&Worker::hello(nonce));
+                let hello = to_json(&w.hello(nonce));
                 w.to_host.push_back((at, c, ToHost::Text(hello)));
             }
             Err(r) => {
@@ -338,8 +345,14 @@ pub(crate) struct World {
     guests: u8,
     /// Every guest device, stepped each turn.
     all: Vec<Shared>,
-    /// Nothing is lost while a joining guest's SCTP association is set up.
-    pub(crate) lossless_sctp_setup: bool,
+    /// The rendezvous's TURN (and STUN) server.
+    pub(crate) turn: SimTurn,
+    /// How long the relay credentials it grants last.
+    pub(crate) turn_ttl: Duration,
+    /// New guests cannot reach the host directly, only through its relay.
+    pub(crate) behind_nat: bool,
+    /// How far time moves each turn.
+    pub(crate) step: Duration,
     rdv_guests: Vec<RdvGuest>,
     _library: Library,
 }
@@ -353,6 +366,7 @@ impl World {
         let net = SimNetwork::new(time.clone(), seed);
         net.set_default_link(faulty());
         let clock = time.clock(SimClockConfig::default());
+        let turn = SimTurn::new(&net, &time, RDV_IP, clock.wall().as_secs());
         let now_ms = clock.wall().as_millis() as u64;
         let lib = library.0.clone();
         let key = crate::rendezvous::host_key(&lib).unwrap();
@@ -380,6 +394,9 @@ impl World {
         );
         // DTLS retransmits follow the seed (each peer draws its own).
         host.set_crypto(castcorder_transport::sim::seeded_crypto(seed));
+        // As the app does, so renewed relay credentials allocate beside the
+        // live allocation.
+        host.set_spare_socket(net.bind(ip(1)));
         let mut room = Room::new(false);
         room.set_open(true);
         let cfg = crate::rendezvous::Config {
@@ -417,12 +434,15 @@ impl World {
             call,
             cfg,
             reg,
-            worker: Worker::new(),
+            worker: Worker::new(turn.addr()),
             audience: key.id().encode(),
             seed,
             guests: 0,
             all: vec![],
-            lossless_sctp_setup: false,
+            turn,
+            turn_ttl: TURN_TTL,
+            behind_nat: false,
+            step: STEP,
             rdv_guests: vec![],
             _library: library,
         }
@@ -482,12 +502,13 @@ impl World {
             }
             let mut outs = self.worker.mailbox.receive(c, &text, ms(now));
             if self.worker.mailbox.just_registered(c, &outs).is_some() {
-                let expires = self.clock.wall().as_secs() + TURN_TTL.as_secs();
+                let username = self.turn.mint(&self.audience, "pw", self.turn_ttl);
+                let expires = username.split(':').next().and_then(|e| e.parse().ok());
                 let grant = IceServer {
-                    urls: vec![format!("turn:{RDV_IP}:3478")],
-                    username: Some(format!("{expires}:{}", self.audience)),
+                    urls: vec![format!("turn:{}", self.turn.addr())],
+                    username: Some(username),
                     credential: Some("pw".into()),
-                    expires: Some(expires),
+                    expires,
                 };
                 fill_registered(&mut outs, c, Ok(grant));
             }
@@ -520,7 +541,8 @@ impl World {
         for g in &self.all {
             g.borrow_mut().step();
         }
-        self.time.advance(STEP);
+        self.turn.step();
+        self.time.advance(self.step);
     }
 
     /// A guest's connection heard from the rendezvous.
@@ -568,7 +590,7 @@ impl World {
     /// Step for `d` of simulated time.
     pub(crate) fn run_for(&mut self, d: Duration) {
         let until = self.now() + d;
-        self.run_until(d + STEP, "time passes", |w| w.now() >= until);
+        self.run_until(d + self.step, "time passes", |w| w.now() >= until);
     }
 
     fn command<T>(&mut self, make: impl FnOnce(mpsc::Sender<T>) -> Command) -> T {
@@ -586,8 +608,12 @@ impl World {
     /// stepped with the world from now on.
     fn new_guest(&mut self) -> (Shared, String) {
         self.guests += 1;
+        let gip = ip(self.guests + 1);
+        if self.behind_nat {
+            self.net.partition(ip(1), gip);
+        }
         let (g, offer) = Guest::with_crypto(
-            self.net.bind(ip(self.guests + 1)),
+            self.net.bind(gip),
             self.time.clock(SimClockConfig::default()),
             castcorder_transport::sim::seeded_crypto(self.seed ^ (u64::from(self.guests) << 56)),
         );
@@ -687,18 +713,9 @@ impl World {
         self.run_until(Duration::from_secs(15), "connected", |_| {
             g.borrow().connected
         });
-        // The data channels' SCTP association starts now (see
-        // [`call::the_same_seed_gives_the_same_run`]).
-        if self.lossless_sctp_setup {
-            self.net.set_default_link(LinkConfig {
-                loss_per_million: 0,
-                ..faulty()
-            });
-        }
         self.run_until(Duration::from_secs(15), "channels open", |_| {
             g.borrow().channels_open()
         });
-        self.net.set_default_link(faulty());
         let mut rpc = RpcClient::new(End { guest: g.clone() });
         let id = rpc
             .send(Request::Join {
