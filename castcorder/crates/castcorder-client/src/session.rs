@@ -241,6 +241,63 @@ struct Step {
     span_us: f64,
 }
 
+/// Two sources whose timestamps differ by less than this share one clock.
+const SAME_CLOCK_US: f64 = 1_000_000.0;
+
+/// How far behind its capture time a source's audio is read: the offset
+/// `device now - AudioData timestamp` of the least-lagged read, which maps a
+/// timestamp to the device time by which it had been captured.
+///
+/// The offset is an upper bound (the best read still lagged by the source's
+/// own capture latency), and the latency differs per source: a mid-take
+/// microphone switch seen as 162 ms apart in CI. The timestamps of the old
+/// and new source are on one clock, so the new source continues the old one's
+/// offset (and does not learn its own): the segments meet where their
+/// timestamps do, instead of overlapping by the difference of two estimates.
+#[derive(Clone, Copy, Debug)]
+pub struct LagFloor {
+    /// The offset in us, `INFINITY` until a read.
+    floor: f64,
+    /// Continued from an earlier source: not lowered by this one's reads.
+    inherited: bool,
+}
+
+impl LagFloor {
+    /// A source's floor, continuing `shared` (the floor last in use, from the
+    /// previous source) if there is one.
+    pub fn new(shared: Option<f64>) -> Self {
+        Self {
+            floor: shared.unwrap_or(f64::INFINITY),
+            inherited: shared.is_some(),
+        }
+    }
+
+    /// A read at device time `now_us` of audio stamped `ts_us`. Returns the
+    /// offset to place its timestamps by.
+    pub fn observe(&mut self, now_us: f64, ts_us: f64) -> f64 {
+        let off = now_us - ts_us;
+        if self.floor.is_infinite() || (self.inherited && (off - self.floor).abs() >= SAME_CLOCK_US)
+        {
+            // The first read, or a clock that is not the earlier source's.
+            self.floor = off;
+            self.inherited = false;
+        } else if !self.inherited {
+            self.floor = self.floor.min(off);
+        }
+        self.floor
+    }
+
+    /// The timestamps jumped: the offset is unknown again.
+    pub fn reset(&mut self) {
+        *self = Self::new(None);
+    }
+
+    /// The offset in use, if any read has been seen.
+    pub fn get(&self) -> Option<f64> {
+        self.floor.is_finite().then_some(self.floor)
+    }
+}
+
 /// Detects audio lost before the reader got it, on a path whose buffers carry
 /// capture timestamps (MediaStreamTrackProcessor's AudioData). The offset of
 /// each timestamp from where the frames written so far put it moves by the
@@ -326,6 +383,38 @@ impl TimestampWatch {
 mod tests {
     use super::*;
     use RecorderCommand::{Start, Stop};
+
+    #[test]
+    fn a_switched_to_source_continues_the_old_lag_floor() {
+        // Old source: its best read is 160 ms behind its timestamps.
+        let mut old = LagFloor::new(None);
+        old.observe(1_180_000.0, 1_000_000.0);
+        assert_eq!(old.observe(1_170_000.0, 1_010_000.0), 160_000.0);
+        // New microphone on the same clock; its first read lags only 0 ms.
+        let mut new = LagFloor::new(old.get());
+        let at = new.observe(2_000_000.0, 2_000_000.0);
+        assert_eq!(at, 160_000.0, "the segments are placed on one offset");
+        // A later, even less lagged read does not move it.
+        assert_eq!(new.observe(2_100_000.0, 2_100_000.0), 160_000.0);
+    }
+
+    #[test]
+    fn a_source_on_another_clock_learns_its_own_floor() {
+        let mut old = LagFloor::new(None);
+        old.observe(1_160_000.0, 1_000_000.0);
+        let mut new = LagFloor::new(old.get());
+        assert_eq!(new.observe(50_000_000.0, 10_000_000.0), 40_000_000.0);
+        // And lowers it as reads get prompter.
+        assert_eq!(new.observe(60_000_000.0, 20_030_000.0), 39_970_000.0);
+    }
+
+    #[test]
+    fn a_first_source_lowers_its_floor() {
+        let mut f = LagFloor::new(None);
+        assert_eq!(f.observe(1_300_000.0, 1_000_000.0), 300_000.0);
+        assert_eq!(f.observe(1_400_000.0, 1_200_000.0), 200_000.0);
+        assert_eq!(f.observe(1_700_000.0, 1_300_000.0), 200_000.0);
+    }
 
     /// Feed `seconds` of 1024-frame batches at 48 kHz with up to 15 ms of
     /// delivery jitter; `extra(t)` frames are added (or removed) at batch `t`.

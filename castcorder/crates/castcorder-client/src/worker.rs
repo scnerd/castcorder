@@ -68,7 +68,7 @@ use web_sys::{
 };
 
 use crate::js::{call, describe, get, num, object, set, string};
-use crate::session::{ClockWatch, TimestampJump, TimestampWatch};
+use crate::session::{ClockWatch, LagFloor, TimestampJump, TimestampWatch};
 use crate::wav::{
     HEADER_LEN, frame_offset, frames_in_file, header_frames, interleave_le, parse_header, peak,
     wav_header,
@@ -530,6 +530,8 @@ thread_local! {
     /// captured: the next track's held audio from before then is dropped, so
     /// segments do not overlap.
     static DRAINED_TO: Cell<Option<f64>> = const { Cell::new(None) };
+    /// The lag floor of the raw source read last, for the next one to continue.
+    static LAG_FLOOR: Cell<Option<f64>> = const { Cell::new(None) };
     /// While `start` opens a track's files: the audio that arrived meanwhile
     /// and its frame count (see [`Held`]).
     static HELD: RefCell<Option<(Vec<Held>, u64)>> = const { RefCell::new(None) };
@@ -921,8 +923,9 @@ async fn read_source(
     let mut watch = TimestampWatch::new();
     // The least (device time - AudioData timestamp) seen since the last
     // timestamp jump: maps a buffer's timestamp to the device time by which
-    // it had been captured, as if read without lag.
-    let mut floor = f64::INFINITY;
+    // it had been captured, as if read without lag. A source that replaces
+    // another continues its offset (see [`LagFloor`]).
+    let mut lag = LagFloor::new(LAG_FLOOR.get());
     loop {
         let r = JsFuture::from(Promise::from(call(&reader, "read", &[])?)).await?;
         if get(&r, "done").is_truthy() {
@@ -940,9 +943,10 @@ async fn read_source(
         let now = device_now_us();
         if let Some(d) = watch.observe(ts, n as u64, rate) {
             timestamp_jump(path, d, ts);
-            floor = f64::INFINITY;
+            lag.reset();
         }
-        floor = floor.min(now - ts);
+        let floor = lag.observe(now, ts);
+        LAG_FLOOR.set(lag.get());
         planes.resize_with(ch, Vec::new);
         let plane = Float32Array::new_with_length(n as u32);
         for (c, p) in planes.iter_mut().enumerate() {
