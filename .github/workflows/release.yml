@@ -270,8 +270,11 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.0
 
+      # bash on every runner: Windows' default shell (pwsh) reads $BETA_VERSION as its own,
+      # empty, variable.
       - name: Beta version
         if: env.BETA_VERSION != ''
+        shell: bash
         run: uv run scripts/release.py set-version "$BETA_VERSION"
 
       - name: Cache the transcription models
