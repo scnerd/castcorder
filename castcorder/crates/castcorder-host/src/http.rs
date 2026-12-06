@@ -138,6 +138,7 @@ fn settings_json(app: &App) -> String {
         "library": std::path::absolute(&app.library).unwrap_or_else(|_| app.library.clone()).display().to_string(),
         "library_movable": app.relocate.is_some(),
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
+        "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
         "free_bytes": free,
         "total_bytes": total,
         "audio_secs_left": free.map(|f| diskspace::seconds_left(f, false)),
@@ -1090,7 +1091,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             }
         }
         ("GET", "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms")
-        | ("POST", "/settings/library" | "/settings/update")
+        | ("POST", "/settings/library" | "/settings/update" | "/settings/beta")
         | (
             "POST",
             "/native/join" | "/native/leave" | "/native/mute" | "/native/switch" | "/native/backup"
@@ -1131,6 +1132,24 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 Err(e) => text(409, e),
             },
         },
+        // The update track (docs/release.md, "Beta track"): betas on or off.
+        ("POST", "/settings/beta") => {
+            #[derive(serde::Deserialize)]
+            struct Beta {
+                on: bool,
+            }
+            let on = match serde_json::from_slice::<Beta>(&req.body) {
+                Ok(b) => b.on,
+                Err(e) => return text(400, format!("bad json: {e}")),
+            };
+            match app.update.as_ref().and_then(|u| u.beta.as_ref()) {
+                None => text(409, "this app cannot take beta updates".to_string()),
+                Some(b) => match (b.set)(on) {
+                    Ok(()) => json(200, serde_json::json!({ "beta_updates": on }).to_string()),
+                    Err(e) => text(409, e),
+                },
+            }
+        }
         ("POST", "/settings/library") => {
             #[derive(serde::Deserialize)]
             struct Move {

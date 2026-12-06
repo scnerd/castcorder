@@ -8,6 +8,12 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Added
+
+- Beta updates. Turn on Settings > Updates > Beta updates to get each night's build of the
+  newest changes before they reach a release. Off by default; turning it off keeps your version
+  until the next release passes it. Not offered for MSI installs.
+
 ## [0.1.2] - 2026-12-05
 
 ### Fixed

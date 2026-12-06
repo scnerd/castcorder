@@ -1,7 +1,10 @@
 //! The embedding app's own update (cast-b3k): the app checks for a newer
 //! signed release and downloads it in the background; the home says one is
 //! ready (`GET /settings` `update_ready`) and installs it on request
-//! (`POST /settings/update`, the host machine's own page only).
+//! (`POST /settings/update`, the host machine's own page only). Settings
+//! can also turn on beta updates (`GET /settings` `beta_updates`,
+//! `POST /settings/beta`, the host machine's own page only) where the app
+//! can follow the beta track (docs/release.md, "Beta track").
 
 use std::fmt;
 use std::sync::Arc;
@@ -14,6 +17,24 @@ pub struct AppUpdate {
     /// Install it and restart the app: refused (with why) while a call is
     /// on, or when nothing is ready. It answers before the app restarts.
     pub install: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+    /// Whether the app follows the beta track, where it can; `None` hides the
+    /// choice (a development build, or an MSI install, which betas skip).
+    pub beta: Option<BetaTrack>,
+}
+
+/// The app's choice of update track: stable releases only, or betas too.
+#[derive(Clone)]
+pub struct BetaTrack {
+    /// Beta updates are on.
+    pub on: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Turn them on or off (saved across restarts).
+    pub set: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
+}
+
+impl fmt::Debug for BetaTrack {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BetaTrack(..)")
+    }
 }
 
 impl fmt::Debug for AppUpdate {

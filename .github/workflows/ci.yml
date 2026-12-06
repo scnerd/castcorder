@@ -62,6 +62,9 @@ jobs:
       - name: Protocol compatibility with the last release
         run: task release:protocol
 
+      - name: Release tooling tests
+        run: task release:test
+
   check:
     name: check
     runs-on: ubuntu-latest

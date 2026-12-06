@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use castcorder_host::appupdate::AppUpdate;
+use castcorder_host::appupdate::{AppUpdate, BetaTrack};
 use castcorder_host::library::{self, Moved, Relocate};
 use castcorder_host::{Config, LiveStatus, NativeInput, NativeState, Running};
 
@@ -145,9 +145,28 @@ impl HostControl {
                 host.may_update()?;
                 install()
             }),
+            beta: None,
         };
         if let Ok(mut c) = self.config.lock() {
             c.update = Some(update);
+        }
+    }
+
+    /// Let Settings turn beta updates on and off (docs/release.md, "Beta
+    /// track"), after [`HostControl::allow_updating`]: `on` says whether
+    /// they are on, `set` turns them on or off.
+    pub fn allow_beta_updates(
+        &self,
+        on: impl Fn() -> bool + Send + Sync + 'static,
+        set: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        if let Ok(mut c) = self.config.lock()
+            && let Some(u) = c.update.as_mut()
+        {
+            u.beta = Some(BetaTrack {
+                on: Arc::new(on),
+                set: Arc::new(set),
+            });
         }
     }
 

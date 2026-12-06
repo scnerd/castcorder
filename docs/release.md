@@ -64,6 +64,37 @@ A failed release: delete the tag (`git push origin :refs/tags/vX.Y.Z`) and the d
 `main`, and tag again. Once a release is published, never reuse its number: its call links
 are out there. Release a new patch version instead.
 
+## Beta track
+
+Nightly betas (ADR 0007) let fixes reach the people who opt in without a release.
+
+- **When.** beta.yml runs every night at 09:23 UTC and builds when `main` changed since the
+  last beta (and `main` is not a release commit). To build one now: Actions, Beta, Run
+  workflow (tick `force` to build even with no change).
+- **What.** `X.Y.Z-beta.<YYYYMMDDHHMM UTC>`, where `X.Y.Z` is the workspace version with its
+  patch number plus one (`task release:prepare` is not involved; the version is written into
+  the CI checkout only). release.yml builds and smoke-tests it like a release, but Windows
+  gets only the setup.exe (no .msi). beta.yml publishes it as a GitHub pre-release with its
+  own `latest.json`, deletes betas a release has passed (keeping the newest 14), and starts
+  the deploy, which serves its client at `/v/<version>/` and its manifest at
+  `/updates/beta.json`.
+- **Who gets it.** Only apps with Settings > Updates > Beta updates on (not MSI installs).
+  They take the newer of the stable and the beta update, so a release that passes their beta
+  reaches them too. Everyone else sees only published releases.
+- **Changelog.** A beta's notes are `[Unreleased]`, so keep it current as you merge.
+
+### Releasing a beta's code (promotion)
+
+A release should ship code that was tested as a beta:
+
+1. Pick the beta to release (installed and tried, or a few days on beta without trouble).
+   Merge nothing else into `main` until step 3.
+2. Prepare, merge and tag the release as in "Steps" above. The release pull request changes
+   only the version copies and the changelog.
+3. release.yml's verify job prints `promotion: this release ships the code of v...-beta...`.
+   If it warns instead, other files changed since the newest beta: either build a beta of
+   this commit (Run workflow) and test it, or release anyway knowingly.
+
 ## One-time setup: updater signing (human only)
 
 Until this is done, releases build without updater artifacts and `verify` prints a notice.
@@ -115,10 +146,12 @@ The private key must never enter the repository.
 | `task release:notes [VERSION=]` | Print the changelog entry (the release notes)                        |
 | `task release:protocol [BASE=]` | `wire.golden` keeps the last release's lines, or the version went up |
 | `task protocol:golden`          | Rewrite `wire.golden` from the protocol test samples                 |
+| `task release:test`             | The release tooling's tests (the beta track)                         |
 
 | Workflow      | When                       | What                                                      |
 | ------------- | -------------------------- | --------------------------------------------------------- |
 | `ci.yml`      | pull requests, `main`      | `release:check` and `release:protocol` in the hygiene job |
 | `release.yml` | a `v*` tag (or by hand)    | verify, installers, client archive, draft release         |
+| `beta.yml`    | nightly, or by hand        | a beta: build (release.yml), pre-release, deploy          |
 | `publish.yml` | a release is published     | starts `deploy.yml` on `main`                             |
 | `deploy.yml`  | `main`, or started by hand | serves every published client and `main`'s, deploys       |

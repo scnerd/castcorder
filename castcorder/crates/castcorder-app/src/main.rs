@@ -254,6 +254,14 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             move || updates::ready(&a),
             move || updates::restart_into_update(&b),
         );
+        // Beta updates, where this copy can take them (docs/release.md).
+        if updates::beta_available(app) {
+            let (a, b) = (app.clone(), app.clone());
+            shell.host.allow_beta_updates(
+                move || updates::beta_on(&a),
+                move |on| updates::set_beta(&b, on),
+            );
+        }
     }
     let url = match shell.host.start() {
         Ok(status) => {

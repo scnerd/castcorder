@@ -815,6 +815,7 @@ dependencies = [
  "castcorder-transfer",
  "castcorder-transport",
  "opus",
+ "semver",
  "serde_json",
  "str0m",
  "tauri",

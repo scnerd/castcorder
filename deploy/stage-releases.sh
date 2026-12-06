@@ -8,6 +8,10 @@
 # archive root) to each release; this unpacks it at <assets dir>/v/<version>/. Drafts are
 # skipped (nothing links to them yet). A published release without that asset is an error:
 # its hosts hand out links to /v/<version>/, which must keep working.
+#
+# Beta track (docs/release.md): betas are published pre-releases, so their clients are
+# staged too, and the newest beta's latest.json becomes <assets dir>/updates/beta.json, the
+# manifest that apps with Beta updates on read.
 set -euo pipefail
 
 assets="${1:-castcorder/worker/assets}"
@@ -43,3 +47,23 @@ for tag in "${tags[@]}"; do
   fi
   echo "staged release $tag client at /v/$version/"
 done
+
+# Newest first by version: a beta's tag is v<X.Y.Z>-beta.<UTC stamp>.
+beta="$(gh release list --exclude-drafts --limit 1000 --json tagName,isPrerelease \
+  --jq '.[] | select(.isPrerelease) | .tagName' | grep -- '-beta\.' | sort -V -r | head -n 1 || true)"
+if [ -z "$beta" ]; then
+  echo "no betas yet: no /updates/beta.json"
+  exit 0
+fi
+rm -rf "${work:?}"/*
+if ! gh release download "$beta" --pattern latest.json --dir "$work" 2>/dev/null; then
+  echo "::error::beta $beta has no latest.json; beta.yml attaches one"
+  exit 1
+fi
+if ! jq -e --arg v "${beta#v}" '.version == $v and (.platforms | length > 0)' "$work/latest.json" > /dev/null; then
+  echo "::error::beta $beta: its latest.json is not a manifest for ${beta#v}"
+  exit 1
+fi
+mkdir -p "$assets/updates"
+cp "$work/latest.json" "$assets/updates/beta.json"
+echo "staged beta $beta manifest at /updates/beta.json"

@@ -15,10 +15,23 @@ name: Release
 #
 # workflow_dispatch verifies and builds the same files as workflow artifacts only, for
 # testing; it never creates a release.
+#
+# Beta track (docs/release.md): beta.yml calls this workflow with `beta_version`
+# (X.Y.Z-beta.N). The builds then carry that version (written to every copy in the
+# checkout, never committed), Windows builds only the setup.exe (the MSI bundler takes no
+# `-beta` label), and beta.yml publishes the files as a pre-release. Every signed build,
+# stable or beta, names the beta manifest (`betaEndpoints`), so Settings can offer betas.
 on:
   push:
-    tags: ["v*"]
+    # A beta's tag is made by beta.yml with its release; never a release build.
+    tags: ["v*", "!v*-beta.*"]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      beta_version:
+        description: Build this beta version (X.Y.Z-beta.N) instead of the workspace version
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -31,6 +44,9 @@ env:
   # macOS 11 at least (tauri.bundle.conf.json says so too): whisper.cpp needs
   # std::filesystem (10.15). Set here as well so every compile sees it.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
+  # The beta manifest the Worker serves (deploy/stage-releases.sh), from the newest beta.
+  BETA_MANIFEST_URL: https://castcorder.jexmax.workers.dev/updates/beta.json
+  BETA_VERSION: ${{ inputs.beta_version }}
 
 jobs:
   verify:
@@ -57,7 +73,12 @@ jobs:
 
       - name: Version
         id: version
-        run: echo "version=$(uv run --quiet scripts/release.py version)" >> "$GITHUB_OUTPUT"
+        run: |
+          if [ -n "$BETA_VERSION" ]; then
+            echo "version=$BETA_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(uv run --quiet scripts/release.py version)" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: The version, its copies and the changelog
         run: |
@@ -77,6 +98,11 @@ jobs:
 
       - name: Protocol compatibility with the previous release
         run: task release:protocol
+
+      # A release should ship the code of a beta that was tested (docs/release.md).
+      - name: The beta this release promotes
+        if: github.ref_type == 'tag'
+        run: uv run --quiet scripts/release.py promotion
 
       # `secrets` cannot appear in `if:`, so a step reads them from the environment.
       - name: Updater signing configured?
@@ -244,6 +270,10 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.0
 
+      - name: Beta version
+        if: env.BETA_VERSION != ''
+        run: uv run scripts/release.py set-version "$BETA_VERSION"
+
       - name: Cache the transcription models
         uses: actions/cache@v6
         with:
@@ -301,7 +331,8 @@ jobs:
         run: |
           jq -n --arg pubkey "$TAURI_UPDATER_PUBKEY" \
             --arg endpoint "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" \
-            '{bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $pubkey, endpoints: [$endpoint]}}}' \
+            --arg beta "$BETA_MANIFEST_URL" \
+            '{bundle: {createUpdaterArtifacts: true}, plugins: {updater: {pubkey: $pubkey, endpoints: [$endpoint], betaEndpoints: [$beta]}}}' \
             > castcorder/crates/castcorder-app/tauri.updater.conf.json
 
       # The client is built with trunk and bundled as the app's `client` resource.
@@ -309,7 +340,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.verify.outputs.updater == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ needs.verify.outputs.updater == 'true' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-        run: task app:bundle FEATURES=${{ matrix.features }} EXTRA_CONFIG="${{ matrix.extra_config }} ${{ needs.verify.outputs.updater == 'true' && '--config tauri.updater.conf.json' || '' }}" -- --bundles ${{ matrix.bundles }} ${{ matrix.target_args }}
+        run: task app:bundle FEATURES=${{ matrix.features }} EXTRA_CONFIG="${{ matrix.extra_config }} ${{ needs.verify.outputs.updater == 'true' && '--config tauri.updater.conf.json' || '' }}" -- --bundles ${{ (inputs.beta_version != '' && matrix.name == 'windows') && 'nsis' || matrix.bundles }} ${{ matrix.target_args }}
 
       - name: Installer sizes
         shell: bash
@@ -468,6 +499,14 @@ jobs:
 
       - name: Ensure toolchain and wasm32 target
         run: rustup show active-toolchain
+
+      - name: Install uv
+        if: env.BETA_VERSION != ''
+        uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Beta version
+        if: env.BETA_VERSION != ''
+        run: uv run scripts/release.py set-version "$BETA_VERSION"
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3

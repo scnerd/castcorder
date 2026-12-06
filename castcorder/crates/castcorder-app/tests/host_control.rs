@@ -429,7 +429,72 @@ fn a_host_without_the_app_offers_no_update() {
     let (_, settings) = home(status.http_addr, "GET", "/settings", "");
     let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
     assert!(settings["update_ready"].is_null(), "{settings}");
+    assert!(settings["beta_updates"].is_null(), "{settings}");
     let (code, _) = home(status.http_addr, "POST", "/settings/update", "{}");
+    assert_eq!(code, 409);
+    let (code, _) = home(status.http_addr, "POST", "/settings/beta", r#"{"on":true}"#);
+    assert_eq!(code, 409);
+    control.stop();
+}
+
+/// Beta track: Settings shows whether beta updates are on and turns them on
+/// and off through the app, from the host machine's own page only.
+#[test]
+fn settings_turn_beta_updates_on_and_off_through_the_app() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let root = scratch("beta-updates");
+    let control = std::sync::Arc::new(HostControl::new(config(&root)));
+    control.allow_updating(|| None, || Ok(()));
+    let beta = std::sync::Arc::new(AtomicBool::new(false));
+    let (read, write) = (beta.clone(), beta.clone());
+    control.allow_beta_updates(
+        move || read.load(Ordering::SeqCst),
+        move |on| {
+            write.store(on, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    let status = control.start().unwrap();
+    let beta_updates = || {
+        let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+        serde_json::from_str::<serde_json::Value>(&settings).unwrap()["beta_updates"].clone()
+    };
+    assert_eq!(beta_updates(), false);
+
+    // Only the host machine's own page may change it.
+    let (code, _) = request(status.http_addr, "POST", "/settings/beta", r#"{"on":true}"#);
+    assert_eq!(code, 403);
+    assert!(!beta.load(Ordering::SeqCst));
+
+    let (code, why) = home(status.http_addr, "POST", "/settings/beta", r#"{"on":true}"#);
+    assert_eq!(code, 200, "{why}");
+    assert!(beta.load(Ordering::SeqCst));
+    assert_eq!(beta_updates(), true);
+    let (code, _) = home(status.http_addr, "POST", "/settings/beta", "nonsense");
+    assert_eq!(code, 400);
+    let (code, why) = home(
+        status.http_addr,
+        "POST",
+        "/settings/beta",
+        r#"{"on":false}"#,
+    );
+    assert_eq!(code, 200, "{why}");
+    assert_eq!(beta_updates(), false);
+    control.stop();
+}
+
+/// An app that updates itself but cannot take betas (an MSI install) hides
+/// the choice.
+#[test]
+fn an_app_without_the_beta_track_hides_the_choice() {
+    let root = scratch("no-beta-updates");
+    let control = std::sync::Arc::new(HostControl::new(config(&root)));
+    control.allow_updating(|| None, || Ok(()));
+    let status = control.start().unwrap();
+    let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    assert!(settings["beta_updates"].is_null(), "{settings}");
+    let (code, _) = home(status.http_addr, "POST", "/settings/beta", r#"{"on":true}"#);
     assert_eq!(code, 409);
     control.stop();
 }

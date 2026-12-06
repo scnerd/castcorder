@@ -1,0 +1,171 @@
+name: Beta
+
+# The beta track (docs/release.md, "Beta track"). Every night, when main has changed since
+# the last beta, and on demand (Run workflow, "build beta now"): build main as the next
+# patch release's beta (X.Y.Z-beta.<UTC stamp>, release.yml called with beta_version),
+# publish it as a GitHub pre-release with its own signed latest.json, then deploy, which
+# serves its client at /v/<version>/ and its manifest at /updates/beta.json
+# (deploy/stage-releases.sh). Installed apps with Beta updates on in Settings take it;
+# everyone else stays on the stable latest.json, which pre-releases never touch.
+#
+# A pre-release made with GITHUB_TOKEN starts no other workflow (no publish.yml, no
+# release.yml for its tag), so the publish job starts the deploy itself.
+on:
+  schedule:
+    # 09:23 UTC: the small hours in the US.
+    - cron: "23 9 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if main has not changed since the last beta
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One beta at a time; a second waits rather than racing for the same version.
+concurrency:
+  group: beta
+  cancel-in-progress: false
+
+env:
+  # The newest betas, always kept. An older one is deleted (its release, tag and served
+  # client) only once a release has passed it, so no app can still be on it.
+  KEEP_BETAS: 14
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Beta or not
+        id: plan
+        env:
+          FORCE: ${{ inputs.force || false }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::betas are built from main only (this run is on $GITHUB_REF)"
+            exit 1
+          fi
+          # A beta nobody's app can verify is no use.
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_UPDATER_PUBKEY" ]; then
+            echo "::error::betas need the updater signing key (docs/release.md, One-time setup)"
+            exit 1
+          fi
+          build=true
+          last=$(git tag --list 'v*-beta.*' --sort=-version:refname | head -n 1)
+          if [ -n "$last" ] && [ "$(git rev-parse "$last^{commit}")" = "$GITHUB_SHA" ]; then
+            echo "main has not changed since $last"
+            build=false
+          fi
+          released=$(git tag --points-at "$GITHUB_SHA" --list 'v*' | grep -v -- '-beta\.' || true)
+          if [ -n "$released" ]; then
+            echo "main is release $released: nothing new for betas"
+            build=false
+          fi
+          if [ "$FORCE" = true ]; then
+            build=true
+          fi
+          version=$(uv run --quiet scripts/release.py beta-version)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$build" = true ]; then
+            echo "::notice::building beta $version from $GITHUB_SHA"
+          else
+            echo "::notice::no beta tonight"
+          fi
+
+  build:
+    name: build
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    # release.yml's draft-release job asks for contents: write; it never runs here (no tag).
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      beta_version: ${{ needs.plan.outputs.version }}
+    secrets: inherit
+
+  publish:
+    name: publish the beta
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+
+      - name: Download installers
+        uses: actions/download-artifact@v8
+        with:
+          pattern: installers-*
+          path: installers
+          merge-multiple: true
+
+      - name: Download the client archive
+        uses: actions/download-artifact@v8
+        with:
+          name: client
+          path: installers
+
+      - name: Updater manifest
+        run: |
+          uv run scripts/release.py updater-manifest installers --beta "$VERSION" \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION" \
+            --out installers/latest.json
+
+      # A pre-release: GitHub's releases/latest (the stable manifest) never points at it.
+      - name: Publish the pre-release
+        run: |
+          ls -l installers
+          {
+            echo "A nightly beta of Castcorder, built from main at $GITHUB_SHA. Betas reach apps"
+            echo "with Beta updates on in Settings; they can have problems a release would not."
+            echo
+            echo "## Since the last release"
+            echo
+            uv run --quiet scripts/release.py notes Unreleased
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" installers/* --prerelease --target "$GITHUB_SHA" \
+            --title "Castcorder $VERSION (beta)" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Delete old betas
+        run: |
+          gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' \
+            | uv run --quiet scripts/release.py stale-betas --keep "$KEEP_BETAS" \
+            | while read -r tag; do
+                [ -n "$tag" ] || continue
+                echo "deleting $tag"
+                gh release delete "$tag" --cleanup-tag --yes
+              done
+
+      # Serves its client at /v/<version>/ and its manifest at /updates/beta.json.
+      - name: Deploy
+        run: |
+          gh workflow run deploy.yml --ref main
+          echo "::notice::Started deploy.yml on main for beta $VERSION"

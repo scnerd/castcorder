@@ -60,6 +60,11 @@ tasks:
     cmds:
       - uv run scripts/release.py protocol {{if .BASE}}--base {{.BASE}}{{end}}
 
+  release:test:
+    desc: The release tooling's own tests (scripts/test_release.py, the beta track)
+    cmds:
+      - uvx --quiet pytest -q -p no:cacheprovider scripts/test_release.py
+
   protocol:golden:
     desc: Rewrite castcorder/crates/castcorder-protocol/wire.golden from the protocol test samples (after an intended wire change)
     dir: castcorder
