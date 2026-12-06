@@ -1,0 +1,184 @@
+{{ define "main" }}
+{{- /* The hero's example take; waveform heights are deterministic. */ -}}
+{{- $tracks := slice
+  (dict "who" "You" "file" "take03_You_mic.flac" "seed" 7)
+  (dict "who" "Alex" "file" "take03_Alex_mic.flac" "seed" 13)
+  (dict "who" "Sam" "file" "take03_Sam_mic.flac" "seed" 29) -}}
+
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="rec-dot" aria-hidden="true"></span> Free and open source &middot; Windows, macOS, Linux</p>
+      <h1>Record your podcast in studio quality, wherever your guests are.</h1>
+      <p class="lede">Talk over a live call while every computer records its own microphone, uncompressed, straight to disk. When you stop, the files come to you. A bad connection can make the call sound rough, but it never reaches the recording.</p>
+      <div class="cta-row" data-dl-hero>
+        <a class="btn btn-lg" href="{{ site.Params.releases }}" data-dl-primary>Download Castcorder</a>
+        <a class="btn btn-ghost btn-lg" href="#how">See how it works</a>
+      </div>
+      <p class="fine" data-dl-note>Guests need no download: they join from Chrome, Edge or Firefox.</p>
+    </div>
+
+    <figure class="take" aria-label="Example: one take, one clean track per person">
+      <div class="take-head">
+        <span class="take-path">Castcorder / weekly-show / 2026-12-05 / <b>take03</b></span>
+        <span class="take-badge">aligned</span>
+      </div>
+      {{- range $t, $track := $tracks }}
+      {{- $seed := $track.seed }}
+      <div class="track">
+        <div class="track-meta">
+          <span class="track-who">{{ $track.who }}</span>
+          <span class="track-file">{{ $track.file }}</span>
+        </div>
+        <div class="wave" aria-hidden="true">
+          {{- /* 60 bars in 6 phrases: people speak in turn, quiet room tone otherwise. */ -}}
+          {{- range $i := seq 60 -}}
+          {{- $phrase := div (sub $i 1) 10 -}}
+          {{- $r := mod (add (mul $i $i $seed) (mul $i 37) $seed) 97 -}}
+          {{- $h := add 3 (mod $r 6) -}}
+          {{- if eq (mod (add $phrase $t) 3) 0 }}{{ $h = add 24 (div (mul $r 72) 97) }}{{ end -}}
+          <i style="height:{{ $h }}%"></i>
+          {{- end -}}
+        </div>
+      </div>
+      {{- end }}
+      <figcaption>One take: a separate, full-quality track for each person, lined up and ready for your editor.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band" id="how">
+  <div class="wrap">
+    <p class="kicker">How it works</p>
+    <h2>Five steps, and one of them is "talk".</h2>
+    <ol class="steps">
+      <li><b>Open the app.</b> It hosts your rooms quietly from the tray.</li>
+      <li><b>Send the link.</b> Copy a room's call link and send it, or invite a contact from the app.</li>
+      <li><b>Talk.</b> Press <em>Start take</em>. Each computer records its own sources to disk.</li>
+      <li><b>Stop.</b> Press <em>Stop take</em>. Guests' files are sent to you, and each take lands in its own folder with the tracks aligned.</li>
+      <li><b>Edit.</b> Open the recordings folder from the tray and drop the tracks into your editor.</li>
+    </ol>
+  </div>
+</section>
+
+<section class="band band-alt" id="features">
+  <div class="wrap">
+    <p class="kicker">Why Castcorder</p>
+    <h2>The recording is made where the voice is.</h2>
+    <div class="features">
+      <article>
+        <h3>Local, uncompressed tracks</h3>
+        <p>Every participant's microphone is recorded on their own machine as WAV, with a verified FLAC copy. One guest's bad Wi-Fi doesn't damage anyone's track.</p>
+      </article>
+      <article>
+        <h3>Nothing is lost</h3>
+        <p>A guest who leaves, closes the tab or loses the connection keeps their recordings and delivers them the next time you're reachable, even days later.</p>
+      </article>
+      <article>
+        <h3>Ready for your editor</h3>
+        <p>Each take comes with aligned copies of every track (offset and clock drift corrected) plus markers for Audacity and Audition. Drop them in at zero.</p>
+      </article>
+      <article>
+        <h3>Guests just click a link</h3>
+        <p>No account, no install, no sign-up. Guests join from Chrome, Edge or Firefox; anyone with the app can open the link there instead.</p>
+      </article>
+      <article>
+        <h3>Live transcript, on your machine</h3>
+        <p>A transcript per speaker is made on your computer with bundled models, using the GPU where available. No cloud, no extra downloads.</p>
+      </article>
+      <article>
+        <h3>Works from anywhere</h3>
+        <p>Guests join over the internet. When a direct connection isn't possible, a relay carries the call, and the call tells you so.</p>
+      </article>
+      <article>
+        <h3>A backup for the mic</h3>
+        <p>Record a second microphone beside the main one. If a microphone drops out mid-take, recording continues in a new segment when it's back.</p>
+      </article>
+      <article>
+        <h3>Rooms and contacts</h3>
+        <p>Keep rooms for your shows, add contacts with a link, see who's online, and invite them to a call. Rooms can have a password or wait for a producer.</p>
+      </article>
+      <article>
+        <h3>Yours, not a service's</h3>
+        <p>Free and open source. It runs on your computer, and your files land in a plain folder you choose. No subscription.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="download">
+  <div class="wrap">
+    <p class="kicker">Download</p>
+    <h2>Get Castcorder <span class="ver" data-dl-version></span></h2>
+    <p class="sub">The host needs the app. The app checks for updates by itself and offers "Restart to update", never during a call.</p>
+    <div class="oses">
+      <article class="os" data-os="windows">
+        <h3>Windows</h3>
+        <p class="os-req">64-bit (x64)</p>
+        <a class="btn" href="{{ site.Params.releases }}" data-asset="windows">Download installer (.exe)</a>
+        <a class="alt" href="{{ site.Params.releases }}" data-asset="windows-msi">or the .msi</a>
+        <p class="os-note">The installer isn't code-signed yet, so SmartScreen may warn the first time. Choose <em>More info</em>, then <em>Run anyway</em>.</p>
+      </article>
+      <article class="os" data-os="mac">
+        <h3>macOS</h3>
+        <p class="os-req">Apple silicon and Intel</p>
+        <a class="btn" href="{{ site.Params.releases }}" data-asset="mac">Download for Mac (.dmg)</a>
+        <p class="os-note">Drag Castcorder to Applications. The app isn't notarized yet, so the first time, right-click it and choose <em>Open</em>, then <em>Open</em> again (or use System Settings, Privacy and Security, <em>Open Anyway</em>).</p>
+      </article>
+      <article class="os" data-os="linux">
+        <h3>Linux</h3>
+        <p class="os-req">x86-64</p>
+        <a class="btn" href="{{ site.Params.releases }}" data-asset="linux">Download AppImage</a>
+        <a class="alt" href="{{ site.Params.releases }}" data-asset="linux-deb">or the .deb</a>
+        <p class="os-note">AppImage: <code>chmod +x</code> it and run it. Debian and Ubuntu: <code>sudo apt install ./castcorder_*.deb</code>.</p>
+      </article>
+    </div>
+    <p class="fine center">Every version, with release notes, is on the <a href="{{ site.Params.releases }}" rel="noopener">releases page</a>.</p>
+  </div>
+</section>
+
+<section class="band band-alt" id="faq">
+  <div class="wrap narrow">
+    <p class="kicker">Questions</p>
+    <h2>Good to know</h2>
+    <details>
+      <summary>Do my guests need to install anything?</summary>
+      <p>No. They open the call link in Chrome, Edge or Firefox, type a name and allow the microphone. Safari and iPhone browsers aren't tested yet.</p>
+    </details>
+    <details>
+      <summary>Does my audio go to a cloud service?</summary>
+      <p>No. Each recording travels from the guest's browser to your computer over the call's encrypted connection and isn't stored on any server. A small public service only introduces guests to your computer, and a relay forwards the live call when a direct connection isn't possible.</p>
+    </details>
+    <details>
+      <summary>What do I get after a take?</summary>
+      <p>A folder per take with every person's raw track (WAV and a verified FLAC copy), aligned copies of all tracks with the same start and length, Audacity and Audition markers, and timing data. The raw tracks are never changed.</p>
+    </details>
+    <details>
+      <summary>What if a guest's connection drops during a take?</summary>
+      <p>Their recording keeps going on their machine. When they come back, or whenever your computer is next reachable, their files are delivered. Keep their page open until the tracks arrive.</p>
+    </details>
+    <details>
+      <summary>Can it record video?</summary>
+      <p>Yes, optionally, from guests in a browser. Video from a guest whose call goes through a relay stays on their device until it can be delivered, and the producer is told.</p>
+    </details>
+    <details>
+      <summary>How much does it cost?</summary>
+      <p>Nothing. Castcorder is free and open source under the MIT or Apache-2.0 licence (the rendezvous service is AGPL-3.0-or-later).</p>
+    </details>
+    <details>
+      <summary>Is it ready for my show?</summary>
+      <p>Castcorder is new (version 0.1), and it is improving quickly. Please <a href="{{ site.Params.repo }}/issues/new?template=bug_report.yml" rel="noopener">report a bug</a> if something goes wrong; the app has a Report a bug item in its tray menu too.</p>
+    </details>
+  </div>
+</section>
+
+<section class="cta-band">
+  <div class="wrap">
+    <h2>Your next episode, in clean tracks.</h2>
+    <div class="cta-row center">
+      <a class="btn btn-lg" href="#download">Download Castcorder</a>
+      <a class="btn btn-ghost btn-lg" href="{{ site.Params.repo }}" rel="noopener">View on GitHub</a>
+    </div>
+  </div>
+</section>
+{{ end }}

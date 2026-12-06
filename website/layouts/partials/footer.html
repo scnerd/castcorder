@@ -1,0 +1,27 @@
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <a class="brand" href="/">
+        <img src="/favicon.svg" alt="" width="28" height="28">
+        <span>Castcorder</span>
+      </a>
+      <p class="foot-note">Free and open source: MIT or Apache-2.0, except the rendezvous service (AGPL-3.0-or-later).</p>
+    </div>
+    <div class="foot-col">
+      <h2>Project</h2>
+      <a href="{{ site.Params.releases }}" rel="noopener">Releases</a>
+      <a href="{{ site.Params.repo }}/blob/main/CHANGELOG.md" rel="noopener">Changelog</a>
+      <a href="{{ site.Params.repo }}" rel="noopener">Source code</a>
+      <a href="{{ site.Params.repo }}/blob/main/CONTRIBUTING.md" rel="noopener">Contributing</a>
+    </div>
+    <div class="foot-col">
+      <h2>Help</h2>
+      <a href="{{ site.Params.repo }}/issues/new?template=bug_report.yml" rel="noopener">Report a bug</a>
+      <a href="{{ site.Params.repo }}/issues/new?template=feature_request.yml" rel="noopener">Request a feature</a>
+    </div>
+  </div>
+  <div class="wrap foot-bot">
+    <span>A <a href="{{ site.Params.publisher_url }}">{{ site.Params.publisher }}</a> project.</span>
+    <span>&copy; {{ now.Year }} {{ site.Params.publisher }}</span>
+  </div>
+</footer>

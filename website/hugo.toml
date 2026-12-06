@@ -1,0 +1,14 @@
+baseURL = "https://castcorder.diecastmediagroup.com/"
+title = "Castcorder"
+
+# One landing page and a 404; nothing else is generated.
+disableKinds = ["taxonomy", "term", "section", "RSS", "sitemap"]
+
+[params]
+description = "Record your podcast with studio-quality tracks, wherever your guests are. A free, open-source desktop app for Windows, macOS and Linux."
+repo = "https://github.com/scnerd/castcorder"
+releases = "https://github.com/scnerd/castcorder/releases/latest"
+# The GitHub API answer download.js reads to fill in the exact installer links.
+latest_api = "https://api.github.com/repos/scnerd/castcorder/releases/latest"
+publisher = "DieCast Media Group"
+publisher_url = "https://diecastmediagroup.com/"
