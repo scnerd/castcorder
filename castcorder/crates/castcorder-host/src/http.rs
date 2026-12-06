@@ -32,7 +32,7 @@
 //!   is open, so presence pings every contact install, at most every few
 //!   minutes); `POST /contacts/code` `{"minutes":M?,"once":B?}` (a day and
 //!   single use unless given) answers `{"links":[...],"code":FRAGMENT}`, a
-//!   new contact code; `POST /contacts/code/cancel` `{"id":N}` stops one;
+//!   new contact code (with `"id":N`: a listed one again, no new link); `POST /contacts/code/cancel` `{"id":N}` stops one;
 //!   `POST /contacts/add` `{"code":CODE}` asks the code's person in the
 //!   background (the first install to use a code is added at once);
 //!   `POST /contacts/nickname` `{"person":ID,"nickname":N}`;
@@ -265,7 +265,14 @@ fn contact_post(app: &App, path: &str, r: ContactRequest) -> Response {
                 if let Some(once) = r.once {
                     terms.once = once;
                 }
-                app.contacts.new_code_with(terms, crate::wall_ms())
+                match r.id {
+                    // Copy a listed link again.
+                    Some(id) => app
+                        .contacts
+                        .code_by_id(id, crate::wall_ms())
+                        .ok_or_else(|| io::Error::other("no such contact link")),
+                    None => app.contacts.new_code_with(terms, crate::wall_ms()),
+                }
             },
             |p| app.contacts.new_code_for(p, crate::wall_ms()),
         ) {

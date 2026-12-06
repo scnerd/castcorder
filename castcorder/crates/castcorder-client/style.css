@@ -92,6 +92,13 @@ code { font-size: 12px; overflow-wrap: anywhere; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 36px; padding: 0 12px; border-radius: 8px; border: 0; background: var(--surface2);
   font-size: 13px; font-weight: 500; }
+.btn { cursor: pointer; transition: background .12s, filter .12s, transform .06s; }
+.btn:hover:not(:disabled) { filter: brightness(1.12); }
+.btn:active:not(:disabled) { transform: translateY(1px) scale(.98); filter: brightness(.92); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn:disabled { cursor: default; opacity: .55; }
+.copy-state { font-size: 12px; font-weight: 600; color: var(--accent); }
+.copy-state.bad, [data-copy-link][data-state="2"] { color: var(--rec-text); }
 .btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.outline { background: transparent; border: 1px solid var(--border); }
 .btn.big { min-height: 48px; padding: 0 20px; border-radius: var(--radius); font-size: 15px; }

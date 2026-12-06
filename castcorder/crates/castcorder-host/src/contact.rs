@@ -522,28 +522,21 @@ impl Contacts {
     /// Make a contact code on the maker's `terms` (cast-ek4).
     pub fn new_code_with(&self, terms: Terms, now_ms: u64) -> io::Result<ContactCode> {
         let ttl = terms.ttl_ms.clamp(MIN_CODE_TTL_MS, MAX_CODE_TTL_MS);
-        // Copying the link again hands back the one already made on these
-        // terms (not used yet, nearly the same time left), not a twin that
-        // clutters the list of links that still work.
-        {
-            let mut g = self.lock();
-            g.expire(now_ms);
-            let fresh = ttl - ttl / 10;
-            let same = g.saved.codes.iter().rev().find(|c| {
-                let left = c.expires_ms.saturating_sub(now_ms);
-                c.for_person.is_none()
-                    && c.once == terms.once
-                    && c.used_by.is_empty()
-                    && (fresh..=ttl).contains(&left)
-            });
-            if let Some(c) = same {
-                return Ok(ContactCode {
-                    host: self.host.id(),
-                    secret: c.secret,
-                });
-            }
-        }
         self.make_code(None, now_ms + ttl, terms.once, now_ms)
+    }
+
+    /// The contact code `id` (of a link the page lists), to copy it again.
+    pub fn code_by_id(&self, id: u64, now_ms: u64) -> Option<ContactCode> {
+        let mut g = self.lock();
+        g.expire(now_ms);
+        g.saved
+            .codes
+            .iter()
+            .find(|c| c.id == id && c.for_person.is_none())
+            .map(|c| ContactCode {
+                host: self.host.id(),
+                secret: c.secret,
+            })
     }
 
     /// Stop the contact code `id` working.

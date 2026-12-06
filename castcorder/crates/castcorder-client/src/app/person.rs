@@ -656,10 +656,16 @@ pub(super) fn ContactsCard(
             refresh();
         })
     };
-    let copy_link = move |_| {
+    // Make a new link (`id` None) or copy a listed one again, and put it on
+    // the clipboard, saying which.
+    let copy_link = move |id: Option<u64>| {
         spawn_local(async move {
             let (minutes, one) = (lifetime.get_untracked(), once.get_untracked());
-            let body = serde_json::json!({ "minutes": minutes, "once": one }).to_string();
+            let body = match id {
+                Some(id) => serde_json::json!({ "id": id }),
+                None => serde_json::json!({ "minutes": minutes, "once": one }),
+            }
+            .to_string();
             match person_request("/contacts/code", Some(body)).await {
                 Ok(t) => {
                     let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
@@ -671,26 +677,33 @@ pub(super) fn ContactsCard(
                                 .collect()
                         })
                         .unwrap_or_default();
-                    if let Some(first) = all.first() {
-                        let clip = get(&window().navigator(), "clipboard");
-                        quiet(
-                            call(&clip, "writeText", &[&JsValue::from_str(first)]),
-                            "copy contact link",
+                    let copied = match all.first() {
+                        Some(first) => copy_text(first).await,
+                        None => false,
+                    };
+                    links.set(all);
+                    if !copied {
+                        flash(
+                            message,
+                            "Could not copy to the clipboard. The link is shown below: select and copy it."
+                                .into(),
+                        );
+                    } else if id.is_some() {
+                        flash(message, "Copied that link again.".into());
+                    } else {
+                        let who = if one {
+                            "Whoever uses it first becomes your contact"
+                        } else {
+                            "Everyone who uses it becomes your contact"
+                        };
+                        flash(
+                            message,
+                            format!(
+                                "Made a new link and copied it. Send it to the person you want to add: it works for {}. {who}, with nothing to accept.",
+                                lifetime_label(minutes)
+                            ),
                         );
                     }
-                    links.set(all);
-                    let who = if one {
-                        "Whoever uses it first becomes your contact"
-                    } else {
-                        "Everyone who uses it becomes your contact"
-                    };
-                    flash(
-                        message,
-                        format!(
-                            "Copied. Send it to the person you want to add: it works for {}. {who}, with nothing to accept.",
-                            lifetime_label(minutes)
-                        ),
-                    );
                     refresh();
                 }
                 Err(e) => flash(message, e),
@@ -809,8 +822,8 @@ pub(super) fn ContactsCard(
                                 "One person only"
                             </label>
                         </div>
-                        <button id="copy-contact-link" class="btn" on:click=copy_link>
-                            <Icon name="link" small=true/>"Copy my contact link"
+                        <button id="copy-contact-link" class="btn" on:click=move |_| copy_link(None)>
+                            <Icon name="link" small=true/>"Make and copy a new link"
                         </button>
                         <ul id="contact-codes" class="list">
                             <For each=move || links.get() key=|l| l.clone() let:l>
@@ -826,6 +839,8 @@ pub(super) fn ContactsCard(
                                         view! {
                                             <li class="contact-link-row row" data-id=id.to_string()>
                                                 <span class="small">{l.line()}</span>
+                                                <button class="btn tiny outline copy-contact-link"
+                                                    on:click=move |_| copy_link(Some(id))>"Copy"</button>
                                                 <button class="btn tiny outline cancel-contact-link"
                                                     on:click=move |_| post("/contacts/code/cancel", serde_json::json!({ "id": id }), "Link cancelled: it no longer works.")>"Cancel"</button>
                                             </li>
