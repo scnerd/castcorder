@@ -88,7 +88,7 @@ export async function contactsChecks({ HTTP, rendezvous }) {
   // Her links that still work, with Cancel: the used one says so.
   await page.click('#add-contact');
   const row = await waitFor(async () => (await text(page, '#contact-links li')) || null, 'contacts: the home lists its links', 10000);
-  check(row.includes('Works until') && row.includes('for one person, used'), 'contacts: the home lists the used link: ' + row);
+  check(row.includes('Link ') && row.includes(' until ') && row.includes('for one person, used') && row.includes('Copy'), 'contacts: the home lists the used link: ' + row);
   await page.click('#contact-links li .cancel-contact-link');
   await waitFor(async () => (await call(HTTP, '/contacts')).links.length === 0
     && await page.locator('#contact-links li').count() === 0, 'contacts: the cancelled link is gone', 10000);
