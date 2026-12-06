@@ -30,7 +30,7 @@
 //! - Contacts, for the host machine's own page only (the same guard):
 //!   `GET /contacts` answers [`crate::contact::View`] (`?look=1`: the home
 //!   is open, so presence pings every contact install, at most every few
-//!   minutes); `POST /contacts/code` `{"minutes":M?,"once":B?}` (a day and
+//!   minutes); `POST /contacts/code` `{"minutes":M?,"once":B?,"name":N?}` (a day and
 //!   single use unless given) answers `{"links":[...],"code":FRAGMENT}`, a
 //!   new contact code (with `"id":N`: a listed one again, no new link); `POST /contacts/code/cancel` `{"id":N}` stops one;
 //!   `POST /contacts/add` `{"code":CODE}` asks the code's person in the
@@ -225,6 +225,9 @@ struct ContactRequest {
     /// `/contacts/code`: only the first person to use it is added.
     #[serde(default)]
     once: Option<bool>,
+    /// `/contacts/code`: what its maker calls it.
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     person: Option<String>,
     #[serde(default)]
@@ -271,7 +274,11 @@ fn contact_post(app: &App, path: &str, r: ContactRequest) -> Response {
                         .contacts
                         .code_by_id(id, crate::wall_ms())
                         .ok_or_else(|| io::Error::other("no such contact link")),
-                    None => app.contacts.new_code_with(terms, crate::wall_ms()),
+                    None => app.contacts.new_code_named(
+                        terms,
+                        r.name.as_deref().unwrap_or(""),
+                        crate::wall_ms(),
+                    ),
                 }
             },
             |p| app.contacts.new_code_for(p, crate::wall_ms()),

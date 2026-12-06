@@ -490,6 +490,8 @@ struct CodeItem {
     once: bool,
     #[serde(default)]
     used: usize,
+    #[serde(default)]
+    name: String,
 }
 
 impl CodeItem {
@@ -501,7 +503,16 @@ impl CodeItem {
             (false, 1) => "for anyone with it, used once".to_string(),
             (false, n) => format!("for anyone with it, used {n} times"),
         };
-        format!("Works until {}, {who}", super::home::when(self.expires_ms))
+        format!("{who}, until {}", super::home::when(self.expires_ms))
+    }
+
+    /// What names it in the list: its maker's name, else a short id.
+    fn label(&self) -> String {
+        if self.name.is_empty() {
+            format!("Link {:04X}", self.id & 0xFFFF)
+        } else {
+            self.name.clone()
+        }
     }
 }
 
@@ -587,6 +598,7 @@ pub(super) fn ContactsCard(
     // The new contact link's lifetime (minutes) and whether one person only.
     let lifetime = RwSignal::new(24 * 60u64);
     let once = RwSignal::new(true);
+    let link_name = RwSignal::new(String::new());
     super::popups::register_flag("add-contact", ".add-contact-wrap", adding_open);
     let selected = RwSignal::new(None::<String>);
     let nick = RwSignal::new(String::new());
@@ -663,7 +675,7 @@ pub(super) fn ContactsCard(
             let (minutes, one) = (lifetime.get_untracked(), once.get_untracked());
             let body = match id {
                 Some(id) => serde_json::json!({ "id": id }),
-                None => serde_json::json!({ "minutes": minutes, "once": one }),
+                None => serde_json::json!({ "minutes": minutes, "once": one, "name": link_name.get_untracked() }),
             }
             .to_string();
             match person_request("/contacts/code", Some(body)).await {
@@ -691,6 +703,7 @@ pub(super) fn ContactsCard(
                     } else if id.is_some() {
                         flash(message, "Copied that link again.".into());
                     } else {
+                        link_name.set(String::new());
                         let who = if one {
                             "Whoever uses it first becomes your contact"
                         } else {
@@ -822,6 +835,9 @@ pub(super) fn ContactsCard(
                                 "One person only"
                             </label>
                         </div>
+                        <label class="field" for="contact-link-name">"Name (optional)"</label>
+                        <input id="contact-link-name" placeholder="Who it is for" prop:value=move || link_name.get()
+                            on:input=move |ev| link_name.set(event_target_value(&ev)) />
                         <button id="copy-contact-link" class="btn" on:click=move |_| copy_link(None)>
                             <Icon name="link" small=true/>"Make and copy a new link"
                         </button>
@@ -838,7 +854,7 @@ pub(super) fn ContactsCard(
                                         let id = l.id;
                                         view! {
                                             <li class="contact-link-row row" data-id=id.to_string()>
-                                                <span class="small">{l.line()}</span>
+                                                <span class="small"><strong>{l.label()}</strong>" - "{l.line()}</span>
                                                 <button class="btn tiny outline copy-contact-link"
                                                     on:click=move |_| copy_link(Some(id))>"Copy"</button>
                                                 <button class="btn tiny outline cancel-contact-link"

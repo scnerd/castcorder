@@ -1066,3 +1066,20 @@ fn a_listed_link_is_copied_again_by_its_id() {
     assert!(a.contacts.code_by_id(mine, now).is_none());
     assert!(a.contacts.code_by_id(1, now).is_none());
 }
+
+/// A link can be named to tell it apart; a link past its lifetime drops off
+/// the list by itself.
+#[test]
+fn a_link_can_be_named_and_expired_ones_leave_the_list() {
+    let a = install("Ann", 72);
+    let now = crate::wall_ms();
+    a.contacts
+        .new_code_named(Terms::default(), "  For Bob ", now)
+        .unwrap();
+    a.contacts.new_code(now).unwrap();
+    let v = a.contacts.view(now);
+    let names: Vec<_> = v.links.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["", "For Bob"], "newest first");
+    let late = now + DEFAULT_CODE_TTL_MS + 1;
+    assert!(a.contacts.view(late).links.is_empty());
+}
