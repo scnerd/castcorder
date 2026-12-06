@@ -25,9 +25,24 @@ Subcommands:
   notes X.Y.Z             print the changelog entry for X.Y.Z (the release body)
   protocol [--base REF]   the wire golden file keeps every line of the last
                           release (or REF) unless PROTOCOL_VERSION went up
-  updater-manifest DIR --base-url URL --out FILE
+  updater-manifest DIR --base-url URL --out FILE [--beta VERSION]
                           Tauri's latest.json from the signed installers in DIR
-                          (release.yml, only once the signing key exists)
+                          (release.yml, only once the signing key exists); with
+                          --beta, a beta's manifest (no .msi, notes from
+                          [Unreleased])
+  beta-version [--stamp YYYYMMDDHHMM]
+                          the next beta's version: the workspace version with
+                          its patch number plus one, `-beta.<UTC stamp>`
+                          (beta.yml, docs/release.md "Beta track")
+  set-version VERSION     write a beta version to every copy, for a beta build
+                          only (never committed)
+  stale-betas --keep N    read release tags (one per line) and print the beta tags
+                          to delete: past the newest N, and older than the newest
+                          release (so every app on them has moved on to it)
+  promotion [--tag vX.Y.Z]
+                          the beta this release promotes: the newest beta tag
+                          in HEAD's history with only release files changed
+                          since; a warning, not a failure, when there is none
 """
 
 from __future__ import annotations
@@ -56,6 +71,7 @@ REPO_URL = "https://github.com/scnerd/castcorder"
 VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 # The dev stack's client: `--client <v>=/srv/client/<v>` and the bind mount's target.
 COMPOSE_RE = re.compile(r"(?<![\d.])(\d+\.\d+\.\d+)(?==/srv/client/)|(?<=/srv/client/)(\d+\.\d+\.\d+)")
+BETA_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-beta\.([1-9]\d*)$")
 HEADING_RE = re.compile(r"^## \[([^\]]+)\](?: - (\d{4}-\d{2}-\d{2}))?\s*$")
 UNRELEASED = "Unreleased"
 
@@ -297,6 +313,94 @@ def protocol(base: str | None) -> None:
 # installed from the .msi updates from the .msi, since the setup.exe would first uninstall
 # the MSI install and Windows asks to confirm that (cast-9y6r). The plain key, for
 # updaters that predate bundle types, stays the setup.exe.
+# ---------------------------------------------------------------------------
+# Beta track (docs/release.md)
+
+
+def beta_version(stamp: str) -> str:
+    """The beta of the next patch release: 0.1.3 -> 0.1.4-beta.202612060300. It sorts
+    after the release main carries and before the next one (semver pre-release)."""
+    major, minor, patch = parse_version(workspace_version())
+    version = f"{major}.{minor}.{patch + 1}-beta.{stamp}"
+    parse_beta(version)
+    return version
+
+
+def parse_beta(text: str) -> tuple[int, int, int, int]:
+    m = BETA_RE.match(text)
+    if not m:
+        raise ReleaseError(f"'{text}' is not a beta version (X.Y.Z-beta.N, digits only)")
+    return (int(m[1]), int(m[2]), int(m[3]), int(m[4]))
+
+
+def set_version(new: str) -> None:
+    parse_beta(new)
+    bump_copies(workspace_version(), new)
+
+
+def stale_betas(tags: list[str], keep: int) -> list[str]:
+    """Betas to delete: not among the newest `keep`, and older than the newest
+    release. A beta's client must stay served while a host may still be on it: an
+    app with betas turned off stays on its beta until a release passes it, and only
+    then does every app on that beta take the release."""
+    betas, releases = [], []
+    for tag in tags:
+        tag = tag.strip()
+        try:
+            betas.append((parse_beta(tag[1:]), tag))
+            continue
+        except ReleaseError:
+            pass
+        try:
+            releases.append(parse_version(tag[1:]))
+        except ReleaseError:
+            continue
+    if not releases:
+        return []
+    newest = max(releases)
+    betas.sort(reverse=True)
+    return [tag for v, tag in betas[keep:] if v[:3] <= newest]
+
+
+# What a release pull request changes (task release:prepare): a release that changes only
+# these since a beta ships that beta's code.
+RELEASE_FILES = {
+    "CHANGELOG.md",
+    "docker-compose.yml",
+    WORKSPACE.relative_to(ROOT).as_posix(),
+    TAURI_CONF.relative_to(ROOT).as_posix(),
+    WORKER.relative_to(ROOT).as_posix(),
+    *(lock.relative_to(ROOT).as_posix() for lock in LOCKS),
+}
+
+
+def promoted_beta(head: str = "HEAD") -> tuple[str | None, list[str]]:
+    """(the newest beta tag in `head`'s history, files changed since it other than
+    the release files); (None, []) when there is no beta."""
+    betas = []
+    for tag in git("tag", "--merged", head, "--list", "v*-beta.*").split():
+        try:
+            betas.append((parse_beta(tag[1:]), tag))
+        except ReleaseError:
+            continue
+    if not betas:
+        return None, []
+    tag = max(betas)[1]
+    changed = git("diff", "--name-only", tag, head).split()
+    return tag, sorted(f for f in changed if f not in RELEASE_FILES)
+
+
+def promotion() -> None:
+    tag, other = promoted_beta()
+    if tag is None:
+        print("::warning::promotion: no beta in this release's history; it ships untested code (docs/release.md, Beta track)")
+    elif other:
+        shown = ", ".join(other[:10]) + (f" and {len(other) - 10} more" if len(other) > 10 else "")
+        print(f"::warning::promotion: {len(other)} files changed since {tag}, the newest beta: {shown}. Build a beta of this code and test it first (docs/release.md, Beta track)")
+    else:
+        print(f"promotion: this release ships the code of {tag}")
+
+
 UPDATER_ARTIFACTS = {
     "windows-x86_64": "-setup.exe",
     "windows-x86_64-nsis": "-setup.exe",
@@ -307,12 +411,19 @@ UPDATER_ARTIFACTS = {
 }
 
 
-def updater_manifest(directory: Path, version: str, base_url: str, notes_text: str) -> dict:
+# Betas ship no .msi: the MSI bundler takes no `-beta` label, and an MSI install
+# never follows the beta track (updates.rs).
+BETA_SKIPS = {"windows-x86_64-msi"}
+
+
+def updater_manifest(directory: Path, version: str, base_url: str, notes_text: str, beta: bool = False) -> dict:
     """latest.json for Tauri's updater: each platform's artifact URL and the text of
     its .sig file. Every platform must be present, or no manifest at all."""
     files = {p.name for p in directory.iterdir() if p.is_file()}
     platforms = {}
     for key, suffix in UPDATER_ARTIFACTS.items():
+        if beta and key in BETA_SKIPS:
+            continue
         found = sorted(f for f in files if f.endswith(suffix) and f + ".sig" in files)
         if len(found) != 1:
             raise ReleaseError(f"updater: expected one signed *{suffix} for {key}, found {found}")
@@ -372,6 +483,14 @@ def main() -> int:
     p.add_argument("dir", type=Path)
     p.add_argument("--base-url", required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--beta", metavar="VERSION")
+    p = sub.add_parser("beta-version")
+    p.add_argument("--stamp", default=datetime.datetime.now(datetime.UTC).strftime("%Y%m%d%H%M"))
+    p = sub.add_parser("set-version")
+    p.add_argument("version")
+    sub.add_parser("promotion")
+    p = sub.add_parser("stale-betas")
+    p.add_argument("--keep", type=int, required=True)
     args = parser.parse_args()
     try:
         if args.cmd == "version":
@@ -384,6 +503,21 @@ def main() -> int:
             sys.stdout.write(notes(args.version))
         elif args.cmd == "protocol":
             protocol(args.base)
+        elif args.cmd == "updater-manifest" and args.beta:
+            parse_beta(args.beta)
+            text = notes(UNRELEASED).strip() or "A nightly beta: see the commits on main."
+            manifest = updater_manifest(args.dir, args.beta, args.base_url, text, beta=True)
+            write(args.out, json.dumps(manifest, indent=2) + "\n")
+            print(f"updater: wrote {args.out} for beta {args.beta} ({', '.join(manifest['platforms'])})")
+        elif args.cmd == "beta-version":
+            print(beta_version(args.stamp))
+        elif args.cmd == "set-version":
+            set_version(args.version)
+            print(f"release: every copy now says {args.version} (a beta build; do not commit this)")
+        elif args.cmd == "promotion":
+            promotion()
+        elif args.cmd == "stale-betas":
+            print("\n".join(stale_betas(sys.stdin.read().split(), args.keep)))
         elif args.cmd == "updater-manifest":
             version = workspace_version()
             manifest = updater_manifest(args.dir, version, args.base_url, notes(version))

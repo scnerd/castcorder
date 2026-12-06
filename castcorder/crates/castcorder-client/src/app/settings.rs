@@ -51,6 +51,10 @@ struct SettingsView {
     appear_offline: bool,
     #[serde(default)]
     contacts: usize,
+    /// Beta updates on or off; `None` where this app cannot take them
+    /// (docs/release.md, "Beta track"), which hides the choice.
+    #[serde(default)]
+    beta_updates: Option<bool>,
 }
 
 /// How a status row reads: fine, needs a look, or off.
@@ -163,6 +167,22 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
         spawn_local(async move {
             match home_request("POST", "/folder/open", Some(r#"{"library":true}"#.into())).await {
                 Ok(_) => message.set("Folder opened.".into()),
+                Err(e) => message.set(e),
+            }
+        })
+    };
+    let set_beta = move |on: bool| {
+        spawn_local(async move {
+            let body = serde_json::json!({ "on": on }).to_string();
+            match home_request("POST", "/settings/beta", Some(body)).await {
+                Ok(_) => {
+                    data.update(|d| d.beta_updates = Some(on));
+                    message.set(if on {
+                        "Beta updates on. Castcorder looks for one now.".into()
+                    } else {
+                        "Beta updates off. You get the next stable release.".into()
+                    });
+                }
                 Err(e) => message.set(e),
             }
         })
@@ -319,6 +339,18 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                     <span class="muted">{move || used().map(|u| format!("{u}% used")).unwrap_or_default()}</span>
                 </div>
             </section>
+            <Show when=move || data.get().beta_updates.is_some()>
+                <section id="settings-updates" class="settings-card" aria-labelledby="h-updates">
+                    <h2 id="h-updates">"Updates"</h2>
+                    <label class="settings-line start">
+                        <input id="beta-updates" type="checkbox"
+                            prop:checked=move || data.get().beta_updates == Some(true)
+                            on:change=move |ev| set_beta(event_target_checked(&ev))/>
+                        <span class="settings-key">"Beta updates"</span>
+                    </label>
+                    <span class="small muted">"Get the newest changes as soon as they are built, about once a day, before they reach a stable release. A beta can have problems a release would not, so turn this off before an important recording. Turning it off keeps this version until the next stable release passes it."</span>
+                </section>
+            </Show>
             <section id="settings-connection" class="settings-card" aria-labelledby="h-connection">
                 <h2 id="h-connection">"Connection"</h2>
                 {reach}

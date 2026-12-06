@@ -120,6 +120,10 @@ _Avoid_: Channel, tunnel, sync session
 A published version of Castcorder, `vX.Y.Z`: the installers, and the browser client served at `/v/X.Y.Z/` for as long as that version is supported, which the call links of its hosts pin. Its wire encodings are frozen: a later release changes them only with a new protocol version.
 _Avoid_: Build, deploy, drop
 
+**Beta**:
+A nightly build of `main` published as a GitHub pre-release, `vX.Y.Z-beta.<UTC stamp>`, where `X.Y.Z` is the next patch release; it sorts after the last release and before the next. Only apps with Beta updates on in Settings take it. Its client is served at its own `/v/<version>/` until a release passes it. A release should promote a beta: ship its code with only the version and the changelog changed.
+_Avoid_: Nightly, canary, preview
+
 **Invite**:
 A contact's request that you join a room now. It carries the room's call link and its sender, and the room's normal join rules still apply.
 _Avoid_: Ring, page, notification
