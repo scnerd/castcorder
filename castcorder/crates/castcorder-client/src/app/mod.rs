@@ -320,6 +320,29 @@ fn stale(epoch: u32) -> bool {
     JOIN_EPOCH.get() != epoch
 }
 
+/// Put `text` on the clipboard; whether it worked (the browser can refuse:
+/// no permission, or a page that is not secure).
+async fn copy_text(text: &str) -> bool {
+    let clip = get(&window().navigator(), "clipboard");
+    let p = match call(&clip, "writeText", &[&JsValue::from_str(text)]) {
+        Ok(p) => p,
+        Err(e) => {
+            warn!(error = %describe(&e), "copy failed");
+            return false;
+        }
+    };
+    let Ok(p) = p.dyn_into::<Promise>() else {
+        return false;
+    };
+    match wasm_bindgen_futures::JsFuture::from(p).await {
+        Ok(_) => true,
+        Err(e) => {
+            warn!(error = %describe(&e), "copy failed");
+            false
+        }
+    }
+}
+
 /// Discard a promise without leaving an unhandled rejection: a failure is
 /// logged as a warning.
 fn quiet(p: Result<impl Into<JsValue>, JsValue>, what: &'static str) {

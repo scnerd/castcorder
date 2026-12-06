@@ -197,6 +197,9 @@ struct Code {
     /// request is accepted, anyone else's refused.
     #[serde(default)]
     for_person: Option<String>,
+    /// What its maker called it, to tell links apart (may be empty).
+    #[serde(default)]
+    name: String,
 }
 
 /// A contact code this install made, as the home lists it (cast-ek4).
@@ -212,6 +215,8 @@ pub struct CodeView {
     pub once: bool,
     /// How many installs used it.
     pub used: usize,
+    /// What its maker called it (empty: none).
+    pub name: String,
 }
 
 /// Using someone's contact code, as the home shows it.
@@ -377,6 +382,7 @@ impl Contacts {
                     expires_ms: c.expires_ms,
                     once: c.once,
                     used: c.used_by.len(),
+                    name: c.name.clone(),
                 })
                 .collect(),
             adding: g.adding.clone(),
@@ -521,8 +527,37 @@ impl Contacts {
 
     /// Make a contact code on the maker's `terms` (cast-ek4).
     pub fn new_code_with(&self, terms: Terms, now_ms: u64) -> io::Result<ContactCode> {
+        self.new_code_named(terms, "", now_ms)
+    }
+
+    /// Make a contact code on `terms` that its maker called `name`.
+    pub fn new_code_named(&self, terms: Terms, name: &str, now_ms: u64) -> io::Result<ContactCode> {
         let ttl = terms.ttl_ms.clamp(MIN_CODE_TTL_MS, MAX_CODE_TTL_MS);
-        self.make_code(None, now_ms + ttl, terms.once, now_ms)
+        let code = self.make_code(None, now_ms + ttl, terms.once, now_ms)?;
+        let name = crate::http::clean_label(name);
+        if !name.is_empty() {
+            let mut g = self.lock();
+            let secret = code.secret;
+            if let Some(c) = g.saved.codes.iter_mut().find(|c| c.secret == secret) {
+                c.name = name;
+            }
+            g.save()?;
+        }
+        Ok(code)
+    }
+
+    /// The contact code `id` (of a link the page lists), to copy it again.
+    pub fn code_by_id(&self, id: u64, now_ms: u64) -> Option<ContactCode> {
+        let mut g = self.lock();
+        g.expire(now_ms);
+        g.saved
+            .codes
+            .iter()
+            .find(|c| c.id == id && c.for_person.is_none())
+            .map(|c| ContactCode {
+                host: self.host.id(),
+                secret: c.secret,
+            })
     }
 
     /// Stop the contact code `id` working.
@@ -566,6 +601,7 @@ impl Contacts {
             once,
             used_by: Vec::new(),
             for_person,
+            name: String::new(),
         });
         g.save()?;
         Ok(ContactCode {

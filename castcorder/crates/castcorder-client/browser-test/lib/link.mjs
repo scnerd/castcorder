@@ -12,7 +12,9 @@ export async function lobbyLinkChecks(A) {
   const shown = await waitFor(async () => (await lobby.textContent()) || '', 'the lobby shows a call link', 15000);
   check(shown === HTTPS_LINK_OF(), 'the host machine\'s lobby shows the host\'s https link (' + shown + ')');
   await A.locator('.lobby [data-copy-link]').click();
-  check((await A.locator('.lobby [data-copy-link]').textContent()).includes('Copied'), 'Copy in the lobby answers Copied');
+  // The label changes once the clipboard write is done, not on the click.
+  await waitFor(async () => (await A.locator('.lobby [data-copy-link]').textContent()).includes('Copied') || null, 'Copy in the lobby answers Copied', 5000);
+  check(true, 'Copy in the lobby answers Copied');
   if (ctx.MODE !== 'firefox') {
     const clip = await A.evaluate(() => navigator.clipboard.readText());
     check(clip === HTTPS_LINK_OF(), 'the lobby Copy puts the link on the clipboard');

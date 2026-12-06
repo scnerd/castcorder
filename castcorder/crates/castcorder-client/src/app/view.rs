@@ -152,25 +152,22 @@ fn call_link(ui: Ui) -> String {
 /// page knows no link at all).
 #[component]
 fn LinkBar(ui: Ui, id: &'static str) -> impl IntoView {
-    let copied = RwSignal::new(false);
+    // 0: idle, 1: copied, 2: the browser refused.
+    let copied = RwSignal::new(0u8);
     let copy = move |_| {
-        let clip = get(&window().navigator(), "clipboard");
-        quiet(
-            call(&clip, "writeText", &[&JsValue::from_str(&call_link(ui))]),
-            "copy call link",
-        );
-        copied.set(true);
         spawn_local(async move {
+            let ok = copy_text(&call_link(ui)).await;
+            copied.set(if ok { 1 } else { 2 });
             crate::mailbox::sleep_ms(2000).await;
-            copied.set(false);
+            copied.set(0);
         });
     };
     view! {
         <div class="linkbar" hidden=move || call_link(ui).is_empty()>
             <span class="small muted">"Call link"</span>
             <code id=id title="The link guests open to join this call">{move || call_link(ui)}</code>
-            <button class="btn tiny" data-copy-link on:click=copy>
-                <Icon name="link" small=true/>{move || if copied.get() { "Copied" } else { "Copy" }}</button>
+            <button class="btn tiny" data-copy-link data-state=move || copied.get().to_string() on:click=copy>
+                <Icon name="link" small=true/>{move || match copied.get() { 1 => "Copied", 2 => "Could not copy", _ => "Copy" }}</button>
         </div>
     }
 }

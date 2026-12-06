@@ -551,13 +551,10 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
     };
     let copied = RwSignal::new(String::new());
     let copy = move |room: String, link: String| {
-        let clip = get(&window().navigator(), "clipboard");
-        quiet(
-            call(&clip, "writeText", &[&JsValue::from_str(&link)]),
-            "copy call link",
-        );
-        copied.set(room);
         spawn_local(async move {
+            let ok = copy_text(&link).await;
+            // "!room" when the browser refused.
+            copied.set(if ok { room } else { format!("!{room}") });
             crate::mailbox::sleep_ms(2000).await;
             copied.set(String::new());
         });
@@ -939,7 +936,16 @@ fn room_card(
                     <a class="btn primary join-room" href=format!("/?room={}", name)>"Join"</a>
                     <button class="btn icon copy-room-link" title="Copy the call link" on:click=move |_| copy(n1.clone(), l1.clone())>
                         <Icon name="link" small=true/>
-                        <span class="sr-only">{let n = name.clone(); move || if copied.get() == n { "Copied" } else { "Copy link" }}</span>
+                        {let n = name.clone(); move || {
+                            let c = copied.get();
+                            if c == n {
+                                view! { <span class="copy-state">"Copied"</span> }.into_any()
+                            } else if c.strip_prefix('!') == Some(n.as_str()) {
+                                view! { <span class="copy-state bad">"Could not copy"</span> }.into_any()
+                            } else {
+                                view! { <span class="sr-only">"Copy link"</span> }.into_any()
+                            }
+                        }}
                     </button>
                     <details class="room-menu" data-popup node_ref=menu>
                         <summary class="btn icon" title="More for this room" aria-label="More for this room">"..."</summary>
