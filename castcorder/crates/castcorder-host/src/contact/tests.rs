@@ -1046,3 +1046,32 @@ fn a_contact_request_is_tried_again_while_the_other_install_is_briefly_unreachab
     );
     assert!(matches!(r, Err(w) if w.contains("host_offline")));
 }
+
+/// Copying the contact link again hands back the unused one already made on
+/// the same terms, so the list of links that still work does not fill with
+/// twins; different terms, or a used link, make a new one.
+#[test]
+fn copying_the_link_again_reuses_the_unused_one() {
+    let (a, b) = (install("Ann", 70), install("Bob", 71));
+    let now = crate::wall_ms();
+    let first = a.contacts.new_code(now).unwrap();
+    let again = a.contacts.new_code(now + 60_000).unwrap();
+    assert_eq!(first.secret_text(), again.secret_text());
+    assert_eq!(a.contacts.view(now + 60_000).links.len(), 1);
+    // Other terms are a different link.
+    let open = Terms {
+        ttl_ms: DEFAULT_CODE_TTL_MS,
+        once: false,
+    };
+    let anyone = a.contacts.new_code_with(open, now).unwrap();
+    assert_ne!(first.secret_text(), anyone.secret_text());
+    assert_eq!(a.contacts.view(now).links.len(), 2);
+    // Once used, the next copy is a fresh link.
+    let got = a.contacts.answer(
+        &ask(&first, &b.host, Some(b.persons.cert()), now + 1),
+        now + 1,
+    );
+    assert!(matches!(got, ContactAnswer::Accepted(_)), "{got:?}");
+    let next = a.contacts.new_code(now + 2).unwrap();
+    assert_ne!(first.secret_text(), next.secret_text());
+}

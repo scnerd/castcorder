@@ -818,7 +818,7 @@ pub(super) fn ContactsCard(
                             </For>
                         </ul>
                         <Show when=move || !data.with(|v| v.links.is_empty())>
-                            <span class="small muted">"Your links that still work"</span>
+                            <span class="small muted">{move || format!("Your links that still work ({})", data.with(|v| v.links.len()))}</span>
                             <ul id="contact-links" class="list">
                                 <For each=move || data.get().links key=|l| (l.id, l.used) let:l>
                                     {
