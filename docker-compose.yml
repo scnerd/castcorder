@@ -13,7 +13,7 @@ services:
       - --stun
       - 0.0.0.0:3479
       - --client
-      - 0.1.2=/srv/client/0.1.2
+      - 0.1.3=/srv/client/0.1.3
       # Guests' browsers are told stun:<this name>:3479.
       - --public-host
       - localhost
@@ -37,7 +37,7 @@ services:
     volumes:
       - type: bind
         source: ./castcorder/crates/castcorder-client/${CLIENT_DIST:-dist}
-        target: /srv/client/0.1.2
+        target: /srv/client/0.1.3
         read_only: true
       - type: volume
         source: rendezvous-data

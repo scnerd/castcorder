@@ -14,6 +14,21 @@ moves them under the new version (docs/release.md).
   newest changes before they reach a release. Off by default; turning it off keeps your version
   until the next release passes it. Not offered for MSI installs.
 
+## [0.1.3] - 2026-12-06
+
+### Fixed
+
+- A guest's finished track is no longer filed under the previous call when the producer starts a
+  new call just as the take stops. The guest's page now decides which call a track belongs to
+  when it sends it.
+
+### Changed
+
+- Add a contact always makes a new link with the settings you chose ("Make and copy a new
+  link"). Each pending link has its own Copy and Cancel, and the list shows how many are open.
+- Copy buttons (room link, call link, contact link) say Copied or Could not copy once the
+  clipboard has answered, and buttons show hover, pressed and keyboard-focus states.
+
 ## [0.1.2] - 2026-12-05
 
 ### Fixed
@@ -130,4 +145,5 @@ hands the files to the host.
 [0.1.0]: https://github.com/scnerd/castcorder/releases/tag/v0.1.0
 [0.1.1]: https://github.com/scnerd/castcorder/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/scnerd/castcorder/compare/v0.1.1...v0.1.2
-[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.2...HEAD
+[0.1.3]: https://github.com/scnerd/castcorder/compare/v0.1.2...v0.1.3
+[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.3...HEAD
