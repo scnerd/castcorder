@@ -68,6 +68,20 @@ pub fn tray_room_label(r: &TrayRoom) -> String {
     }
 }
 
+/// The rooms the tray lists: the host's rooms without the archived ones, which
+/// the home's Rooms list also hides until shown (cast-66n).
+pub fn tray_rooms_of(views: Vec<castcorder_host::RoomView>) -> Vec<TrayRoom> {
+    views
+        .into_iter()
+        .filter(|v| !v.archived)
+        .map(|v| TrayRoom {
+            name: v.name,
+            live: v.live,
+            linked: v.link.is_some(),
+        })
+        .collect()
+}
+
 /// The room a tray menu item id (`room_copy:<name>`) copies, if it is one.
 pub fn tray_room_of(id: &str) -> Option<&str> {
     id.strip_prefix("room_copy:")
@@ -386,16 +400,7 @@ impl HostControl {
         };
         running
             .as_ref()
-            .map(|r| {
-                r.rooms()
-                    .into_iter()
-                    .map(|v| TrayRoom {
-                        name: v.name,
-                        live: v.live,
-                        linked: v.link.is_some(),
-                    })
-                    .collect()
-            })
+            .map(|r| tray_rooms_of(r.rooms()))
             .unwrap_or_default()
     }
 
@@ -547,6 +552,30 @@ mod tests {
         );
         assert_eq!(tray_room_of("room_copy:Late show"), Some("Late show"));
         assert_eq!(tray_room_of("copy_link"), None);
+    }
+
+    #[test]
+    fn the_rooms_menu_leaves_out_archived_rooms() {
+        let view = |name: &str, archived| castcorder_host::RoomView {
+            name: name.into(),
+            title: name.into(),
+            archived,
+            link: None,
+            open: false,
+            locked: false,
+            password: false,
+            live: false,
+            current: None,
+            calls: vec![],
+            default: false,
+            persons: vec![],
+            producers: vec![],
+            devices: vec![],
+            waiting: vec![],
+        };
+        let rooms = tray_rooms_of(vec![view("a", false), view("old", true), view("b", false)]);
+        let names: Vec<_> = rooms.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
     }
 
     #[test]
