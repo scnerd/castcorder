@@ -847,48 +847,105 @@ fn resolve_udp(hostport: &str) -> Option<SocketAddr> {
     all.iter().find(|a| a.is_ipv4()).or(all.first()).copied()
 }
 
-/// Open one guest's offer and produce the sealed answer (or `None` if it
-/// cannot be opened, so no answer can be sealed either, or if it is a
-/// presence ping that gets no answer).
-/// Open a guest's sealed offer and answer it, sealed; `None`: unanswerable
-/// (it could not be opened, or only a contact is answered and this is not
-/// one). Commands for the call thread go to `ask`.
+/// What answers a sealed offer. The rendezvous mailbox and the LAN
+/// listener's `POST /mailbox` (castcorder-host `lan`) share it, so an offer
+/// is decided the same way whichever way it came: the LAN changes the route,
+/// never what a device may do.
+pub(crate) struct Answerer<'a> {
+    /// The host key the offer is sealed to.
+    pub key: &'a castcorder_link::HostKey,
+    /// Every room's call secret.
+    pub secret: &'a SharedSecrets,
+    /// Link requests.
+    pub persons: &'a crate::person::Persons,
+    /// Contact requests, presence pings and contact links.
+    pub contacts: &'a crate::contact::Contacts,
+}
+
+impl Config {
+    /// What answers this host's sealed offers.
+    pub(crate) fn answerer(&self) -> Answerer<'_> {
+        Answerer {
+            key: &self.key,
+            secret: &self.secret,
+            persons: &self.persons,
+            contacts: &self.contacts,
+        }
+    }
+}
+
+/// How a sealed offer was answered.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answered {
+    /// The sealed answer (base64url).
+    Sealed(String),
+    /// Opened, but nothing is told back: only a contact's install is
+    /// answered (a presence ping, a contact link).
+    Silent,
+    /// Not sealed to this host's key (or not an offer): nothing can be
+    /// sealed back.
+    NotMine,
+}
+
+/// Open one guest's sealed offer and answer it, sealed; `None`:
+/// unanswerable (see [`Answered`]). Commands for the call thread go to `ask`.
 pub(crate) fn answer(
     cfg: &Config,
     ask: &mut dyn FnMut(Command) -> bool,
     from: u64,
     sealed: &str,
 ) -> Option<String> {
-    let Some((plain, reply)) = unb64(sealed).and_then(|s| cfg.key.open_offer(&s).ok()) else {
+    match answer_offer(&cfg.answerer(), ask, from, sealed) {
+        Answered::Sealed(s) => Some(s),
+        Answered::Silent | Answered::NotMine => None,
+    }
+}
+
+/// [`answer`], for any route: what `a` makes of the sealed offer `sealed`
+/// from connection `from` (a rendezvous guest connection, or a LAN one).
+pub(crate) fn answer_offer(
+    a: &Answerer<'_>,
+    ask: &mut dyn FnMut(Command) -> bool,
+    from: u64,
+    sealed: &str,
+) -> Answered {
+    let Some((plain, reply)) = unb64(sealed.trim()).and_then(|s| a.key.open_offer(&s).ok()) else {
         warn!(
             guest_conn = from,
             "offer could not be opened with the host key; ignored"
         );
-        return None;
+        return Answered::NotMine;
     };
     // This host's own reachability self-check (castcorder-host `reach`).
-    if let Some(a) = crate::reach::answer(&plain) {
-        return Some(b64(&reply.seal(to_json(&a).as_bytes())));
+    if let Some(r) = crate::reach::answer(&plain) {
+        return Answered::Sealed(b64(&reply.seal(to_json(&r).as_bytes())));
     }
+    let secrets = match a.secret.lock() {
+        Ok(s) => s.clone(),
+        Err(p) => p.into_inner().clone(),
+    };
     let parsed =
-        serde_json::from_slice::<OfferPlain>(&plain).map(|o| (cfg.secrets().room_of(&o.secret), o));
+        serde_json::from_slice::<OfferPlain>(&plain).map(|o| (secrets.room_of(&o.secret), o));
     let result = match parsed {
         Err(e) => AnswerPlain::Rejected(format!("bad offer: {e}")),
         // A link request needs no call secret: the link code is its own.
-        Ok((_, o)) if o.link.is_some() => {
-            AnswerPlain::Link(cfg.persons.answer(&o, crate::wall_ms()))
-        }
+        Ok((_, o)) if o.link.is_some() => AnswerPlain::Link(a.persons.answer(&o, crate::wall_ms())),
         // A presence ping: only a contact's install is answered, and anyone
         // else hears nothing at all (castcorder-host `presence`).
         Ok((_, o)) if o.presence.is_some() => {
-            AnswerPlain::Presence(cfg.contacts.answer_presence(&o, crate::wall_ms())?)
+            let Some(p) = a.contacts.answer_presence(&o, crate::wall_ms()) else {
+                return Answered::Silent;
+            };
+            AnswerPlain::Presence(p)
         }
         // A contact link: like a presence ping, only a contact's install is
         // answered (castcorder-host `contact_link`), then the host thread
         // accepts it as a sync-only connection.
         Ok((_, o)) if o.contact_link => {
-            let peer = cfg.contacts.answer_link(&o, crate::wall_ms())?;
-            info!(guest_conn = from, device = %peer.device, person = %peer.person, "contact link offer through the rendezvous");
+            let Some(peer) = a.contacts.answer_link(&o, crate::wall_ms()) else {
+                return Answered::Silent;
+            };
+            info!(guest_conn = from, device = %peer.device, person = %peer.person, "contact link offer");
             let (reply_tx, rx) = mpsc::channel();
             let sent = ask(Command::ContactLink {
                 peer,
@@ -907,7 +964,7 @@ pub(crate) fn answer(
         // A contact request needs no call secret either: the contact code
         // is its own.
         Ok((_, o)) if o.contact.is_some() => {
-            AnswerPlain::Contact(cfg.contacts.answer(&o, crate::wall_ms()))
+            AnswerPlain::Contact(a.contacts.answer(&o, crate::wall_ms()))
         }
         // A status query needs no call secret: the host answers for the
         // rooms the device's key was in, so a regenerated link still works.
@@ -920,7 +977,7 @@ pub(crate) fn answer(
                 proof: o.proof,
                 cert: o.cert,
                 nonce: o.sdp,
-                audience: cfg.key.id().encode(),
+                audience: a.key.id().encode(),
                 reply: reply_tx,
             });
             match sent
@@ -944,7 +1001,7 @@ pub(crate) fn answer(
         // any room decision, with this host's id as its audience.
         Ok((Some(room), o)) => {
             let name = crate::http::clean_name(&o.name);
-            info!(guest_conn = from, name = %name, room = %room, "offer through the rendezvous");
+            info!(guest_conn = from, name = %name, room = %room, "offer through the mailbox");
             let (reply_tx, rx) = mpsc::channel();
             let sent = ask(Command::Offer {
                 room: Some(room),
@@ -954,7 +1011,7 @@ pub(crate) fn answer(
                 password: o.password,
                 proof: o.proof,
                 cert: o.cert,
-                audience: cfg.key.id().encode(),
+                audience: a.key.id().encode(),
                 at_host: false,
                 sync_only: o.sync_only,
                 call: o.call,
@@ -970,7 +1027,7 @@ pub(crate) fn answer(
             }
         }
     };
-    Some(b64(&reply.seal(to_json(&result).as_bytes())))
+    Answered::Sealed(b64(&reply.seal(to_json(&result).as_bytes())))
 }
 
 #[cfg(test)]

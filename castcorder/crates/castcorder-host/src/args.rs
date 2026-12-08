@@ -10,7 +10,7 @@ use crate::Config;
 pub const USAGE: &str = "--dist DIR [--library DIR] [--room NAME] [--idle-gap MINUTES] [--bind IP] \
 [--port N] [--http-port N] [--udp-port N] [--advertise IP]... [--rendezvous URL|off] [--relay-only] [--bandwidth-cap KBPS] \
 [--participate [DEVICE]] [--name NAME] [--keep-wav true|false] [--align resample|offset-only|off] [--aligned-format flac|wav] [--open] \
-[--record-video true|false] [--transcribe MODEL|off]";
+[--record-video true|false] [--transcribe MODEL|off] [--lan-discovery true|false]";
 
 impl Config {
     /// Apply the host flags in `args` (see [`USAGE`]) to this config, in
@@ -72,6 +72,7 @@ impl Config {
                     )
                 }
                 "--open" => a.open = true,
+                "--lan-discovery" => a.lan_discovery = flag_bool(value()?, "--lan-discovery")?,
                 "--record-video" => a.record_video = Some(flag_bool(value()?, "--record-video")?),
                 "--participate" => {
                     if !crate::NATIVE_CAPTURE {

@@ -122,6 +122,9 @@ pub struct Traffic {
     pub sent: u64,
     /// Of those, how many were answered.
     pub answered: u64,
+    /// Of those answered, how many straight on the LAN, without the
+    /// rendezvous (castcorder-host `lan`).
+    pub lan: u64,
     /// Pings received from other installs (answered or not).
     pub received: u64,
 }
@@ -171,6 +174,11 @@ impl Board {
     /// A ping of ours was answered.
     pub fn answered(&mut self) {
         self.traffic.answered += 1;
+    }
+
+    /// That answer came straight on the LAN.
+    pub fn answered_on_lan(&mut self) {
+        self.traffic.lan += 1;
     }
 
     /// A ping came in.
@@ -407,9 +415,16 @@ fn send(
             if person == contacts.own_person() && !leaving {
                 me.sync = Some(contacts.snapshot());
             }
+            let mut route = None;
             let r = ping(&me, &to, crate::wall_ms(), &mut |sealed| {
-                crate::rendezvous::exchange_within(&base, &to, sealed, wait)
+                let (answer, via) =
+                    crate::lan::exchange_route(contacts.lan(), Some(&base), &to, sealed, wait)?;
+                route = Some(via);
+                Ok(answer)
             });
+            if r.is_ok() && route == Some(crate::lan::Route::Lan) {
+                contacts.presence_on_lan();
+            }
             let device = device_id(&to.0);
             match &r {
                 Ok(_) => debug!(device = %to.short(), leaving, "presence: online"),
@@ -454,11 +469,12 @@ pub fn tell_leaving_person(
             let mut me = contacts.me();
             me.revoked.push(revocation.clone());
             let base = base.to_string();
+            let lan = contacts.lan().clone();
             thread::Builder::new()
                 .name("leaving-person".into())
                 .spawn(move || {
                     let r = ping(&me, &to, crate::wall_ms(), &mut |sealed| {
-                        crate::rendezvous::exchange_within(&base, &to, sealed, wait)
+                        crate::lan::exchange(&lan, Some(&base), &to, sealed, wait)
                     });
                     debug!(device = %to.short(), answered = r.is_ok(), "told an install of the person this one leaves");
                 })
@@ -499,6 +515,7 @@ pub fn spawn(
                     info!(
                         sent = t.sent,
                         answered = t.answered,
+                        lan = t.lan,
                         received = t.received,
                         since_ms = t.since_ms,
                         "presence traffic"

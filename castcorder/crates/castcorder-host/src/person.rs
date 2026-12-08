@@ -966,12 +966,40 @@ pub fn lan_post(
     content_type: &str,
     body: &str,
 ) -> Result<(u16, String), String> {
+    lan_post_within(
+        base,
+        path,
+        content_type,
+        body,
+        None,
+        Duration::from_secs(20),
+    )
+}
+
+/// [`lan_post`], connecting within `connect` (the system's own timeout when
+/// `None`) and waiting at most `wait` for each read: a peer found on the LAN
+/// that has since left must not hold up the way through the rendezvous.
+pub fn lan_post_within(
+    base: &str,
+    path: &str,
+    content_type: &str,
+    body: &str,
+    connect: Option<Duration>,
+    wait: Duration,
+) -> Result<(u16, String), String> {
     let rest = base
         .strip_prefix("https://")
         .ok_or("a LAN link must start with https://")?;
     let authority = rest.split('/').next().unwrap_or_default();
-    let tcp = TcpStream::connect(authority).map_err(|e| format!("{authority}: {e}"))?;
-    tcp.set_read_timeout(Some(Duration::from_secs(20)))
+    let tcp = match connect {
+        None => TcpStream::connect(authority),
+        Some(t) => authority
+            .parse::<std::net::SocketAddr>()
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
+            .and_then(|a| TcpStream::connect_timeout(&a, t)),
+    }
+    .map_err(|e| format!("{authority}: {e}"))?;
+    tcp.set_read_timeout(Some(wait.max(Duration::from_millis(1))))
         .map_err(|e| e.to_string())?;
     let host = authority
         .rsplit_once(':')

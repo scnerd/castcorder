@@ -301,6 +301,9 @@ pub struct Contacts {
     host: Arc<HostKey>,
     timing: Timing,
     presence_on: Arc<AtomicBool>,
+    /// The installs heard on the LAN: offers to them skip the rendezvous
+    /// (castcorder-host `lan`).
+    lan: crate::lan::Peers,
 }
 
 impl Contacts {
@@ -338,6 +341,7 @@ impl Contacts {
             persons,
             host: Arc::new(HostKey::from_secret(host.secret())),
             timing: Timing::default(),
+            lan: crate::lan::Peers::default(),
             presence_on: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -649,6 +653,17 @@ impl Contacts {
         self
     }
 
+    /// The installs heard on the LAN (castcorder-host `lan`).
+    pub fn lan(&self) -> &crate::lan::Peers {
+        &self.lan
+    }
+
+    /// Whether this install appears offline (it then announces nothing on
+    /// the LAN either).
+    pub fn appears_offline(&self) -> bool {
+        self.lock().saved.appear_offline
+    }
+
     /// Presence's timing.
     pub fn timing(&self) -> Timing {
         self.timing
@@ -794,6 +809,11 @@ impl Contacts {
                 Some((castcorder_link::HostId(*keys.get(&d)?), person))
             })
             .collect()
+    }
+
+    /// A ping of ours was answered straight on the LAN.
+    pub fn presence_on_lan(&self) {
+        self.lock().board.answered_on_lan();
     }
 
     /// What a ping to `device` (of `person`) brought back at `now_ms`.

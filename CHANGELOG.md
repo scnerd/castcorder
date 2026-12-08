@@ -13,6 +13,9 @@ moves them under the new version (docs/release.md).
 - Beta updates. Turn on Settings > Updates > Beta updates to get each night's build of the
   newest changes before they reach a release. Off by default; turning it off keeps your version
   until the next release passes it. Not offered for MSI installs.
+- Installs on the same network find each other (standard multicast DNS, no name lookups) and send
+  contact presence and contact-link setup straight to each other instead of through the
+  rendezvous. Being on the LAN grants nothing extra; it only changes the route.
 
 ## [0.1.3] - 2026-12-06
 

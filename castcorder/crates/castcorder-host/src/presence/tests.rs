@@ -148,6 +148,7 @@ fn pings_are_counted_and_leaving_goes_to_those_online_once() {
             since_ms: T0,
             sent: 3,
             answered: 1,
+            lan: 0,
             received: 2,
         }
     );

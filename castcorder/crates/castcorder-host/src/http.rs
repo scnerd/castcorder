@@ -97,6 +97,9 @@ pub struct App {
     /// This host's id (castcorder-link `HostId`, encoded): the audience
     /// offers are signed for.
     pub host_id: String,
+    /// The host key, to open sealed offers sent straight to this install on
+    /// the LAN (`POST /mailbox`, castcorder-host `lan`).
+    pub host_key: Arc<castcorder_link::HostKey>,
     /// The host's own participant (`/native`).
     pub native: Arc<crate::participant::NativeCtl>,
     /// The library (`/folder/open`, `/rooms`).
@@ -634,10 +637,12 @@ fn exchange(mut stream: impl Read + Write, app: &App, producer: bool) -> io::Res
     }
     let reason = match resp.status {
         200 => "OK",
+        204 => "No Content",
         400 => "Bad Request",
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        421 => "Misdirected Request",
         503 => "Service Unavailable",
         _ => "Error",
     };
@@ -996,6 +1001,42 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     body: sealed.into_bytes(),
                 },
                 None => text(400, "not a sealed link request for this host"),
+            }
+        }
+        // Any sealed offer another install would send through the rendezvous
+        // mailbox, sent straight here because it found this one on the LAN
+        // (castcorder-host `lan`). The rendezvous's own handler answers it,
+        // so it may do exactly what it could through the rendezvous: the
+        // LAN is a route, never a permission. Nothing told back (only a
+        // contact's install is answered) is 204; an offer this host cannot
+        // open is 421, so the sender tries the rendezvous instead.
+        ("POST", "/mailbox") => {
+            let answerer = crate::rendezvous::Answerer {
+                key: &app.host_key,
+                secret: &app.call_links.secrets,
+                persons: &app.persons,
+                contacts: &app.contacts,
+            };
+            let mut send = |c: Command| app.tx.lock().is_ok_and(|tx| tx.send(c).is_ok());
+            match crate::rendezvous::answer_offer(
+                &answerer,
+                &mut send,
+                0,
+                &String::from_utf8_lossy(&req.body),
+            ) {
+                crate::rendezvous::Answered::Sealed(sealed) => Response {
+                    status: 200,
+                    content_type: "text/plain",
+                    body: sealed.into_bytes(),
+                },
+                crate::rendezvous::Answered::Silent => Response {
+                    status: 204,
+                    content_type: "text/plain",
+                    body: Vec::new(),
+                },
+                crate::rendezvous::Answered::NotMine => {
+                    text(421, "not a sealed offer for this host")
+                }
             }
         }
         // A sealed contact request, on any listener (castcorder-host `contact`).
@@ -1522,6 +1563,7 @@ mod tests {
             tx: Mutex::new(tx.clone()),
             dist: std::env::temp_dir(),
             host_id: "h".into(),
+            host_key: Arc::new(castcorder_link::HostKey::from_secret([4; 32])),
             native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
             library: std::env::temp_dir(),
             call_links: test_links(),
@@ -1604,6 +1646,7 @@ mod tests {
             tx: Mutex::new(tx.clone()),
             dist: std::env::temp_dir(),
             host_id: "h".into(),
+            host_key: Arc::new(castcorder_link::HostKey::from_secret([4; 32])),
             native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
             library: std::env::temp_dir(),
             call_links: links,
@@ -1683,6 +1726,7 @@ mod tests {
             tx: Mutex::new(tx.clone()),
             dist: std::env::temp_dir(),
             host_id: "h".into(),
+            host_key: Arc::new(castcorder_link::HostKey::from_secret([4; 32])),
             native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
             library: std::env::temp_dir(),
             call_links: test_links(),
@@ -1765,6 +1809,7 @@ mod tests {
             tx: Mutex::new(tx.clone()),
             dist: std::env::temp_dir(),
             host_id: "h".into(),
+            host_key: Arc::new(castcorder_link::HostKey::from_secret([4; 32])),
             native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
             library: library.clone(),
             call_links: links,
@@ -1819,6 +1864,7 @@ mod tests {
             tx: Mutex::new(tx.clone()),
             dist: std::env::temp_dir(),
             host_id: "h".into(),
+            host_key: Arc::new(castcorder_link::HostKey::from_secret([4; 32])),
             native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
             library: library.clone(),
             call_links: test_links(),
@@ -1852,6 +1898,7 @@ mod tests {
             tx: Mutex::new(tx.clone()),
             dist: std::env::temp_dir(),
             host_id: "h".into(),
+            host_key: Arc::new(castcorder_link::HostKey::from_secret([4; 32])),
             native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
             library: std::env::temp_dir(),
             call_links: test_links(),
@@ -1895,6 +1942,7 @@ mod tests {
             tx: Mutex::new(tx.clone()),
             dist: std::env::temp_dir(),
             host_id: host_id.clone(),
+            host_key: Arc::new(castcorder_link::HostKey::from_secret([4; 32])),
             native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
             library: std::env::temp_dir(),
             call_links: test_links(),
@@ -1970,5 +2018,167 @@ mod tests {
         let (status, body) = request(addr, "POST", "/offer?name=A", &offer("lan", "v=0 b"));
         assert_eq!(status, 403, "{body}");
         assert!(body.starts_with("bad_device:"), "{body}");
+    }
+
+    /// `POST /mailbox` (castcorder-host `lan`) answers a sealed offer with
+    /// the rendezvous mailbox's own handler: on the LAN listener and on the
+    /// host machine's own listener alike, an offer may do exactly what it
+    /// could through the rendezvous and nothing more. A wrong call secret is
+    /// refused before the host thread hears of it; a right one reaches the
+    /// host thread as a guest, never at the host; a stranger's presence ping
+    /// is told nothing (204, the rendezvous's silence); an offer sealed to
+    /// another key is 421, so the sender tries the rendezvous.
+    #[test]
+    fn lan_mailbox_is_a_route_never_a_permission() {
+        use castcorder_link::wire::{AnswerPlain, OfferPlain, PresencePing, b64, to_json, unb64};
+        use castcorder_link::{CallSecret, GuestSeal, HostKey};
+        let key = HostKey::from_secret([4; 32]);
+        let (tx, rx) = mpsc::channel();
+        let app = Arc::new(App {
+            tx: Mutex::new(tx.clone()),
+            dist: std::env::temp_dir(),
+            host_id: key.id().encode(),
+            host_key: Arc::new(HostKey::from_secret([4; 32])),
+            native: Arc::new(crate::participant::NativeCtl::for_test(tx)),
+            library: std::env::temp_dir(),
+            call_links: test_links(),
+            lan_links: Vec::new(),
+            persons: test_persons(),
+            contacts: test_contacts(),
+            contact_links: None,
+            relocate: None,
+            update: None,
+        });
+        let local = TcpListener::bind("127.0.0.1:0").unwrap();
+        let lan = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listeners = [lan.local_addr().unwrap(), local.local_addr().unwrap()];
+        let stop: Arc<AtomicBool> = Default::default();
+        serve(lan, app.clone(), None, false, stop.clone());
+        serve(local, app.clone(), None, true, stop.clone());
+        // The rendezvous's own answer to the same offer, for comparison.
+        let rendezvous = |sealed: &[u8]| {
+            let answerer = crate::rendezvous::Answerer {
+                key: &app.host_key,
+                secret: &app.call_links.secrets,
+                persons: &app.persons,
+                contacts: &app.contacts,
+            };
+            crate::rendezvous::answer_offer(&answerer, &mut |_| false, 1, &b64(sealed))
+        };
+        let offer = |secret: String, presence: bool| OfferPlain {
+            secret,
+            name: "B".into(),
+            sdp: "v=0".into(),
+            device: "dev-b".into(),
+            password: None,
+            proof: Some(castcorder_link::identity::sign_offer(
+                &[9; 32],
+                &key.id().encode(),
+                None,
+                1,
+                "v=0",
+            )),
+            sync_only: false,
+            status: false,
+            call: None,
+            cert: None,
+            link: None,
+            contact: None,
+            contact_link: false,
+            presence: presence.then(|| PresencePing {
+                device: "Laptop".into(),
+                revoked: vec![],
+                sync: None,
+                leaving: false,
+            }),
+        };
+        let open = |g: &GuestSeal, body: &str| -> AnswerPlain {
+            serde_json::from_slice(&g.open_reply(&unb64(body.trim()).unwrap()).unwrap()).unwrap()
+        };
+        for (n, addr) in listeners.into_iter().enumerate() {
+            let eph = |i: u8| [i + 10 * n as u8 + 1; 32];
+            // A wrong call secret: refused, and the host thread never asked.
+            let (sealed, guest) = GuestSeal::seal(
+                &key.id(),
+                eph(1),
+                to_json(&offer(CallSecret([8; 16]).encode(), false)).as_bytes(),
+            )
+            .unwrap();
+            let (status, body) = request(addr, "POST", "/mailbox", &b64(&sealed));
+            assert_eq!(status, 200, "{body}");
+            let lan_answer = open(&guest, &body);
+            assert!(
+                matches!(&lan_answer, AnswerPlain::Rejected(r) if r.contains("wrong call secret")),
+                "{lan_answer:?}"
+            );
+            let crate::rendezvous::Answered::Sealed(rv) = rendezvous(&sealed) else {
+                panic!("the rendezvous answers it")
+            };
+            assert_eq!(open(&guest, &rv), lan_answer, "the same answer either way");
+            assert!(rx.try_recv().is_err(), "a refused offer reaches no one");
+
+            // The right secret: the host thread decides it as a guest's
+            // offer, at the host machine's own listener too.
+            let (sealed, guest) = GuestSeal::seal(
+                &key.id(),
+                eph(2),
+                to_json(&offer(CallSecret([1; 16]).encode(), false)).as_bytes(),
+            )
+            .unwrap();
+            let request_thread =
+                thread::spawn(move || request(addr, "POST", "/mailbox", &b64(&sealed)));
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Command::Offer {
+                    room,
+                    at_host,
+                    audience,
+                    reply,
+                    ..
+                } => {
+                    assert_eq!(room.as_deref(), Some("show"));
+                    assert!(
+                        !at_host,
+                        "an offer through the mailbox is never at the host"
+                    );
+                    assert_eq!(audience, key.id().encode());
+                    reply
+                        .send(Err("waiting: decided by the room".into()))
+                        .unwrap();
+                }
+                _ => panic!("expected an offer"),
+            }
+            let (status, body) = request_thread.join().unwrap();
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(
+                open(&guest, &body),
+                AnswerPlain::Rejected("waiting: decided by the room".into())
+            );
+
+            // A stranger's presence ping: nothing told back, as through the
+            // rendezvous.
+            let (sealed, _) = GuestSeal::seal(
+                &key.id(),
+                eph(3),
+                to_json(&offer(String::new(), true)).as_bytes(),
+            )
+            .unwrap();
+            let (status, body) = request(addr, "POST", "/mailbox", &b64(&sealed));
+            assert_eq!((status, body.as_str()), (204, ""));
+            assert_eq!(rendezvous(&sealed), crate::rendezvous::Answered::Silent);
+
+            // Sealed to another host: this one cannot open it.
+            let (sealed, _) = GuestSeal::seal(
+                &HostKey::from_secret([5; 32]).id(),
+                eph(4),
+                to_json(&offer(CallSecret([1; 16]).encode(), false)).as_bytes(),
+            )
+            .unwrap();
+            let (status, _) = request(addr, "POST", "/mailbox", &b64(&sealed));
+            assert_eq!(status, 421);
+            assert_eq!(rendezvous(&sealed), crate::rendezvous::Answered::NotMine);
+            let (status, _) = request(addr, "POST", "/mailbox", "not base64!");
+            assert_eq!(status, 421);
+        }
+        stop.store(true, Ordering::SeqCst);
     }
 }
