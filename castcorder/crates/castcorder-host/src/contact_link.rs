@@ -352,7 +352,7 @@ pub fn spawn(
                     let to = ask.to;
                     let stun = health.lock().ok().and_then(|h| h.stun);
                     let spawned = thread::Builder::new().name("contact-link-offer".into()).spawn(move || {
-                        let r = dial(&contacts.me(), &to, &base, bind, &advertise, stun);
+                        let r = dial(&contacts.me(), &to, contacts.lan(), &base, bind, &advertise, stun);
                         let _ = done.send((to.0, r));
                     });
                     if let Err(e) = spawned {
@@ -449,11 +449,13 @@ pub fn spawn(
     (Links { tx }, handle)
 }
 
-/// Open a link to `to`: a dialer on a fresh socket, its offer through the
-/// rendezvous at `base`, the answer applied.
+/// Open a link to `to`: a dialer on a fresh socket, its offer straight to
+/// `to` when it is on the LAN (`lan`), else through the rendezvous at `base`,
+/// the answer applied.
 fn dial(
     me: &Me,
     to: &HostId,
+    lan: &crate::lan::Peers,
     base: &str,
     bind: IpAddr,
     advertise: &[IpAddr],
@@ -475,7 +477,7 @@ fn dial(
         DialTiming::default(),
     )?;
     let answer = offer(me, to, &sdp, crate::wall_ms(), &mut |sealed| {
-        crate::rendezvous::exchange_within(base, to, sealed, Duration::from_secs(10))
+        crate::lan::exchange(lan, Some(base), to, sealed, Duration::from_secs(10))
     })?;
     dialer.accept_answer(&answer)?;
     Ok(dialer)

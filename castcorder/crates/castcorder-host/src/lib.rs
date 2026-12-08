@@ -18,6 +18,7 @@ pub mod contact_link;
 mod http;
 pub mod invite;
 pub mod joined;
+pub mod lan;
 pub mod library;
 mod local;
 #[cfg(feature = "native-capture")]
@@ -82,6 +83,10 @@ pub struct Config {
     pub udp_port: u16,
     /// The addresses offered to guests (empty: this machine's LAN address).
     pub advertise: Vec<IpAddr>,
+    /// Announce this install on the LAN and look for the others there
+    /// (castcorder-host `lan`), so offers between installs on one network
+    /// skip the rendezvous. Never on a loopback `bind`.
+    pub lan_discovery: bool,
     /// The rendezvous base URL, if any (`https://host[:port]`).
     pub rendezvous: Option<String>,
     /// Offer guests only the TURN relayed candidate (for testing the relay).
@@ -134,6 +139,7 @@ impl Config {
             http_port: 27801,
             udp_port: 27802,
             advertise: vec![],
+            lan_discovery: true,
             rendezvous: None,
             relay_only: false,
             bandwidth_cap: None,
@@ -743,6 +749,13 @@ impl Running {
         &self.host_id
     }
 
+    /// Whether the install with host id `host_id` was found on the LAN
+    /// (castcorder-host `lan`), so offers to it skip the rendezvous.
+    pub fn found_on_lan(&self, host_id: &str) -> bool {
+        castcorder_link::HostId::parse(host_id)
+            .is_ok_and(|id| !self.contacts.lan().addrs(&id).is_empty())
+    }
+
     /// The producer page's address (localhost HTTP).
     pub fn http_addr(&self) -> SocketAddr {
         self.http
@@ -1030,6 +1043,8 @@ pub fn start(
     // What device key proofs are signed for, on the LAN listener as through
     // a rendezvous (LAN pages read it from `GET /role`).
     let host_id = host_key.id().encode();
+    // The same key, for sealed offers sent straight here on the LAN.
+    let lan_key = Arc::new(castcorder_link::HostKey::from_secret(host_key.secret()));
     let host_device = format!("host-{}", host_key.id());
     let persons = person::Persons::load_or_create(&args.library, &host_key, wall_ms())
         .map_err(|e| format!("person: {e}"))?;
@@ -1223,6 +1238,7 @@ pub fn start(
         tx: Mutex::new(tx),
         dist: args.dist.clone(),
         host_id: host_id.clone(),
+        host_key: lan_key.clone(),
         native: native.clone(),
         library: args.library.clone(),
         call_links: call_links.clone(),
@@ -1241,6 +1257,30 @@ pub fn start(
         stop.clone(),
     ));
     threads.push(http::serve(local, app, None, true, stop.clone()));
+    // Announce this install on the LAN and find the others there, so offers
+    // between installs on one network skip the rendezvous (castcorder-host
+    // `lan`). Without it they go through the rendezvous, as before.
+    if args.lan_discovery && !args.bind.is_loopback() {
+        let me = lan::Announce {
+            id: lan_key.id(),
+            port: https_port,
+            ips: if args.bind.is_unspecified() {
+                args.advertise.clone()
+            } else {
+                vec![args.bind]
+            },
+        };
+        let hidden = {
+            let contacts = contacts.clone();
+            move || contacts.appears_offline()
+        };
+        match lan::spawn(me, contacts.lan().clone(), hidden, stop.clone()) {
+            Ok(h) => threads.push(h),
+            Err(e) => {
+                tracing::warn!(error = %e, "LAN discovery off; installs reach each other through the rendezvous")
+            }
+        }
+    }
 
     tracing::info!(room = %room_name, links = ?links, udp = %udp, "host ready");
     if let Some(cfg) = rendezvous {
