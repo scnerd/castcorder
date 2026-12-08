@@ -1184,6 +1184,9 @@ pub fn start(
     if let Some(engine) = args.transcribe.clone() {
         call = call.with_transcription(engine);
     }
+    if !args.bind.is_loopback() {
+        call = call.with_name_resolver(lan::NameResolver::default());
+    }
     // The host's own participant, joined and left at runtime; its recorder
     // is told to finalise when the host finishes.
     let local_takes = Arc::new(Mutex::new(None));

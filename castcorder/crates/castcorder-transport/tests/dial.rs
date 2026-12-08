@@ -111,3 +111,54 @@ fn a_dialer_opens_a_sync_only_connection_and_talks_over_both_channels() {
     assert!(dialer.control().is_closed());
     assert_eq!(dialer.gone(), Some(&GoneReason::Bye));
 }
+
+/// A guest that hides its LAN address behind a multicast DNS name, as
+/// browsers do (cast-qtg0): the host names it in `NamedCandidates`, takes
+/// what it resolved to with `add_remote_candidate`, and the connection opens.
+#[test]
+fn a_named_host_candidate_is_reported_and_its_address_can_be_added() {
+    let mut host = Host::new(
+        UdpDatagramSocket::bind_loopback().unwrap(),
+        SystemClock::new(),
+        HostConfig::default(),
+    );
+    let (mut dialer, offer) = Dialer::new(
+        UdpDatagramSocket::bind_loopback().unwrap(),
+        SystemClock::new(),
+        &[],
+        DialTiming::default(),
+    )
+    .unwrap();
+    let name = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0.local";
+    let mut real = None;
+    let hidden: String = offer
+        .split_inclusive('\n')
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if l.starts_with("a=candidate:") && f.get(7) == Some(&"host") {
+                real = Some(format!("{}:{}", f[4], f[5]).parse().unwrap());
+                l.replacen(f[4], name, 1)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect();
+    let real: std::net::SocketAddr = real.expect("the dialer offers a host candidate");
+    assert_eq!(
+        castcorder_transport::named_candidates(&hidden),
+        vec![(name.to_string(), real.port())]
+    );
+    let (id, answer) = host.accept_sync("contact", &hidden).unwrap();
+    dialer.accept_answer(&answer).unwrap();
+    let mut events = vec![];
+    spin(&mut host, &mut dialer, &mut events, &mut |_, _, events| {
+        events.iter().any(|e| {
+            matches!(e, HostEvent::NamedCandidates { guest, candidates }
+                if *guest == id && *candidates == vec![(name.to_string(), real.port())])
+        })
+    });
+    host.add_remote_candidate(id, real);
+    spin(&mut host, &mut dialer, &mut events, &mut |h, d, _| {
+        d.is_open() && h.control(id).is_some()
+    });
+}

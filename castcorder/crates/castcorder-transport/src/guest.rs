@@ -767,6 +767,14 @@ impl Guest {
                 self.remote_relays.push(a);
             }
         }
+        // An ICE restart's answer names fresh candidates, hidden ones too.
+        let named = crate::named_candidates(sdp);
+        if !named.is_empty() {
+            self.events.push(HostEvent::NamedCandidates {
+                guest: self.id,
+                candidates: named,
+            });
+        }
         let answer = match SdpAnswer::from_sdp_string(sdp) {
             Ok(a) => a,
             Err(e) => {

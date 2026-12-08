@@ -16,6 +16,9 @@ moves them under the new version (docs/release.md).
 - Installs on the same network find each other (standard multicast DNS, no name lookups) and send
   contact presence and contact-link setup straight to each other instead of through the
   rendezvous. Being on the LAN grants nothing extra; it only changes the route.
+- A guest on the same network as the host connects directly even when the host's firewall
+  blocks incoming calls: the host now finds the guest's hidden LAN address (the `.local` name
+  browsers give it) over multicast DNS, instead of falling back to the relay.
 
 ## [0.1.3] - 2026-12-06
 

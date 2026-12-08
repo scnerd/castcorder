@@ -238,6 +238,17 @@ pub enum HostEvent {
         /// Through a relay.
         relayed: bool,
     },
+    /// The guest offered host candidates under multicast DNS names
+    /// (`<uuid>.local`: browsers hide their LAN address that way). Resolve
+    /// them on the LAN and hand the addresses to
+    /// [`Host::add_remote_candidate`], or the host only reaches the guest
+    /// through the guest's own checks (and a firewall that lets them in).
+    NamedCandidates {
+        /// Which guest.
+        guest: GuestId,
+        /// `(name, port)` of each such candidate.
+        candidates: Vec<(String, u16)>,
+    },
     /// A data channel opened.
     ChannelOpen {
         /// Which guest.
@@ -921,6 +932,13 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
         );
         g.sync_only = sync_only;
         g.remote_relays = relay_candidates(offer_sdp);
+        let named = named_candidates(offer_sdp);
+        if !named.is_empty() {
+            g.events.push(HostEvent::NamedCandidates {
+                guest: id,
+                candidates: named,
+            });
+        }
         // Renegotiate on join: the newcomer gets every existing track (a
         // sync-only connection none: see `Guest::handle_track_open`).
         for t in self.guests.iter().flat_map(|o| o.tracks_in.iter()) {
@@ -1285,6 +1303,24 @@ impl<S: DatagramSocket, C: Clock> Host<S, C> {
         self.guest_audio.as_mut()?.pop_front()
     }
 
+    /// Give guest `id`'s ICE agent an address it may be reached at, as a
+    /// host candidate: what a [`HostEvent::NamedCandidates`] name resolved
+    /// to. The host's checks to it open its own firewall's way back, so a
+    /// guest on the same LAN connects directly even when the host's inbound
+    /// UDP is blocked. Unknown guests and unusable addresses are ignored.
+    pub fn add_remote_candidate(&mut self, id: GuestId, addr: SocketAddr) {
+        let Some(g) = self.guests.iter_mut().find(|g| g.id == id) else {
+            return;
+        };
+        match Candidate::host(addr, "udp") {
+            Ok(c) => {
+                debug!(guest = id.0, %addr, "remote candidate from a multicast DNS name");
+                g.rtc.add_remote_candidate(c);
+            }
+            Err(e) => debug!(guest = id.0, %addr, error = ?e, "remote candidate refused"),
+        }
+    }
+
     /// Drop a guest; it is reported gone with [`GoneReason::Removed`] on the
     /// next poll.
     pub fn remove(&mut self, id: GuestId) {
@@ -1319,6 +1355,37 @@ fn propagate(p: &Propagated, guests: &mut [Guest], now: Instant) {
             }
         }
     }
+}
+
+/// The UDP host candidates of an SDP whose address is a multicast DNS name
+/// (`a=candidate:... <uuid>.local <port> typ host`), as `(name, port)`.
+/// str0m parses only IP addresses, so it drops these.
+pub fn named_candidates(sdp: &str) -> Vec<(String, u16)> {
+    let mut out: Vec<(String, u16)> = vec![];
+    for c in sdp
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("a=candidate:"))
+    {
+        let f: Vec<&str> = c.split_whitespace().collect();
+        let Some(typ) = f.iter().position(|w| *w == "typ") else {
+            continue;
+        };
+        if typ < 6 || f.get(typ + 1) != Some(&"host") || !f[2].eq_ignore_ascii_case("udp") {
+            continue;
+        }
+        let name = f[4].trim_end_matches('.');
+        let Ok(port) = f[5].parse::<u16>() else {
+            continue;
+        };
+        if name.len() > ".local".len()
+            && name.to_ascii_lowercase().ends_with(".local")
+            && name.parse::<IpAddr>().is_err()
+            && !out.iter().any(|(n, p)| n == name && *p == port)
+        {
+            out.push((name.to_string(), port));
+        }
+    }
+    out
 }
 
 /// The addresses of the relay candidates in an SDP (`a=candidate:... typ
@@ -1394,5 +1461,32 @@ a=candidate:5 1 udp 1 bad port typ relay\r\n";
             ]
         );
         assert!(super::relay_candidates("v=0\r\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod named_candidate_tests {
+    #[test]
+    fn only_udp_host_candidates_under_local_names_are_read() {
+        let sdp = "v=0\r\n\
+a=candidate:1 1 udp 2122260223 4f3c2b1a-1111-2222-3333-444455556666.local 50000 typ host generation 0\r\n\
+a=candidate:1 1 udp 2122260223 4f3c2b1a-1111-2222-3333-444455556666.local 50000 typ host generation 0\r\n\
+a=candidate:2 1 UDP 2122260222 Other.LOCAL. 50001 typ host\r\n\
+a=candidate:3 1 tcp 1518280447 tcpname.local 9 typ host tcptype active\r\n\
+a=candidate:4 1 udp 2122260223 192.168.1.5 50002 typ host\r\n\
+a=candidate:5 1 udp 1686052607 srflx.local 40000 typ srflx raddr 0.0.0.0 rport 0\r\n\
+a=candidate:6 1 udp 2122260223 .local 50003 typ host\r\n\
+a=candidate:7 1 udp 2122260223 name.example 50004 typ host\r\n\
+a=candidate:8 1 udp 2122260223 bad.local port typ host\r\n";
+        assert_eq!(
+            super::named_candidates(sdp),
+            vec![
+                (
+                    "4f3c2b1a-1111-2222-3333-444455556666.local".to_string(),
+                    50000
+                ),
+                ("Other.LOCAL".to_string(), 50001),
+            ]
+        );
     }
 }
