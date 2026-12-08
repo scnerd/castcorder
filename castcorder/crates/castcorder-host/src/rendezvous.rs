@@ -36,7 +36,7 @@ use castcorder_link::wire::{
 };
 use castcorder_link::{CallLink, CallSecret, HostKey};
 use castcorder_transport::TurnServer;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use tungstenite::{Message, WebSocket};
 
 use crate::call::Command;
@@ -322,8 +322,33 @@ pub fn validate(base: &str) -> Result<(), String> {
 trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
+/// How long one of the rendezvous's addresses gets to accept a connection
+/// before the next is tried. The system's own wait (about 21 s on Windows)
+/// let one unreachable Cloudflare address fail a reach check or a ping
+/// outright while the others worked (cast-4cce).
+const CONNECT_EACH: Duration = Duration::from_secs(4);
+
+/// Connect to the first of `addrs` that accepts within `each`, IPv4 first
+/// (as for the TURN stream): the last error if none does.
+fn connect_any(addrs: &[SocketAddr], each: Duration) -> io::Result<TcpStream> {
+    let mut ordered = addrs.to_vec();
+    ordered.sort_by_key(|a| !a.is_ipv4());
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no address");
+    for a in ordered {
+        match TcpStream::connect_timeout(&a, each) {
+            Ok(tcp) => return Ok(tcp),
+            Err(e) => {
+                debug!(addr = %a, error = %e, "rendezvous address not reachable; trying the next");
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
 fn connect(t: &Target) -> io::Result<Box<dyn Stream>> {
-    let tcp = TcpStream::connect((t.host.as_str(), t.port))?;
+    let addrs: Vec<SocketAddr> = (t.host.as_str(), t.port).to_socket_addrs()?.collect();
+    let tcp = connect_any(&addrs, CONNECT_EACH)?;
     tcp.set_read_timeout(Some(READ_SLICE))?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
     tcp.set_nodelay(true)?;
@@ -1033,6 +1058,41 @@ pub(crate) fn answer_offer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An address that never answers costs [`connect_any`]'s per-address
+    /// wait, not the system's, before the next address is tried (cast-4cce).
+    #[test]
+    fn an_address_that_never_answers_falls_through_to_the_next_quickly() {
+        // A listener that never accepts, its queue filled: a further
+        // connection gets no answer at all (or, where the system refuses
+        // instead, fails at once).
+        let blackhole = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hole = blackhole.local_addr().unwrap();
+        let mut held = Vec::new();
+        while held.len() < 4096 {
+            match TcpStream::connect_timeout(&hole, Duration::from_millis(200)) {
+                Ok(s) => held.push(s),
+                Err(_) => break,
+            }
+        }
+        let working = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let good = working.local_addr().unwrap();
+        let started = Instant::now();
+        let tcp = connect_any(&[hole, good], Duration::from_millis(500)).unwrap();
+        assert_eq!(tcp.peer_addr().unwrap(), good);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            started.elapsed()
+        );
+        // None answers: the last error, within the waits.
+        drop(working);
+        let started = Instant::now();
+        assert!(connect_any(&[hole, good], Duration::from_millis(500)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(connect_any(&[], Duration::from_millis(500)).is_err());
+        drop(blackhole);
+    }
     use crate::registration::renew_in;
 
     /// A WebSocket client of a server on a thread: the server accepts, then
