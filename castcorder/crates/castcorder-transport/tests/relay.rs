@@ -770,3 +770,25 @@ fn a_guest_still_sending_on_its_old_pair_through_an_ice_restart_is_not_lost() {
     );
     assert!(w.g(0).offers_received >= 1, "the host restarted ICE");
 }
+
+#[test]
+fn a_permission_the_server_refuses_is_not_asked_for_again_and_again() {
+    init_log();
+    let mut w = World::new();
+    w.turn.refuse_permissions = Some((USER.into(), PASS.into()));
+    w.run_until(Duration::from_secs(5), |w| w.host.relayed().is_some());
+    w.join("A");
+    w.run_for(Duration::from_secs(12));
+    // A refused peer (a private address the server will not relay to) was
+    // asked for about once per candidate: it used to be asked for every
+    // second or so for as long as the guest kept sending (cast-turn403).
+    assert!(
+        w.turn.permission_requests >= 1,
+        "the permission was asked for at all"
+    );
+    assert!(
+        w.turn.permission_requests <= 2,
+        "refused permissions asked for {} times in 12 s",
+        w.turn.permission_requests
+    );
+}
