@@ -60,6 +60,45 @@ pub const PATIENCE: Duration = Duration::from_secs(40);
 /// How long a patient ask waits before trying a failed link again.
 const RETRY_EVERY: Duration = Duration::from_secs(1);
 
+/// After a failed dial of an install, the first wait before dialling it again.
+/// Each dial is a new rendezvous WebSocket (a Worker request), and Home asks
+/// for each online contact install every 20 s: without a wait, a contact
+/// that cannot be reached cost about one WebSocket a second (cast-ws1).
+const COOLDOWN_MIN: Duration = Duration::from_secs(2);
+
+/// The longest wait before dialling an install that keeps failing.
+const COOLDOWN_MAX: Duration = Duration::from_secs(60);
+
+/// What a refused ask says (and so what [`Links::ask_patiently`] sees).
+const COOLING: &str = "contact link not retried yet";
+
+/// The installs whose last dials failed, and until when they are not dialled
+/// again: the wait doubles with each failure and is forgotten on a success.
+#[derive(Default)]
+struct Cooldowns {
+    failed: BTreeMap<[u8; 32], (Instant, Duration)>,
+}
+
+impl Cooldowns {
+    /// How long until `key` may be dialled (`None`: now).
+    fn left(&self, key: &[u8; 32], now: Instant) -> Option<Duration> {
+        let (until, _) = self.failed.get(key)?;
+        until.checked_duration_since(now).filter(|d| !d.is_zero())
+    }
+
+    fn failed(&mut self, key: [u8; 32], now: Instant) {
+        let wait = self
+            .failed
+            .get(&key)
+            .map_or(COOLDOWN_MIN, |(_, w)| (*w * 2).min(COOLDOWN_MAX));
+        self.failed.insert(key, (now + wait, wait));
+    }
+
+    fn opened(&mut self, key: &[u8; 32]) {
+        self.failed.remove(key);
+    }
+}
+
 type Dial = Dialer<UdpDatagramSocket, SystemClock>;
 type Reply = mpsc::Sender<Result<Response, String>>;
 
@@ -260,6 +299,7 @@ pub fn spawn(
             let mut invites_due = Instant::now();
             let (opened_tx, opened_rx) = mpsc::channel::<([u8; 32], Result<Dial, String>)>();
             let mut open: BTreeMap<[u8; 32], Open> = BTreeMap::new();
+            let mut cooling = Cooldowns::default();
             let mut opening: BTreeMap<[u8; 32], Vec<(Request, Reply, Instant)>> = BTreeMap::new();
             while !stop.load(Ordering::SeqCst) {
                 let now = Instant::now();
@@ -293,6 +333,15 @@ pub fn spawn(
                         }
                         continue;
                     }
+                    if !opening.contains_key(&key)
+                        && let Some(left) = cooling.left(&key, now)
+                    {
+                        let _ = ask.reply.send(Err(format!(
+                            "{COOLING}: its last dial failed, next in {} s",
+                            left.as_secs() + 1
+                        )));
+                        continue;
+                    }
                     let waiting = opening.entry(key).or_default();
                     waiting.push((ask.request, ask.reply, now));
                     if waiting.len() > 1 {
@@ -318,6 +367,7 @@ pub fn spawn(
                     match r {
                         Ok(dialer) => {
                             info!(device = %short, "contact link offered and answered");
+                            cooling.opened(&key);
                             let rpc = RpcClient::new(dialer.control());
                             open.insert(
                                 key,
@@ -331,6 +381,7 @@ pub fn spawn(
                             );
                         }
                         Err(why) => {
+                            cooling.failed(key, now);
                             debug!(device = %short, why = %why, "contact link not opened");
                             for (_, reply, _) in waiting {
                                 let _ = reply.send(Err(why.clone()));
@@ -460,4 +511,78 @@ fn reflexive(socket: &UdpDatagramSocket, server: SocketAddr) -> Option<SocketAdd
     }
     warn!(server = %server, "contact link: no STUN answer; offering host candidates only");
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use castcorder_link::HostKey;
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicUsize;
+
+    fn contacts() -> crate::contact::Contacts {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("castcorder-cl-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = HostKey::from_secret([5; 32]);
+        let persons = crate::person::Persons::load_or_create(&dir, &key, 1).unwrap();
+        crate::contact::Contacts::load(&dir, &key, persons, 1).unwrap()
+    }
+
+    /// A rendezvous that takes every TCP connection and drops it (each is one
+    /// WebSocket the Worker would count), and how many it took.
+    fn dropping_rendezvous() -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        thread::spawn(move || {
+            for _conn in listener.incoming().flatten() {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        (base, count)
+    }
+
+    #[test]
+    fn a_contact_that_cannot_be_dialled_is_not_dialled_every_ask() {
+        let (base, count) = dropping_rendezvous();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (links, handle) = spawn(
+            contacts(),
+            base,
+            "127.0.0.1".parse().unwrap(),
+            vec![],
+            Default::default(),
+            stop.clone(),
+        );
+        let to = HostId([9; 32]);
+        // Home asks every 20 s, and a patient ask retries: all these asks
+        // arrive while the contact stays unreachable.
+        for _ in 0..8 {
+            assert!(links.ask(to, Request::SharedRooms).is_err());
+        }
+        let dials = count.load(Ordering::SeqCst);
+        stop.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+        assert_eq!(dials, 1, "one dial, then the rest wait out the cooldown");
+    }
+
+    #[test]
+    fn the_wait_doubles_to_a_cap_and_a_success_forgets_it() {
+        let (mut c, k, t0) = (Cooldowns::default(), [1u8; 32], Instant::now());
+        assert_eq!(c.left(&k, t0), None);
+        c.failed(k, t0);
+        assert_eq!(c.left(&k, t0), Some(COOLDOWN_MIN));
+        assert_eq!(c.left(&k, t0 + COOLDOWN_MIN), None);
+        c.failed(k, t0);
+        assert_eq!(c.left(&k, t0), Some(COOLDOWN_MIN * 2));
+        for _ in 0..20 {
+            c.failed(k, t0);
+        }
+        assert_eq!(c.left(&k, t0), Some(COOLDOWN_MAX));
+        c.opened(&k);
+        assert_eq!(c.left(&k, t0), None);
+    }
 }
