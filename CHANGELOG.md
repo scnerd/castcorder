@@ -17,6 +17,12 @@ moves them under the new version (docs/release.md).
   contact presence and contact-link setup straight to each other instead of through the
   rendezvous. Being on the LAN grants nothing extra; it only changes the route.
 
+### Fixed
+
+- Reaching the rendezvous no longer stalls for about 20 seconds when one of its addresses does
+  not answer (a reachability check then failed every other time on some networks): each address
+  gets 4 seconds before the next is tried.
+
 ## [0.1.3] - 2026-12-06
 
 ### Fixed
