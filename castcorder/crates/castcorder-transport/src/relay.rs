@@ -512,8 +512,12 @@ impl Relay {
                     self.stats.permissions += 1;
                 }
                 TurnEvent::PermissionCreateFailed(_, ip) => {
-                    warn!(peer = %ip, "turn permission failed");
-                    self.requested.retain(|r| *r != ip);
+                    // Not asked for again during this allocation: a server
+                    // that refuses a peer (Cloudflare, a private address such
+                    // as a WSL or Hyper-V adapter's) refuses it every time,
+                    // and asking again from each datagram or candidate made a
+                    // burst of refusals every few seconds (cast-ck1i).
+                    warn!(peer = %ip, "turn permission failed; not asking again for this allocation");
                     self.granted.retain(|r| *r != ip);
                 }
                 other => debug!(event = ?other, "turn event"),

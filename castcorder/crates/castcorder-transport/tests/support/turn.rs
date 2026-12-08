@@ -58,6 +58,10 @@ pub struct SimTurn {
     pub drop_refresh: bool,
     /// Refresh requests dropped.
     pub refreshes_dropped: usize,
+    /// cast-turn403: CreatePermission is answered 403 Forbidden, as
+    /// Cloudflare does for a private address (a WSL or Hyper-V adapter);
+    /// the user and password the 403 is signed for.
+    pub refuse_permissions: Option<(String, String)>,
 }
 
 impl SimTurn {
@@ -91,6 +95,7 @@ impl SimTurn {
             dropped_idle: 0,
             drop_refresh: false,
             refreshes_dropped: 0,
+            refuse_permissions: None,
         }
     }
 
@@ -206,6 +211,32 @@ impl SimTurn {
             if p.len() >= 20 && p[0] & 0xC0 == 0 {
                 if self.drop_refresh && u16::from_be_bytes([p[0], p[1]]) == 0x0004 {
                     self.refreshes_dropped += 1;
+                    continue;
+                }
+                if let Some((user, pass)) = self.refuse_permissions.clone()
+                    && u16::from_be_bytes([p[0], p[1]]) == 0x0008
+                {
+                    self.permission_requests += 1;
+                    // 403 Forbidden to CreatePermission, as the TURN
+                    // client sees Cloudflare's.
+                    use stun_types::attribute::{ErrorCode, Realm};
+                    use stun_types::message::{
+                        IntegrityAlgorithm, LongTermKeyCredentials, Message,
+                        MessageIntegrityCredentials, MessageWrite, MessageWriteExt,
+                        MessageWriteVec,
+                    };
+                    if let Ok(req) = Message::from_bytes(&p) {
+                        let mut out = Message::builder_error(&req, MessageWriteVec::new());
+                        out.add_attribute(&ErrorCode::new(403, "Forbidden").unwrap())
+                            .unwrap();
+                        out.add_attribute(&Realm::new(REALM).unwrap()).unwrap();
+                        let creds = MessageIntegrityCredentials::LongTerm(
+                            LongTermKeyCredentials::new(user, pass, REALM.into()),
+                        );
+                        out.add_message_integrity(&creds, IntegrityAlgorithm::Sha1)
+                            .unwrap();
+                        let _ = self.listen.send_to(&out.finish(), from);
+                    }
                     continue;
                 }
                 match u16::from_be_bytes([p[0], p[1]]) {

@@ -76,6 +76,7 @@ str0m = { version = "=0.26.0", default-features = false }
 # server half for the in-process relay in tests (cast-zxk). UDP allocations only.
 turn-client-proto = "0.8"
 turn-server-proto = "0.8"
+stun-types = "2"
 tracing = "0.1"
 serde_json = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
