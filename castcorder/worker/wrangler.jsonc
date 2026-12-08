@@ -44,5 +44,11 @@
     // CF_ANALYTICS_TOKEN (deploy.yml); without them nothing is metered.
     "RELAY_BUDGET_BYTES": "20000000000"
   },
-  "observability": { "enabled": true }
+  // The free plan ingests a limited number of events a day, and every /ws is
+  // a request: keep a tenth of them, and not the per-request invocation line.
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1,
+    "logs": { "enabled": true, "head_sampling_rate": 0.1, "invocation_logs": false }
+  }
 }
