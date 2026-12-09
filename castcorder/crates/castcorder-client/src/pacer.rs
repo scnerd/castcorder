@@ -26,6 +26,7 @@ const SHARE: f64 = 0.3;
 /// The smallest burst the bucket allows, so one frame always fits.
 const MIN_BURST: f64 = 64.0 * 1024.0;
 
+/// The token bucket and its rate controller.
 #[derive(Clone, Debug)]
 pub struct Pacer {
     rate: f64,
@@ -36,6 +37,7 @@ pub struct Pacer {
 }
 
 impl Pacer {
+    /// A pacer at the starting rate, its clock at `now_s` seconds.
     pub fn new(now_s: f64) -> Self {
         Pacer {
             rate: START_RATE,
@@ -139,7 +141,7 @@ mod tests {
             if t > 5.0 {
                 worst = worst.max(delay);
             }
-            if (t * 20.0).round() as u64 % 20 == 0 {
+            if ((t * 20.0).round() as u64).is_multiple_of(20) {
                 p.observe(base + delay, cap * 8.0 * 0.9);
             }
             t += step;
