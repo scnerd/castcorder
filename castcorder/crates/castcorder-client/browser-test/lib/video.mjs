@@ -48,6 +48,10 @@ export async function videoChecks(A, B) {
   console.log('info A outbound video: ' + JSON.stringify(outbound));
   const layers = outbound.filter((o) => o.rid && o.framesEncoded > 0).map((o) => o.rid).sort();
   check(layers.join(',') === 'h,l', 'A sends two simulcast layers (' + layers.join(',') + ')');
+  // Only my own preview is mirrored; what others see of me is not.
+  const mirror = (page, sel) => page.evaluate((q) => getComputedStyle(document.querySelector(q)).transform, sel);
+  check((await mirror(A, '#self-video')) === 'matrix(-1, 0, 0, 1, 0, 0)', 'my own self view is mirrored');
+  check((await mirror(B, '#remote .tile video')) === 'none', 'remote tiles are not mirrored');
   // Hide me with the camera on (cast-n56.5): a note says only the self view
   // is hidden, not the camera-off avatar.
   await A.click('#self-view');
