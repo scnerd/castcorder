@@ -21,6 +21,11 @@
 //!   device that sent it may do.
 //! - An install that appears offline stops announcing (and its listener
 //!   answers no presence ping), so contacts on the LAN cannot see it either.
+//! - [`NameResolver`] answers the other half: browsers (and the app's own
+//!   call window) hide a guest's LAN address in its ICE candidates behind a
+//!   random `<uuid>.local` name. It asks for that name over multicast DNS,
+//!   as browsers themselves do, so the host can check the guest's LAN
+//!   address too and a call on one network goes direct (cast-qtg0).
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -31,7 +36,7 @@ use std::time::Duration;
 
 use castcorder_link::HostId;
 use castcorder_link::wire::{b64, unb64};
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use mdns_sd::{HostnameResolutionEvent, ServiceDaemon, ServiceEvent, ServiceInfo};
 use tracing::{debug, info, warn};
 
 /// The DNS-SD service type every install announces.
@@ -204,6 +209,68 @@ impl Announce {
         } else {
             info
         })
+    }
+}
+
+/// Resolves `.local` names over multicast DNS: the names browsers give
+/// their host ICE candidates. One daemon, started on first use and shared;
+/// cheap to clone.
+#[derive(Clone, Default)]
+pub struct NameResolver {
+    daemon: Arc<Mutex<Option<ServiceDaemon>>>,
+}
+
+/// How long one name is asked for before giving up on it.
+const RESOLVE_WAIT: Duration = Duration::from_secs(3);
+
+impl NameResolver {
+    /// The addresses `name` (`<uuid>.local`) answers to on the LAN: empty
+    /// when nothing answers within [`RESOLVE_WAIT`] or multicast DNS cannot
+    /// start. Blocks; call it off the call thread.
+    pub fn resolve(&self, name: &str) -> Vec<IpAddr> {
+        let host = format!("{}.", name.trim_end_matches('.'));
+        let events = {
+            let mut d = self.daemon.lock().unwrap_or_else(|e| e.into_inner());
+            if d.is_none() {
+                match ServiceDaemon::new() {
+                    Ok(n) => *d = Some(n),
+                    Err(e) => {
+                        warn!(error = %e, "multicast DNS: cannot resolve guests' LAN names");
+                        return vec![];
+                    }
+                }
+            }
+            let Some(daemon) = d.as_ref() else {
+                return vec![];
+            };
+            match daemon.resolve_hostname(&host, Some(RESOLVE_WAIT.as_millis() as u64)) {
+                Ok(rx) => rx,
+                Err(e) => {
+                    debug!(name = %host, error = %e, "multicast DNS name not asked");
+                    return vec![];
+                }
+            }
+        };
+        let until = std::time::Instant::now() + RESOLVE_WAIT;
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match events.recv_timeout(left) {
+                Ok(HostnameResolutionEvent::AddressesFound(_, ips)) => {
+                    let ips: Vec<IpAddr> = ips
+                        .iter()
+                        .map(|ip| ip.to_ip_addr())
+                        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+                        .collect();
+                    if !ips.is_empty() {
+                        return ips;
+                    }
+                }
+                Ok(HostnameResolutionEvent::SearchTimeout(_))
+                | Ok(HostnameResolutionEvent::SearchStopped(_))
+                | Err(_) => return vec![],
+                Ok(_) => {}
+            }
+        }
     }
 }
 
@@ -409,5 +476,35 @@ mod tests {
         assert!(peers_a.addrs(&b).is_empty(), "A forgot B");
         stop_a.store(true, Ordering::SeqCst);
         ha.join().unwrap();
+    }
+
+    /// A guest's `<uuid>.local` name, answered on real multicast DNS by
+    /// another responder, resolves to that machine's LAN addresses
+    /// (cast-qtg0); a name nobody answers resolves to nothing.
+    #[test]
+    fn a_local_name_resolves_over_multicast_dns() {
+        let name = format!("qtg0-{}.local", std::process::id());
+        let responder = ServiceDaemon::new().expect("multicast DNS starts");
+        let info = ServiceInfo::new(
+            SERVICE,
+            "qtg0-resolve-test",
+            &format!("{name}."),
+            &[] as &[IpAddr],
+            41003,
+            None,
+        )
+        .unwrap()
+        .enable_addr_auto();
+        responder.register(info).unwrap();
+        let r = NameResolver::default();
+        let until = Instant::now() + Duration::from_secs(20);
+        let mut ips = vec![];
+        while ips.is_empty() && Instant::now() < until {
+            ips = r.resolve(&name);
+        }
+        assert!(!ips.is_empty(), "{name} resolved");
+        assert!(ips.iter().all(|ip| !ip.is_loopback()));
+        assert!(r.resolve("qtg0-nobody-answers.local").is_empty());
+        let _ = responder.shutdown();
     }
 }

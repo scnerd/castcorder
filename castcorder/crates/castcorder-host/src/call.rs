@@ -3,6 +3,7 @@
 //! outbox puller per joined guest collecting into the library.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -36,7 +37,7 @@ pub use routing::{CallView, RoomView, Rooms};
 
 use crate::room::{Admission, Effect, Need, Room};
 use castcorder_transport::{GuestAudio, GuestChannel, GuestId, Host, HostEvent, LocalAudio};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// What the desktop app's tray shows about the running call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -423,6 +424,12 @@ pub struct Call<C: Clock = SystemClock> {
     /// Each connection's path to the host: through a TURN relay or direct
     /// (cast-9ok), as the transport last told it.
     paths: BTreeMap<GuestId, bool>,
+    /// Guests' host candidates under multicast DNS names, not yet resolved:
+    /// the driver ([`Call::spawn`]) resolves them off this thread.
+    named: Vec<(GuestId, String, u16)>,
+    /// What resolves those names; none: they stay unresolved (the guest's
+    /// own checks still find the host).
+    resolver: Option<crate::lan::NameResolver>,
     /// The library volume's free bytes as last read, and when it is read next
     /// (host timeline, us): a syscall per half second would be needless, and
     /// this thread answers clock pings.
@@ -617,6 +624,8 @@ impl<C: Clock + Clone> Call<C> {
             disk: BTreeMap::new(),
             cameras: BTreeMap::new(),
             paths: BTreeMap::new(),
+            named: vec![],
+            resolver: None,
             library_free: None,
             library_free_due_us: 0,
             disk_due_us: 0,
@@ -1057,6 +1066,14 @@ impl<C: Clock + Clone> Call<C> {
         self.save_room();
         self.broadcast_room();
         response
+    }
+
+    /// Resolve guests' `.local` ICE candidates on the LAN with `r`
+    /// (cast-qtg0), so a guest on the same network connects directly even
+    /// when this machine's firewall drops its checks.
+    pub fn with_name_resolver(mut self, r: crate::lan::NameResolver) -> Self {
+        self.resolver = Some(r);
+        self
     }
 
     /// Transcribe what participants say while takes record (cast-7hm).
@@ -1987,6 +2004,14 @@ impl<C: Clock + Clone> Call<C> {
                     self.paths.insert(guest, relayed);
                     self.tell_path(guest);
                 }
+                HostEvent::NamedCandidates { guest, candidates } => {
+                    // Bounded: a guest names a handful; a flood is dropped.
+                    for (name, port) in candidates {
+                        if self.named.len() < 64 {
+                            self.named.push((guest, name, port));
+                        }
+                    }
+                }
                 HostEvent::ChannelOpen { .. } => {}
             }
         }
@@ -2040,6 +2065,7 @@ impl<C: Clock + Clone> Call<C> {
             .name("host".into())
             .spawn(move || {
                 self.attach(&mut host);
+                let (found_tx, found) = mpsc::channel::<(GuestId, SocketAddr)>();
                 loop {
                     while let Ok(c) = rx.try_recv() {
                         if matches!(c, Command::Stop) {
@@ -2048,7 +2074,23 @@ impl<C: Clock + Clone> Call<C> {
                         }
                         self.command(&mut host, c);
                     }
+                    while let Ok((guest, addr)) = found.try_recv() {
+                        host.add_remote_candidate(guest, addr);
+                    }
                     let deadline = self.step(&mut host);
+                    for (guest, name, port) in std::mem::take(&mut self.named) {
+                        let Some(r) = self.resolver.clone() else {
+                            break;
+                        };
+                        let tx = found_tx.clone();
+                        let _ = thread::Builder::new().name("mdns-name".into()).spawn(move || {
+                            let ips = r.resolve(&name);
+                            debug!(guest = guest.0, name = %name, ips = ?ips, "guest's LAN name resolved");
+                            for ip in ips {
+                                let _ = tx.send((guest, SocketAddr::new(ip, port)));
+                            }
+                        });
+                    }
                     // The net port has no readiness wait: sleep until the
                     // deadline but never long, so datagrams are read promptly.
                     let wait = deadline.saturating_sub(clock.monotonic());
