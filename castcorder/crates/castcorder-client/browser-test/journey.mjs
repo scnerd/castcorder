@@ -311,14 +311,26 @@ try {
     let sawIncoming = false;
     let last = null;
     const t0 = Date.now();
-    while (!landed() && Date.now() - t0 < 240000) {
+    // Done once the file is on the host and the home no longer lists it as
+    // arriving (the file exists from the first unit, long before it is whole).
+    let listed = false;
+    let shownAt = 0;
+    const stillIncoming = async () => {
+      const show = (await api(D, '/rooms')).rooms.find((r) => r.name === 'Show');
+      const mine = ((show && show.incoming) || []).filter((t) => t.take === take && t.participant.startsWith('Eli'));
+      if (Date.now() - shownAt > 5000) { shownAt = Date.now(); console.log('info uplink incoming: ' + JSON.stringify(show && show.incoming)); }
+      return mine;
+    };
+    while (Date.now() - t0 < 240000) {
+      const mine0 = await stillIncoming();
+      if (mine0.length) listed = true;
+      if (landed() && !mine0.length && (listed || Date.now() - t0 > 15000)) break;
       const r = await probe(EC);
       if (r && r.rtt !== null) rtts.push(r.rtt);
       if (r) last = r;
       if ((await state(EC)) !== 'connected') dropped = true;
       // Dana's home lists the recording as it arrives, with how far it has got.
-      const show = (await api(D, '/rooms')).rooms.find((r) => r.name === 'Show');
-      const mine = ((show && show.incoming) || []).find((t) => t.take === take && t.participant.startsWith('Eli'));
+      const mine = (await stillIncoming())[0];
       if (mine && mine.percent !== null && mine.percent > 0) sawIncoming = true;
       await sleep(500);
     }
