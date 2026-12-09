@@ -48,7 +48,12 @@ fn the_copy_supersedes_an_original_in_flight_and_the_original_resumes() {
     let mut puller = Puller::new(CALL, "Alice", h);
     let mut outbox = GuestOutbox::new(CALL, cfg());
 
-    let add = |outbox: &mut GuestOutbox<_>, puller: &mut Puller<_, _>, lib: &mut _, name: &str, format: &str, bytes: &[u8]| {
+    let add = |outbox: &mut GuestOutbox<_>,
+               puller: &mut Puller<_, _>,
+               lib: &mut _,
+               name: &str,
+               format: &str,
+               bytes: &[u8]| {
         let mut f = guest.open(&format!("{name}.{format}")).unwrap();
         f.write_at(0, bytes).unwrap();
         f.sync().unwrap();
@@ -57,20 +62,28 @@ fn the_copy_supersedes_an_original_in_flight_and_the_original_resumes() {
             puller.offer(lib, o).unwrap();
         }
     };
-    let mut run = |outbox: &mut GuestOutbox<_>, puller: &mut Puller<_, _>, lib: &mut _, n: usize| {
-        let mut done = vec![];
-        for _ in 0..n {
-            for c in outbox.pump(&mut g, 64 * 1024).unwrap() {
-                done.push(c.name);
+    let mut run =
+        |outbox: &mut GuestOutbox<_>, puller: &mut Puller<_, _>, lib: &mut _, n: usize| {
+            let mut done = vec![];
+            for _ in 0..n {
+                for c in outbox.pump(&mut g, 64 * 1024).unwrap() {
+                    done.push(c.name);
+                }
+                puller.poll(lib, false).unwrap();
             }
-            puller.poll(lib, false).unwrap();
-        }
-        done
-    };
+            done
+        };
 
     // The WAV goes first, as the original: nothing else is ready yet.
     let wav = data(7, 900 * 1024);
-    add(&mut outbox, &mut puller, &mut lib, "take0001-mic-original", "wav", &wav);
+    add(
+        &mut outbox,
+        &mut puller,
+        &mut lib,
+        "take0001-mic-original",
+        "wav",
+        &wav,
+    );
     let mut ticks = 0;
     while puller.receiving().is_none_or(|(_, have, _)| have < 8) {
         run(&mut outbox, &mut puller, &mut lib, 1);
@@ -82,7 +95,14 @@ fn the_copy_supersedes_an_original_in_flight_and_the_original_resumes() {
 
     // The copy is done: it is offered, takes over, and finishes first.
     let flac = data(8, 120 * 1024);
-    add(&mut outbox, &mut puller, &mut lib, "take0001-mic", "flac", &flac);
+    add(
+        &mut outbox,
+        &mut puller,
+        &mut lib,
+        "take0001-mic",
+        "flac",
+        &flac,
+    );
     let done = run(&mut outbox, &mut puller, &mut lib, 40_000);
     assert_eq!(
         done,

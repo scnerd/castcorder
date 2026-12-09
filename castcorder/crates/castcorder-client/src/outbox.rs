@@ -301,9 +301,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         let track = n.trim_end_matches(".wav").to_string();
         let original = format!("{track}{}", castcorder_core::sync::ORIGINAL);
         let (has_flac_offer, has_original) = OUTBOX.with(|o| {
-            o.borrow()
-                .as_ref()
-                .map_or((false, false), |o| (o.contains(&track), o.contains(&original)))
+            o.borrow().as_ref().map_or((false, false), |o| {
+                (o.contains(&track), o.contains(&original))
+            })
         });
         if has_original && !has_flac_offer && has(format!("{track}{FLAC_OK}")) {
             // The WAV is already on its way (it goes first when there is no
