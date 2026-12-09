@@ -1,0 +1,203 @@
+//! Pacing of the outbox's uploads while a call is live.
+//!
+//! Tracks go to the host over the call's own connection, so an upload sent as
+//! fast as the data channel takes it fills the guest's uplink queue: the
+//! round trip grows, the browser's bandwidth estimate falls, and live audio
+//! and video degrade until co-hosts drop (David, 2026-12-09, once uploads
+//! started). The pacer lets the outbox send at a rate that follows the link:
+//! it grows slowly while the round trip stays near its floor, halves-ish
+//! (x0.6) the moment a queue builds, and never exceeds a share of the
+//! browser's estimate of what the link can carry. It is a token bucket plus
+//! that controller, with no browser types, so it is tested here against a
+//! model link.
+
+/// Slowest the uploads go while the call is live: 24 KB/s, about 200 kbit/s.
+pub const MIN_RATE: f64 = 24.0 * 1024.0;
+/// Fastest while the call is live: 1 MB/s.
+pub const MAX_RATE: f64 = 1024.0 * 1024.0;
+/// Where a call's uploads start: 256 KB/s.
+pub const START_RATE: f64 = 256.0 * 1024.0;
+/// Growth per second of calm.
+const GROW: f64 = 64.0 * 1024.0;
+/// How much the round trip may exceed its floor before the uploads back off.
+const QUEUE_S: f64 = 0.06;
+/// The share of the browser's outgoing-bitrate estimate the uploads may use.
+const SHARE: f64 = 0.3;
+/// The smallest burst the bucket allows, so one frame always fits.
+const MIN_BURST: f64 = 64.0 * 1024.0;
+
+#[derive(Clone, Debug)]
+pub struct Pacer {
+    rate: f64,
+    tokens: f64,
+    last: f64,
+    base_rtt: f64,
+    seen: u64,
+}
+
+impl Pacer {
+    pub fn new(now_s: f64) -> Self {
+        Pacer {
+            rate: START_RATE,
+            tokens: MIN_BURST,
+            last: now_s,
+            base_rtt: f64::INFINITY,
+            seen: 0,
+        }
+    }
+
+    /// Bytes per second the uploads may use now.
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    /// How many times [`Pacer::observe`] has been called.
+    pub fn observations(&self) -> u64 {
+        self.seen
+    }
+
+    fn refill(&mut self, now_s: f64) {
+        let dt = (now_s - self.last).max(0.0);
+        self.last = now_s;
+        let burst = (self.rate * 0.25).max(MIN_BURST);
+        self.tokens = (self.tokens + self.rate * dt).min(burst);
+    }
+
+    /// How many bytes may be sent now.
+    pub fn room(&mut self, now_s: f64) -> f64 {
+        self.refill(now_s);
+        self.tokens.max(0.0)
+    }
+
+    /// `n` bytes were sent.
+    pub fn spent(&mut self, n: f64) {
+        self.tokens -= n;
+    }
+
+    /// Once a second, from the connection's stats: the selected pair's round
+    /// trip (seconds, 0 if unknown) and the browser's estimate of the
+    /// outgoing bitrate (bits per second, 0 if unknown).
+    pub fn observe(&mut self, rtt_s: f64, available_bps: f64) {
+        self.seen += 1;
+        if rtt_s > 0.0 {
+            // The floor follows the lowest seen, rising slowly so a route
+            // change does not pin the pacer at its minimum for good.
+            self.base_rtt = if self.base_rtt.is_finite() {
+                (self.base_rtt * 1.01).min(rtt_s).max(0.0)
+            } else {
+                rtt_s
+            };
+            if rtt_s > self.base_rtt + QUEUE_S {
+                self.rate = (self.rate * 0.6).max(MIN_RATE);
+            } else {
+                self.rate = (self.rate + GROW).min(MAX_RATE);
+            }
+        }
+        if available_bps > 0.0 {
+            let cap = (available_bps / 8.0 * SHARE).max(MIN_RATE);
+            self.rate = self.rate.min(cap);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A shared link: `cap` bytes/s carries live media (`media` bytes/s,
+    /// always sent first) and the uploads behind it in one queue, as a
+    /// guest's uplink does. Its round trip is `base` plus the queue's drain
+    /// time. Returns (the worst queue delay seen after warm-up, bytes of
+    /// upload delivered).
+    fn run(pace: bool, cap: f64, media: f64, secs: u32) -> (f64, f64) {
+        let base = 0.04;
+        let mut p = Pacer::new(0.0);
+        let mut queue = 0.0_f64; // bytes waiting
+        let mut worst = 0.0_f64;
+        let mut delivered = 0.0;
+        let step = 0.05;
+        let mut t = 0.0;
+        while t < secs as f64 {
+            // Media goes out every step.
+            queue += media * step;
+            // The uploader sends what it is allowed (unpaced: as much as the
+            // 1 MB data-channel window leaves room for, so the queue stays
+            // about 1 MB deep).
+            let up = if pace {
+                let r = p.room(t);
+                p.spent(r);
+                r
+            } else {
+                (1024.0 * 1024.0 - queue).max(0.0)
+            };
+            queue += up;
+            // The link drains.
+            let out = (cap * step).min(queue);
+            queue -= out;
+            delivered += (out - media * step).max(0.0).min(up);
+            let delay = queue / cap;
+            if t > 5.0 {
+                worst = worst.max(delay);
+            }
+            if (t * 20.0).round() as u64 % 20 == 0 {
+                p.observe(base + delay, cap * 8.0 * 0.9);
+            }
+            t += step;
+        }
+        (worst, delivered)
+    }
+
+    #[test]
+    fn unpaced_uploads_fill_the_queue_and_paced_ones_do_not() {
+        // A 2 Mbit/s uplink carrying 1.2 Mbit/s of live audio and video.
+        let (cap, media) = (250_000.0, 150_000.0);
+        let (bad, _) = run(false, cap, media, 60);
+        let (good, delivered) = run(true, cap, media, 60);
+        assert!(bad > 1.0, "unpaced queue delay {bad}");
+        assert!(good < 0.25, "paced queue delay {good}");
+        assert!(
+            delivered > 20.0 * 1024.0 * 20.0,
+            "paced uploads still progress: {delivered}"
+        );
+    }
+
+    #[test]
+    fn backs_off_on_a_queue_and_grows_when_calm() {
+        let mut p = Pacer::new(0.0);
+        p.observe(0.04, 0.0);
+        let r0 = p.rate();
+        p.observe(0.04, 0.0);
+        assert!(p.rate() > r0);
+        let r1 = p.rate();
+        p.observe(0.40, 0.0);
+        assert!(p.rate() < r1 * 0.7);
+        for _ in 0..100 {
+            p.observe(1.0, 0.0);
+        }
+        assert_eq!(p.rate(), MIN_RATE);
+        for _ in 0..200 {
+            p.observe(0.04, 0.0);
+        }
+        assert_eq!(p.rate(), MAX_RATE);
+    }
+
+    #[test]
+    fn never_exceeds_a_share_of_the_estimate() {
+        let mut p = Pacer::new(0.0);
+        for _ in 0..100 {
+            p.observe(0.04, 2_000_000.0);
+        }
+        assert!(p.rate() <= 2_000_000.0 / 8.0 * SHARE + 1.0);
+    }
+
+    #[test]
+    fn the_bucket_limits_a_burst_and_refills_over_time() {
+        let mut p = Pacer::new(0.0);
+        let r = p.room(0.0);
+        assert!(r >= 64.0 * 1024.0);
+        p.spent(r);
+        assert!(p.room(0.0) < 1.0);
+        let later = p.room(1.0);
+        assert!(later > 60.0 * 1024.0 && later <= MIN_BURST.max(START_RATE * 0.25) + 1.0);
+    }
+}

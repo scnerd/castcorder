@@ -887,6 +887,7 @@ fn connect_channels(
     with_engine(|e| {
         e.control = Some(control.clone());
         e.data = Some(data.clone());
+        super::data::reset_pacer();
     });
 }
 

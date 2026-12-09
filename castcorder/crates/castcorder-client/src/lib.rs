@@ -39,6 +39,7 @@ pub mod leftover;
 pub mod levels;
 pub mod mobile;
 pub mod notes;
+pub mod pacer;
 pub mod pagelink;
 pub mod pairing;
 pub mod recorders;
