@@ -225,6 +225,26 @@ pub struct GstElement {
     pub required: bool,
 }
 
+/// Load the bundled transcription model that suits this machine, warmed up,
+/// and say which one it kept (installer smoke runs: the app launches and
+/// falls back to the CPU model where there is no usable GPU, or no Vulkan
+/// driver at all). Errors if the folder has no model or the build has no
+/// transcription engine.
+pub fn transcribe_check(models: &std::path::Path) -> Result<String, String> {
+    #[cfg(not(feature = "whisper"))]
+    {
+        let _ = models;
+        Err("this build has no transcription engine".into())
+    }
+    #[cfg(feature = "whisper")]
+    {
+        let w = castcorder_transcribe::load_best(models)?;
+        Ok(w.model()
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()))
+    }
+}
+
 /// Initialise GStreamer as native capture does and find each element it
 /// uses (installer smoke runs). Errors if GStreamer does not initialise or the
 /// build has no native capture.
