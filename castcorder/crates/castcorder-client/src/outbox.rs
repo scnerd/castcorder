@@ -293,7 +293,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     let mut audio_busy = false;
     OUTBOX.with(|o| {
         o.borrow_mut()
-            .get_or_insert_with(|| GuestOutbox::new(call, SyncConfig::default()));
+            .get_or_insert_with(|| GuestOutbox::new(call, guest_config()));
     });
     let names = entry_names(&dir).await?;
     let has = |n: String| names.contains(&n);
@@ -1047,4 +1047,14 @@ pub fn xfer_reset() {
     set(&out, "type", "xfer-progress");
     set(&out, "items", Array::new());
     post(&out);
+}
+
+/// The sync geometry the host expects, with frames small enough to pace: a
+/// default frame (64 KB) is a quarter of a second of a 2 Mbit/s uplink, which
+/// the call's audio would queue behind. Only the sender chooses frame size.
+fn guest_config() -> SyncConfig {
+    SyncConfig {
+        frame_payload: 16 * 1024,
+        ..SyncConfig::default()
+    }
 }

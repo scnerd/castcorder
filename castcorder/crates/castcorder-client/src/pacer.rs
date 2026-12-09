@@ -21,7 +21,7 @@ const GROW: f64 = 32.0 * 1024.0;
 /// How much the round trip may exceed its floor before the uploads back off.
 const QUEUE_S: f64 = 0.06;
 /// The smallest burst the bucket allows, so one frame always fits.
-const MIN_BURST: f64 = 64.0 * 1024.0;
+const MIN_BURST: f64 = 20.0 * 1024.0;
 
 /// The token bucket and its rate controller.
 #[derive(Clone, Debug)]
@@ -58,7 +58,7 @@ impl Pacer {
     fn refill(&mut self, now_s: f64) {
         let dt = (now_s - self.last).max(0.0);
         self.last = now_s;
-        let burst = (self.rate * 0.25).max(MIN_BURST);
+        let burst = (self.rate * 0.1).max(MIN_BURST);
         self.tokens = (self.tokens + self.rate * dt).min(burst);
     }
 
@@ -188,10 +188,10 @@ mod tests {
     fn the_bucket_limits_a_burst_and_refills_over_time() {
         let mut p = Pacer::new(0.0);
         let r = p.room(0.0);
-        assert!(r >= 64.0 * 1024.0);
+        assert!(r >= 20.0 * 1024.0);
         p.spent(r);
         assert!(p.room(0.0) < 1.0);
         let later = p.room(1.0);
-        assert!(later > 60.0 * 1024.0 && later <= MIN_BURST.max(START_RATE * 0.25) + 1.0);
+        assert!(later > 19.0 * 1024.0 && later <= MIN_BURST.max(START_RATE * 0.1) + 1.0);
     }
 }

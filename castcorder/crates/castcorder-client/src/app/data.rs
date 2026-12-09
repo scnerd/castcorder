@@ -8,7 +8,7 @@ pub(super) const DATA_MAX_BUFFERED: f64 = 1024.0 * 1024.0;
 pub(super) const DATA_LOW: u32 = 256 * 1024;
 
 /// The least room the pacer gives out at a time: a frame must fit.
-const PACE_MIN_ROOM: f64 = 32.0 * 1024.0;
+const PACE_MIN_ROOM: f64 = 20.0 * 1024.0;
 
 /// How many more bytes "data" should take now.
 pub(super) fn data_room() -> f64 {
