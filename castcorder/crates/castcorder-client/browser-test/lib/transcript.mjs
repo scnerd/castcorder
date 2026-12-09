@@ -118,6 +118,25 @@ export async function transcriptChecks() {
   check(said.every(([who]) => who === 'G'), 'only G spoke: ' + JSON.stringify(said));
   check(await P.evaluate(() => document.querySelector('.transcript-take h4')?.textContent) === 'Take 1', 'lines sit under their take');
 
+  // The panel follows the newest line, unless the reader scrolled up: squeeze
+  // it so it overflows, scroll up, and "Jump to latest" brings the bottom back.
+  await P.evaluate(() => { document.querySelector('#transcript-body').style.maxHeight = '60px'; });
+  // Go to the bottom first, so that going up is a scroll the page sees.
+  await P.evaluate(() => { const b = document.querySelector('#transcript-body'); b.scrollTop = b.scrollHeight; });
+  await new Promise((r) => setTimeout(r, 300));
+  await P.evaluate(() => { document.querySelector('#transcript-body').scrollTop = 0; });
+  await waitFor(() => P.isVisible('#transcript-latest'), 'scrolling up shows Jump to latest', 5000);
+  await P.click('#transcript-latest');
+  const atBottom = () => P.evaluate(() => { const b = document.querySelector('#transcript-body'); return b.scrollHeight - b.scrollTop - b.clientHeight <= 2; });
+  await waitFor(atBottom, 'Jump to latest returns to the newest line', 5000);
+  check(!(await P.isVisible('#transcript-latest')), 'at the bottom the transcript follows and Jump to latest hides');
+  // At the bottom, a new line arriving keeps the panel at the bottom (G's
+  // clip loops, so more lines keep coming).
+  const lineCount = () => P.evaluate(() => document.querySelectorAll('.transcript-line').length);
+  const before = await lineCount();
+  await waitFor(async () => (await lineCount()) > before, 'a new transcript line arrives', 40000);
+  await waitFor(atBottom, 'the panel followed the new line to the bottom', 5000);
+  await P.evaluate(() => { document.querySelector('#transcript-body').style.maxHeight = ''; });
   await P.fill('#transcript-search', 'THERE');
   const found = await text(P, '#transcript-count');
   check(/^\d+ of \d+ lines$/.test(found) && !found.startsWith('0 '), 'search finds the line: ' + found);

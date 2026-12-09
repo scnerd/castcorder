@@ -4,6 +4,7 @@
 //! transcript so far.
 
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
 use super::Ui;
 
@@ -12,6 +13,30 @@ type Said = (String, String, bool);
 
 #[component]
 pub(super) fn Transcript(ui: Ui) -> impl IntoView {
+    // The panel follows the newest line while the reader is at the bottom,
+    // and stays put once they scroll up to read; "Jump to latest" returns.
+    let body = NodeRef::<leptos::html::Div>::new();
+    let stuck = RwSignal::new(true);
+    let at_bottom = move || {
+        body.get()
+            .is_none_or(|b| b.scroll_height() - b.scroll_top() - b.client_height() <= 40)
+    };
+    let to_bottom = move || {
+        if let Some(b) = body.get() {
+            b.set_scroll_top(b.scroll_height());
+        }
+    };
+    Effect::new(move |_| {
+        ui.transcript.track();
+        ui.transcript_drafts.track();
+        ui.transcript_query.track();
+        if stuck.get_untracked() {
+            // After the new lines are in the page.
+            let cb = wasm_bindgen::closure::Closure::once_into_js(to_bottom);
+            let _ = window()
+                .set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 0);
+        }
+    });
     let view = move || {
         let lines = ui.transcript.get();
         let drafts = ui.transcript_drafts.get();
@@ -59,10 +84,17 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
         }
     };
     view! {
-        <input id="transcript-search" type="search" placeholder="Search the transcript"
-            aria-label="Search the transcript"
-            prop:value=move || ui.transcript_query.get()
-            on:input=move |ev| ui.transcript_query.set(event_target_value(&ev))/>
-        {view}
+      <div class="transcript-wrap">
+        <div class="side-body" id="transcript-body" node_ref=body
+            on:scroll=move |_| stuck.set(at_bottom())>
+            <input id="transcript-search" type="search" placeholder="Search the transcript"
+                aria-label="Search the transcript"
+                prop:value=move || ui.transcript_query.get()
+                on:input=move |ev| ui.transcript_query.set(event_target_value(&ev))/>
+            {view}
+        </div>
+        <button id="transcript-latest" class="btn tiny primary" hidden=move || stuck.get()
+            on:click=move |_| { stuck.set(true); to_bottom(); }>"Jump to latest"</button>
+      </div>
     }
 }
