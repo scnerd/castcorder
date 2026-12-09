@@ -699,3 +699,14 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .chat-form { display: flex; gap: 8px; }
 .chat-form input { flex: 1; min-width: 0; }
 .chat-toast span { flex: 1; overflow-wrap: anywhere; }
+
+/* Stage layout (cast-m429, app/stage.rs): tiles sized to the stage and their count, or one pinned
+   large with the others in a strip. Phones keep the rules above. */
+.stage.fitted { min-height: 0; overflow-y: auto; justify-content: center; align-content: center; }
+.stage.fitted .tile { min-height: 0; }
+.tile-pin { position: absolute; right: 10px; top: 10px; z-index: 4; padding: 4px 10px; border-radius: 999px;
+  border: 0; background: rgba(0, 0, 0, 0.6); color: #e8eaed; font-size: 12px; font-weight: 600; cursor: pointer;
+  opacity: 0; transition: opacity .12s; }
+.tile:hover .tile-pin, .tile-pin:focus-visible, .tile.pinned .tile-pin { opacity: 1; }
+.tile .tile-relay { right: 70px; }
+@media (max-width: 760px) { .tile-pin { display: none; } .tile .tile-relay { right: 10px; } }
