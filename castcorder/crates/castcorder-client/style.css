@@ -635,6 +635,9 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
   background: var(--warn-bg); color: var(--warn); border: 1px solid var(--warn-line); font-size: 13px; font-weight: 600; }
 
 /* The Transcript panel (cast-7hm.3). */
+.transcript-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#transcript-latest { position: absolute; right: 16px; bottom: 16px; z-index: 2; }
+#transcript-latest[hidden] { display: none; }
 #transcript-search {
   width: 100%;
   margin-bottom: 8px;

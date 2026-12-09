@@ -1018,9 +1018,7 @@ fn Call(ui: Ui) -> impl IntoView {
                         <button class="btn tiny outline" aria-label="Close transcript" on:click=move |_| ui.transcript_open.set(Some(false))>
                             <Icon name="x" small=true/></button>
                     </div>
-                    <div class="side-body">
-                        <super::transcript::Transcript ui=ui/>
-                    </div>
+                    <super::transcript::Transcript ui=ui/>
                 </aside>
             </div>
 
