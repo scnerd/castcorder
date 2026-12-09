@@ -1021,6 +1021,86 @@ fn relabel_tiles() {
     }
 }
 
+/// How long audio may stay silent on the wire before it is worth a warning.
+const AUDIO_STALL_MS: f64 = 3000.0;
+/// How often each audio stream logs its counters while flowing.
+const AUDIO_LOG_MS: f64 = 10_000.0;
+
+/// Last audio counter seen per stream: (packets, when it last moved, when
+/// last logged, warned of a stall).
+type FlowState = (f64, f64, f64, bool);
+
+thread_local! {
+    static AUDIO_FLOW: std::cell::RefCell<std::collections::HashMap<String, FlowState>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Record audio flow for the log (a call that loses audio while the
+/// connection stays up leaves no other trace): the counters every 10 s, a
+/// warning when a stream's packets stop for 3 s, and a note when they resume.
+/// `who` is the origin of an inbound stream, or "out" for the one we send.
+fn watch_audio_flow(who: &str, s: &JsValue, packets_key: &str, bytes_key: &str) {
+    let now = js_sys::Date::now();
+    let packets = num(s, packets_key);
+    let verdict = AUDIO_FLOW.with(|m| {
+        let mut m = m.borrow_mut();
+        let e = m
+            .entry(who.to_string())
+            .or_insert((packets, now, now, false));
+        if packets > e.0 {
+            let was_stalled = e.3;
+            let gap = now - e.1;
+            e.0 = packets;
+            e.1 = now;
+            e.3 = false;
+            if was_stalled {
+                return Some((true, gap));
+            }
+        } else if now - e.1 >= AUDIO_STALL_MS && !e.3 {
+            e.3 = true;
+            return Some((false, now - e.1));
+        }
+        None
+    });
+    match verdict {
+        Some((false, ms)) => warn!(
+            stream = who,
+            silent_ms = ms as u64,
+            packets,
+            "audio stopped flowing"
+        ),
+        Some((true, ms)) => info!(
+            stream = who,
+            silent_ms = ms as u64,
+            packets,
+            "audio flowing again"
+        ),
+        None => {}
+    }
+    let due = AUDIO_FLOW.with(|m| {
+        let mut m = m.borrow_mut();
+        match m.get_mut(who) {
+            Some(e) if now - e.2 >= AUDIO_LOG_MS => {
+                e.2 = now;
+                true
+            }
+            _ => false,
+        }
+    });
+    if due {
+        info!(
+            stream = who,
+            packets,
+            bytes = num(s, bytes_key) as u64,
+            lost = num(s, "packetsLost") as i64,
+            jitter_ms = (num(s, "jitter") * 1000.0) as u64,
+            audio_level = num(s, "audioLevel"),
+            concealed = num(s, "concealedSamples") as u64,
+            "audio flow"
+        );
+    }
+}
+
 /// Every second: refresh inbound counters per origin and kind (for the UI
 /// and tests): packets and bytes, and for video the frames decoded and their
 /// size.
@@ -1034,6 +1114,20 @@ pub(super) async fn refresh_inbound(ui: Ui) -> Result<(), JsValue> {
     let a2 = arr.clone();
     let f = Closure::<dyn FnMut(JsValue)>::new(move |s: JsValue| {
         let kind = string(&s, "kind");
+        if kind == "audio" {
+            let ty = string(&s, "type");
+            if ty == "outbound-rtp" {
+                watch_audio_flow("out", &s, "packetsSent", "bytesSent");
+            } else if ty == "inbound-rtp" {
+                let mid = string(&s, "mid");
+                let who = origins
+                    .iter()
+                    .find(|(m, _)| *m == mid)
+                    .map(|(_, o)| o.clone())
+                    .unwrap_or_else(|| format!("mid {mid}"));
+                watch_audio_flow(&who, &s, "packetsReceived", "bytesReceived");
+            }
+        }
         if string(&s, "type") != "inbound-rtp" || !(kind == "audio" || kind == "video") {
             return;
         }
