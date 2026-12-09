@@ -8,9 +8,9 @@ Usage: uv run scripts/check_install_dlls.py INSTALL_DIR
 
 Scans every .exe and .dll under INSTALL_DIR (the exe, its DLLs and the
 plugins) and fails on any imported DLL that is neither in INSTALL_DIR nor a
-Windows system DLL (an API set, or in System32). The MSVC runtime counts as
-system only if it is in INSTALL_DIR: a clean machine lacks it, though the CI
-runner has it in System32.
+Windows system DLL (an API set, or in System32). The MSVC runtime and the Vulkan
+loader count as system only if they are in INSTALL_DIR: a clean machine lacks
+them, though the CI runner has them in System32.
 """
 
 import re
@@ -20,8 +20,13 @@ from pathlib import Path
 import pefile
 
 API_SET = re.compile(r"^(api|ext)-ms-", re.IGNORECASE)
-# Not on a clean machine: must be shipped app-locally.
-CRT = re.compile(r"^(vcruntime|msvcp|concrt|vcomp)\d+(_\d+)?\.dll$", re.IGNORECASE)
+# Not on a clean machine: must be shipped app-locally. The Vulkan loader is
+# only there with a GPU driver (or a Vulkan SDK, as on the CI runner), and the
+# app must start without one, so it ships its own (it then finds no GPU and
+# transcribes on the CPU).
+CRT = re.compile(
+    r"^((vcruntime|msvcp|concrt|vcomp)\d+(_\d+)?|vulkan-1)\.dll$", re.IGNORECASE
+)
 
 
 def imports(path: Path) -> set[str]:
