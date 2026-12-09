@@ -308,6 +308,7 @@ try {
     };
     const rtts = [];
     let dropped = false;
+    let sawIncoming = false;
     let last = null;
     const t0 = Date.now();
     while (!landed() && Date.now() - t0 < 240000) {
@@ -315,12 +316,16 @@ try {
       if (r && r.rtt !== null) rtts.push(r.rtt);
       if (r) last = r;
       if ((await state(EC)) !== 'connected') dropped = true;
+      // Dana's home lists the recording as it arrives, with how far it has got.
+      const show = (await api(D, '/rooms')).rooms.find((r) => r.name === 'Show');
+      const mine = ((show && show.incoming) || []).find((t) => t.take === take && t.participant.startsWith('Eli'));
+      if (mine && mine.percent !== null && mine.percent > 0) sawIncoming = true;
       await sleep(500);
     }
     const done = landed();
     console.log('info uplink take ' + take + (unpaced ? ' (unpaced)' : ' (paced)') + ': ' + rtts.length + ' samples, round trip p90 '
       + Math.round(p90(rtts) * 1000) + ' ms, uploaded ' + done + ' in ' + Math.round((Date.now() - t0) / 1000) + ' s, last audio report ' + JSON.stringify(last));
-    return { p90: p90(rtts), dropped, done };
+    return { p90: p90(rtts), dropped, done, sawIncoming };
   };
   const raw = await uplinkPhase(2, true);
   check(raw.p90 > baseRtt + 0.12, 'without pacing, a 2 Mbit/s uplink makes the upload queue up (round trip p90 ' + Math.round(raw.p90 * 1000) + ' ms over ' + Math.round(baseRtt * 1000) + ' ms idle)');
@@ -329,6 +334,7 @@ try {
   check(!paced.dropped && (await state(EC)) === 'connected', 'with pacing, Eli stays connected through the upload');
   check(paced.p90 < baseRtt + 0.12, 'with pacing, the call\x27s round trip stays near its idle level while Eli uploads (p90 ' + Math.round(paced.p90 * 1000) + ' ms over ' + Math.round(baseRtt * 1000) + ' ms idle)');
   check(paced.done, 'and the paced upload still reaches Dana\x27s install');
+  check(raw.sawIncoming && paced.sawIncoming, 'Dana\x27s home lists Eli\x27s recording with its progress while it arrives');
   unshape();
   await EC.evaluate(() => { window.__castcorderNoPacing = false; });
 
