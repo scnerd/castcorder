@@ -56,6 +56,18 @@ export function watchChips(page) {
   });
 }
 
+// The dot sits on the chip's vertical centre (a stray margin once pushed it low).
+export async function dotCentred(page) {
+  const off = await page.evaluate(() => {
+    const c = document.querySelector('#self-track');
+    const d = c && c.querySelector('.dot');
+    if (!d) return null;
+    const a = c.getBoundingClientRect(), b = d.getBoundingClientRect();
+    return Math.abs((a.top + a.bottom) / 2 - (b.top + b.bottom) / 2);
+  });
+  check(off !== null && off <= 1, `track chip dot is vertically centred (off by ${off} px)`);
+}
+
 export const chipLog = (page) => page.evaluate(() => window.__chipLog || {});
 
 // `seq` appears in `log` in order (other states may come between).
@@ -75,6 +87,7 @@ export async function chipsBeforeTake(A, B) {
   await watchChips(A);
   await watchChips(B);
   check(true, 'before the take every track chip reads Ready');
+  await dotCentred(A);
 }
 
 // Take 1 recording: every chip Recording, the producer's roll-up "2 of 2".
