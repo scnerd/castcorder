@@ -16,8 +16,9 @@
 //!   `<room>/<call>`; one [`Library`] per folder at a time: the open call's
 //!   when it is that call, else one kept in `elsewhere`, which a call opening
 //!   or closing hands over ([`Call::park_open`]).
-//! - Below live media: its puller asks for nothing while a take records or a
-//!   guest in the call is still syncing (data already asked for still lands).
+//! - Below live media: its puller asks for nothing while a take records (data
+//!   already asked for still lands). A guest in the call that is still syncing
+//!   does not hold it back: every connection has its own uplink.
 
 use std::collections::BTreeMap;
 

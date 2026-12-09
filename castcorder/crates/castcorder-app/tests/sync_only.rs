@@ -331,6 +331,38 @@ fn a_guest_that_left_syncs_over_a_sync_only_connection_beside_another_rooms_call
     // Bob opens the show: it is live.
     let b = connect(&host, "show", 2, false).unwrap();
     assert_eq!(live_room(&host).as_deref(), Some("show"));
+    // Bob is in the call with a big track of his own to deliver, which his
+    // device never sends (a slow uplink): his transfer stays unfinished the
+    // whole test. Alice's must not wait behind it: each device's uplink is
+    // its own, so the host pulls from every connection at once.
+    let mut b_rpc = rpc(&b);
+    join(&b, &mut b_rpc, "Bob");
+    let b_disk = SimDisk::new(6);
+    let b_track = data(2 * 1024 * 1024 + 5);
+    let mut bf = b_disk.open("b1.wav").unwrap();
+    bf.write_at(0, &b_track).unwrap();
+    bf.sync().unwrap();
+    let mut b_outbox: GuestOutbox<SimFile> = GuestOutbox::new("host", SyncConfig::default());
+    let b_offer = b_outbox
+        .add(
+            TrackOffer {
+                device: device_of(&host, 2),
+                take: TakeId(9),
+                source: SourceId("bobmic".into()),
+                kind: SourceKind::Audio,
+                name: "b1".into(),
+                size: 0,
+                root: [0; 32],
+                format: "wav".into(),
+            },
+            b_disk.open("b1.wav").unwrap(),
+        )
+        .unwrap();
+    let id = b_rpc.send(Request::OfferTrack(b_offer)).unwrap();
+    assert!(
+        matches!(answer(&b, &mut b_rpc, id), Response::TrackAccepted { .. }),
+        "Bob's track is offered and left unsent"
+    );
 
     // Alice comes back sync-only for the late show: admitted beside the
     // show's live call, not one of its guests.
