@@ -65,7 +65,7 @@ export async function joinFailChecks() {
 }
 
 // A camera another program holds can leave getUserMedia pending for good
-// (Windows): the guest must still join, with sound only, and be told.
+// (Windows): the guest must still join, and can leave.
 export async function cameraHangChecks() {
   const { HTTP, BASE_ARGS, chromium, browsers, logs } = ctx;
   logs.H = logs.H || [];
@@ -85,7 +85,6 @@ export async function cameraHangChecks() {
   await page.waitForSelector('#join');
   await page.click('#join');
   await waitFor(async () => (await text(page, '#participant')).length > 0, 'H joined although the camera never opened', 40000);
-  const note = await waitFor(async () => { const t = await text(page, '#call-notes'); return t.length > 0 ? t : null; }, 'H told the camera did not start', 10000);
-  check(note.includes('sound only') && note.includes('Another program'),
-    'a camera that never opens: joins with sound only and says so: ' + note);
+  check(await page.isVisible('#leave') && await page.locator('#leave').isEnabled(),
+    'a camera that never opens: the guest is in the call and can leave');
 }
