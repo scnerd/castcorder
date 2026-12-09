@@ -429,6 +429,10 @@ jobs:
           uv run scripts/check_app_dylibs.py "$app"
           sudo mv /Library/Frameworks/GStreamer.framework "$RUNNER_TEMP/GStreamer.framework.moved"
           for v in $(env | grep -E '^(GST|DYLD)_' | cut -d= -f1); do unset "$v"; done
+          # The bundled models load and run (Metal where the machine has it, else
+          # the CPU); only system frameworks are linked (check_app_dylibs).
+          "$exe" --smoke-whisper 2>&1 | tee smoke-whisper.log
+          grep -q WHISPER_OK smoke-whisper.log
           "$exe" --smoke-gst 2>&1 | tee smoke-gst.log
           grep -q GST_OK smoke-gst.log
           if grep '^GST_ELEMENT' smoke-gst.log | grep -v " $app/"; then
