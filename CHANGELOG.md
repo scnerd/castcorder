@@ -24,6 +24,9 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- The Windows app starts on computers without a Vulkan graphics driver (it failed with
+  "vulkan-1.dll was not found"). The installer now ships the Vulkan loader, and transcription
+  falls back to the CPU when no GPU is available.
 - The tray's Rooms menu no longer lists archived rooms.
 - Reaching the rendezvous no longer stalls for about 20 seconds when one of its addresses does
   not answer (a reachability check then failed every other time on some networks): each address
