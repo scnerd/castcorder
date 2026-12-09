@@ -113,7 +113,7 @@ import { namesChecks } from './lib/names.mjs';
 import { roomsChecks } from './lib/rooms.mjs';
 import { rejoinChecks } from './lib/rejoin.mjs';
 import { hostRestartChecks } from './lib/hostrestart.mjs';
-import { joinFailChecks, cameraHangChecks } from './lib/joinfail.mjs';
+import { joinFailChecks, cameraHangChecks, ownPageBridgeChecks } from './lib/joinfail.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
 import { transcriptChecks } from './lib/transcript.mjs';
@@ -381,7 +381,7 @@ try {
   if (MODE !== 'fallback' && want('rooms')) await roomsChecks();
   if (MODE !== 'fallback' && want('restart')) await hostRestartChecks();
   if ((FULL || MODE === 'firefox') && want('rejoin')) await rejoinChecks();
-  if (FULL && want('joinfail')) { await joinFailChecks(); await cameraHangChecks(); }
+  if (FULL && want('joinfail')) { await joinFailChecks(); await cameraHangChecks(); await ownPageBridgeChecks(); }
   if (MODE !== 'fallback' && want('lobby')) await lobbyChecks();
   // Every mode: in fallback the backups take the AudioWorklet path too.
   if (want('devices')) await devicesChecks();
