@@ -80,7 +80,15 @@ thread_local! {
     /// The tracks whose FLAC copy is being made.
     static COPYING: RefCell<std::collections::BTreeSet<String>> =
         const { RefCell::new(std::collections::BTreeSet::new()) };
+    /// When each track's copy was first started (ms), for [`COPY_GRACE_MS`].
+    static COPY_STARTED: RefCell<std::collections::BTreeMap<String, f64>> =
+        const { RefCell::new(std::collections::BTreeMap::new()) };
 }
+
+/// How long a track waits for its FLAC copy before its WAV goes anyway: a
+/// quick copy goes first with nothing in between, a slow one never leaves the
+/// uplink idle (the WAV goes, and the copy supersedes it when done).
+const COPY_GRACE_MS: f64 = 15_000.0;
 
 /// The marker of a finished, checked FLAC copy (see the module docs).
 const FLAC_OK: &str = ".flac-ok";
@@ -358,6 +366,17 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             // The WAV goes now, as the original, at the back of the audio
             // queue; the copy is made meanwhile and goes ahead of it when done.
             start_copy(track.clone());
+            let started = COPY_STARTED.with(|m| {
+                *m.borrow_mut()
+                    .entry(track.clone())
+                    .or_insert_with(js_sys::Date::now)
+            });
+            if js_sys::Date::now() - started < COPY_GRACE_MS {
+                h.close();
+                wav.close();
+                prepare_later();
+                continue;
+            }
         }
         let base = TrackOffer {
             device: string(&meta, "device"),
