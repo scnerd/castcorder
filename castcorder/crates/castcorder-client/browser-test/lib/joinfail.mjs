@@ -63,3 +63,28 @@ export async function joinFailChecks() {
   check(cam.includes('sound only') && cam.includes('address bar') && await K.isVisible('#call-notes'),
     'blocked camera: joins with sound only and says so: ' + cam);
 }
+
+// A camera another program holds can leave getUserMedia pending for good
+// (Windows): the guest must still join, and can leave.
+export async function cameraHangChecks() {
+  const { HTTP, BASE_ARGS, chromium, browsers, logs } = ctx;
+  logs.H = logs.H || [];
+  const browser = await chromium.launch({ headless: true, channel: 'chromium', args: BASE_ARGS });
+  browsers.push(browser);
+  const c = await browser.newContext({ permissions: ['microphone', 'camera'], ignoreHTTPSErrors: true });
+  await c.addInitScript(() => {
+    const gum = MediaDevices.prototype.getUserMedia;
+    MediaDevices.prototype.getUserMedia = function (cons) {
+      if (cons && cons.video) return new Promise(() => {});
+      return gum.call(this, cons);
+    };
+  });
+  const page = await c.newPage();
+  page.on('console', (m) => logs.H.push(m.text()));
+  await page.goto(HTTP + '/?name=H');
+  await page.waitForSelector('#join');
+  await page.click('#join');
+  await waitFor(async () => (await text(page, '#participant')).length > 0, 'H joined although the camera never opened', 40000);
+  check(await page.isVisible('#leave') && await page.locator('#leave').isEnabled(),
+    'a camera that never opens: the guest is in the call and can leave');
+}

@@ -85,7 +85,21 @@ pub(super) async fn join(ui: Ui) -> Result<(), JsValue> {
     spawn_local(start_capture(ui, raw, epoch));
     if ui.camera.get_untracked() {
         // Before connecting, so the first offer already carries it.
-        camera_on(ui, epoch).await;
+        // A camera that is slow to open (a permission prompt, another
+        // program holding it, which can leave the request pending for good
+        // on Windows) must not keep the call from connecting: after a while
+        // the call goes on without it, and the camera joins when it opens.
+        spawn_local(camera_on(ui, epoch));
+        let waited = js_sys::Date::now();
+        while ui.camera_state.get_untracked() == "starting"
+            && !stale(epoch)
+            && js_sys::Date::now() - waited < CAMERA_WAIT_MS
+        {
+            crate::mailbox::sleep_ms(50).await;
+        }
+        if ui.camera_state.get_untracked() == "starting" {
+            warn!("the camera is slow to open; joining without it for now");
+        }
         if stale(epoch) {
             return Ok(());
         }
@@ -99,6 +113,9 @@ pub(super) async fn join(ui: Ui) -> Result<(), JsValue> {
     connect(ui, epoch);
     Ok(())
 }
+
+/// How long joining waits for the camera before connecting without it.
+const CAMERA_WAIT_MS: f64 = 8000.0;
 
 thread_local! {
     /// Set once a connection had to ask for relay credentials: later
