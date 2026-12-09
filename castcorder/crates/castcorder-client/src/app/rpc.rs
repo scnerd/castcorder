@@ -147,6 +147,9 @@ pub(super) fn pump_rpc(ui: Ui) {
                         }
                         Err(err) => warn!(error = ?err, "sources not reported"),
                     }
+                    // What was typed while the connection was down.
+                    let pending = ui.chat_pending.get_untracked();
+                    super::chat::send_pending(rpc, &mut e.chat_requests, &pending);
                 }
                 other => {
                     warn!(call = %ctx.call, device = %ctx.device, response = ?other, "join refused");
@@ -184,6 +187,7 @@ pub(super) fn pump_rpc(ui: Ui) {
                 None => e.source_requests.push(id),
             }
         }
+        super::chat::answers(rpc, &mut e.chat_requests, ui);
         for id in std::mem::take(&mut e.ack_requests) {
             match rpc.take_response(id) {
                 Some(Response::Done) => {}
@@ -340,6 +344,10 @@ pub(super) fn pump_rpc(ui: Ui) {
                     // recorded in.
                     let scope = format!("{}/{}/{}", e.ctx.host_scope, c.room, c.call);
                     if e.ctx.call != scope {
+                        // Another call: another chat (the host sends its own next).
+                        ui.chat.set(Vec::new());
+                        ui.chat_unread.set(0);
+                        ui.chat_toast.set(None);
                         info!(call = %scope, device = %ctx.device, room = %c.room, "in call {}", c.call);
                         e.ctx.call = scope;
                         crate::logging::context().set(castcorder_core::logging::CALL, &e.ctx.call);
@@ -389,6 +397,10 @@ pub(super) fn pump_rpc(ui: Ui) {
                     ui.transcript_drafts
                         .update(|d| crate::transcript::finished(d, &lines));
                     ui.transcript.update(|t| crate::transcript::merge(t, lines));
+                }
+                Event::Chat(lines) => {
+                    info!(call = %ctx.call, lines = lines.len(), "chat lines");
+                    super::chat::heard(ui, e.participant.map(|p| p.0), lines);
                 }
                 Event::TranscriptDraft(d) => {
                     ui.transcript_drafts

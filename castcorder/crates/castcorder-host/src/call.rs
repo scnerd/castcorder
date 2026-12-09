@@ -470,6 +470,8 @@ pub struct Call<C: Clock = SystemClock> {
     transcripts: Option<crate::transcript::Transcripts>,
     /// The open call's transcript so far, for latecomers.
     transcript: Vec<castcorder_protocol::TranscriptLine>,
+    /// The open call's chat.
+    chat: crate::chat::Chat,
 }
 
 /// How often the library volume's free space is read (host timeline, us).
@@ -643,6 +645,7 @@ impl<C: Clock + Clone> Call<C> {
             links: BTreeMap::new(),
             transcripts: None,
             transcript: Vec::new(),
+            chat: crate::chat::Chat::default(),
         };
         call.save_room();
         call
@@ -1149,6 +1152,70 @@ impl<C: Clock + Clone> Call<C> {
         for chunk in transcript_chunks(&self.transcript) {
             if rpc.emit(Event::Transcript(chunk)).is_err() {
                 warn!(guest = to.0, "transcript not sent: channel closed");
+                return;
+            }
+        }
+    }
+
+    /// `from` says `text` in the call's chat: file it and send it to
+    /// everyone in the call, `from` included.
+    fn chat(&mut self, from: GuestId, nonce: u64, text: &str) -> Response {
+        // Joined: not merely connected (a connection is named, and could
+        // be sent events, from its offer on).
+        let joined = self.room.joined_person(from.0).is_some();
+        let (true, Some(name), Some(device)) =
+            (joined, self.names.get(&from), self.room.device_of(from.0))
+        else {
+            return Response::Error {
+                kind: ErrorKind::InvalidState,
+                message: "join first".into(),
+            };
+        };
+        let said = self.chat.say(
+            self.call_dir.as_deref(),
+            crate::chat::Sender {
+                device,
+                participant: ParticipantId(from.0),
+                name,
+            },
+            nonce,
+            text,
+            self.timeline.now_us(),
+        );
+        let line = match said {
+            Ok(Some(line)) => line,
+            // Said before (a resend after a dropped connection).
+            Ok(None) => return Response::Done,
+            Err(crate::chat::Refused::Empty) => {
+                return Response::Error {
+                    kind: ErrorKind::InvalidState,
+                    message: "nothing to say".into(),
+                };
+            }
+            Err(crate::chat::Refused::TooFast) => {
+                return Response::Error {
+                    kind: ErrorKind::NotAllowed,
+                    message: "too many messages; wait a few seconds".into(),
+                };
+            }
+        };
+        let event = Event::Chat(vec![line]);
+        for (id, rpc) in &mut self.rpc {
+            if self.room.joined_person(id.0).is_some() && rpc.emit(event.clone()).is_err() {
+                warn!(guest = id.0, "chat not sent: channel closed");
+            }
+        }
+        Response::Done
+    }
+
+    /// Tell a guest that just joined the chat so far.
+    fn send_chat(&mut self, to: GuestId) {
+        let Some(rpc) = self.rpc.get_mut(&to) else {
+            return;
+        };
+        for chunk in crate::chat::chunks(self.chat.lines(), TRANSCRIPT_CHUNK_BYTES) {
+            if rpc.emit(Event::Chat(chunk)).is_err() {
+                warn!(guest = to.0, "chat not sent: channel closed");
                 return;
             }
         }
@@ -1827,6 +1894,10 @@ impl<C: Clock + Clone> Call<C> {
                     Request::Room(RoomAction::SetPassword(p)) => {
                         info!(guest = id.0, set = p.is_some(), "request: set password")
                     }
+                    // Nor what people type to each other.
+                    Request::Chat { text, .. } => {
+                        info!(guest = id.0, chars = text.chars().count(), "request: chat")
+                    }
                     other => info!(guest = id.0, request = ?other, "request"),
                 }
                 let not_allowed = |message| Response::Error {
@@ -1924,6 +1995,7 @@ impl<C: Clock + Clone> Call<C> {
                         self.disk.insert(id, free_bytes);
                         Response::Done
                     }
+                    Request::Chat { nonce, text } => self.chat(id, nonce, &text),
                 };
                 if let Some(rpc) = self.rpc.get_mut(&id) {
                     let _ = rpc.respond(rid, response);
@@ -1937,6 +2009,7 @@ impl<C: Clock + Clone> Call<C> {
                     self.send_paths(id);
                     self.tell_path(id);
                     self.send_transcript(id);
+                    self.send_chat(id);
                     self.calls_dirty = true;
                     self.save_room();
                     self.broadcast_room();

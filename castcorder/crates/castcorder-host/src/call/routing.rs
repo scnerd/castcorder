@@ -291,6 +291,7 @@ impl<C: Clock + Clone> Call<C> {
         self.call_id = None;
         self.call_dir = None;
         self.transcript.clear();
+        self.chat = crate::chat::Chat::default();
         self.last_take = 0;
         self.reset_call_state();
     }
@@ -368,6 +369,7 @@ impl<C: Clock + Clone> Call<C> {
         self.last_take = takes.last().copied().unwrap_or(0);
         self.call_id = Some(id.to_string());
         self.transcript = crate::transcript::load(&call_dir);
+        self.chat = crate::chat::Chat::load(&call_dir);
         self.call_dir = Some(call_dir);
         self.safety = SafetyWriter::spawn(
             SafetyRecorder::new(id, self.timeline.id()),

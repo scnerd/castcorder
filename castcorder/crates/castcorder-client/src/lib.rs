@@ -32,6 +32,7 @@
 //! The real-browser test is `task test:browser:client` (see `browser-test/`).
 
 pub mod capturepath;
+pub mod chat;
 pub mod delivery;
 pub mod leftcall;
 pub mod leftover;

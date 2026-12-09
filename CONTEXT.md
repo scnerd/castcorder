@@ -74,6 +74,10 @@ _Avoid_: Recording, clip, segment
 One participant's recording of a single source for one take (e.g. Alice's microphone for take 2). A track's audio is exactly what the device delivered: no echo cancellation, noise suppression, gain, or alignment is ever applied to it.
 _Avoid_: File, stem, recording
 
+**Chat**:
+The call's text messages, typed by participants to everyone in the call and kept with the call. It travels on the call's control channel, so it works when audio does not.
+_Avoid_: Messages, DM, comments
+
 **Timing Metadata**:
 The clock-synchronisation record captured alongside a track that places its samples on the call's shared timeline.
 _Avoid_: Sync data, timecode

@@ -8,6 +8,12 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Added
+
+- Chat in calls. The Chat button (under More on a phone) sends a message to everyone in the
+  call, and an unread count and a banner show new ones. It works when audio does not, a message
+  typed while disconnected is sent once you reconnect, and the chat is saved with the call.
+
 ## [0.1.4] - 2026-12-09
 
 ### Added
