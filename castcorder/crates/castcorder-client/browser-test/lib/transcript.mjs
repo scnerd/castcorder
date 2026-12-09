@@ -77,7 +77,10 @@ export async function transcriptChecks() {
   const shown = (sel) => P.locator(sel).isVisible();
   check(await shown('#transcript-side') && await shown('#guest-count'),
     'a wide page shows the Transcript panel and People side by side without asking');
-  check((await text(P, '#transcript-count')).startsWith('Nothing yet'), 'the panel is empty before a take: ' + await text(P, '#transcript-count'));
+  // Transcribed between takes too (David, 2026-12-09), and every page says so.
+  for (const [n, p] of [['P', P], ['G', G]]) {
+    check(await p.locator('#transcript-on').isVisible(), n + '\'s top bar says the call is being transcribed');
+  }
   await P.click('#open-transcript');
   check(!(await shown('#transcript-side')), 'the top bar\'s Transcript button closes it');
   await P.click('#open-transcript');
@@ -106,17 +109,24 @@ export async function transcriptChecks() {
       }
     }).observe(document.body, { subtree: true, childList: true, characterData: true });
   });
+  await waitFor(async () => P.evaluate((phrase) => [...document.querySelectorAll('.transcript-take')]
+    .some((t) => t.querySelector('h4')?.textContent === 'Between takes'
+      && [...t.querySelectorAll('.transcript-line:not(.draft) .said')].some((s) => s.textContent === phrase)), PHRASE),
+  'G is heard between takes, under "Between takes"', 40000);
+  check(true, 'what is said before a take is transcribed, under "Between takes"');
   await P.click('#take-start');
   const said = await waitFor(async () => {
-    const lines = await P.evaluate(() => [...document.querySelectorAll('.transcript-line:not(.draft)')]
+    const lines = await P.evaluate(() => [...document.querySelectorAll('.transcript-take')]
+      .filter((t) => t.querySelector('h4')?.textContent === 'Take 1')
+      .flatMap((t) => [...t.querySelectorAll('.transcript-line:not(.draft)')])
       .map((l) => [l.querySelector('.who')?.textContent, l.querySelector('.said')?.textContent]));
     return lines.find(([who, s]) => who === 'G' && s === PHRASE) ? lines : null;
-  }, 'G is heard saying "' + PHRASE + '" in P\'s Transcript panel', 40000);
+  }, 'G is heard saying "' + PHRASE + '" in take 1 in P\'s Transcript panel', 40000);
   const drafts = await P.evaluate(() => window.__drafts);
   check(drafts.some((d) => d.startsWith('hello') && d !== PHRASE),
     'while G was still talking, P saw drafts of what G had said so far: ' + JSON.stringify(drafts));
   check(said.every(([who]) => who === 'G'), 'only G spoke: ' + JSON.stringify(said));
-  check(await P.evaluate(() => document.querySelector('.transcript-take h4')?.textContent) === 'Take 1', 'lines sit under their take');
+  check(said.length > 0, 'lines sit under their take');
 
   // The panel follows the newest line, unless the reader scrolled up: squeeze
   // it so it overflows, scroll up, and "Jump to latest" brings the bottom back.

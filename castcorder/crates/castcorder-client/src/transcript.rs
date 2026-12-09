@@ -35,9 +35,9 @@ pub fn finished(drafts: &mut Vec<TranscriptLine>, new: &[TranscriptLine]) {
 pub type Shown<'a> = (&'a TranscriptLine, bool);
 
 /// The lines and drafts that match `query` (in the text or the speaker's
-/// name, any case; every word of the query must appear), grouped by take:
-/// each take in order with its matching lines in spoken order, drafts
-/// marked `true`.
+/// name, any case; every word of the query must appear), in spoken order,
+/// grouped into runs of one take (take 0: between takes, which comes
+/// before, between and after takes), drafts marked `true`.
 pub fn view<'a>(
     lines: &'a [TranscriptLine],
     drafts: &'a [TranscriptLine],
@@ -50,7 +50,7 @@ pub fn view<'a>(
         .map(|l| (l, false))
         .chain(drafts.iter().map(|d| (d, true)))
         .collect();
-    sorted.sort_by_key(|(l, draft)| (l.take, l.host_us, *draft));
+    sorted.sort_by_key(|(l, draft)| (l.host_us, *draft));
     for (l, draft) in sorted {
         let hay = format!("{} {}", l.name, l.text).to_lowercase();
         if !words.iter().all(|w| hay.contains(w.as_str())) {
@@ -135,5 +135,29 @@ mod tests {
         let cy = view(&lines, &[], "cy thanks");
         assert_eq!(cy, vec![(1, vec![(&lines[1], false)])]);
         assert!(view(&lines, &[], "nobody said this").is_empty());
+    }
+
+    #[test]
+    fn talk_between_takes_is_its_own_run_in_spoken_order() {
+        let lines = vec![
+            line(1, "Bea", 1, 300, "In the take"),
+            line(2, "Cy", 0, 100, "Before we start"),
+            line(1, "Bea", 0, 500, "That went well"),
+            line(2, "Cy", 2, 700, "Take two"),
+            line(1, "Bea", 0, 200, "Ready"),
+        ];
+        let runs: Vec<(u32, Vec<&str>)> = view(&lines, &[], "")
+            .into_iter()
+            .map(|(t, v)| (t, v.into_iter().map(|(l, _)| l.text.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                (0, vec!["Before we start", "Ready"]),
+                (1, vec!["In the take"]),
+                (0, vec!["That went well"]),
+                (2, vec!["Take two"]),
+            ]
+        );
     }
 }

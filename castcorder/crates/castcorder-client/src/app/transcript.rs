@@ -58,7 +58,7 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             .map(|(_, v)| v.iter().filter(|l| !l.2).count())
             .sum();
         let summary = if total == 0 && drafts.is_empty() {
-            "Nothing yet. What people say while a take records appears here.".to_string()
+            "Nothing yet. What people say in the call appears here, between takes too.".to_string()
         } else if query.trim().is_empty() {
             format!("{total} lines")
         } else {
@@ -69,7 +69,7 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             <div id="transcript">
                 {takes.into_iter().map(|(take, lines)| view! {
                     <section class="transcript-take" data-take=take>
-                        <h4>{format!("Take {take}")}</h4>
+                        <h4>{if take == 0 { "Between takes".to_string() } else { format!("Take {take}") }}</h4>
                         <ul>
                             {lines.into_iter().map(|(name, text, draft)| view! {
                                 <li class="transcript-line" class:draft=draft>

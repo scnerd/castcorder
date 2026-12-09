@@ -16,8 +16,11 @@
 //! speech, less often when the engine is slower than that (audio waiting to
 //! be read means it is behind), and finished lines always go first.
 //!
-//! Only audio sent while a take records is given to it, so nothing said
-//! between takes is transcribed (guests are told when a take records).
+//! What is said between takes is transcribed too, as take 0 (David,
+//! 2026-12-09: the transcript is useful all through a call); every page is
+//! told the transcript is on (`Event::TranscriptOn`) and says so. Silence
+//! costs only Opus decoding and the segmenter's level check: the engine
+//! runs on speech alone.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;

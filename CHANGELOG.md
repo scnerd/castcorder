@@ -14,6 +14,12 @@ moves them under the new version (docs/release.md).
   call, and an unread count and a banner show new ones. It works when audio does not, a message
   typed while disconnected is sent once you reconnect, and the chat is saved with the call.
 
+### Changed
+
+- The live transcript runs for the whole call, not only while a take records. What is said
+  between takes shows under "Between takes" and is saved with the call, and the call's top bar
+  says "Transcribing" so everyone knows. Muting yourself in the call also stops your transcript.
+
 ## [0.1.4] - 2026-12-09
 
 ### Added

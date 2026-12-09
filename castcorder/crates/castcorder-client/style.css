@@ -186,6 +186,8 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 .pill.rec .rec-time[hidden] { display: none; }
 .pill.idle { background: var(--surface2); color: var(--muted); }
 .pill.idle .dot { border: 2px solid var(--muted); }
+.pill-note { padding-left: 8px; border-left: 1px solid var(--border); font-size: 13px; font-weight: 500; }
+.pill-note[hidden] { display: none; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
   border: 1px solid var(--border); font-size: 13px; font-weight: 500; background: transparent; }
 .chip.warn { color: var(--warn); border-color: var(--warn-line); }

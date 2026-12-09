@@ -398,6 +398,7 @@ pub(super) fn pump_rpc(ui: Ui) {
                         .update(|d| crate::transcript::finished(d, &lines));
                     ui.transcript.update(|t| crate::transcript::merge(t, lines));
                 }
+                Event::TranscriptOn(on) => ui.transcript_on.set(on),
                 Event::Chat(lines) => {
                     info!(call = %ctx.call, lines = lines.len(), "chat lines");
                     super::chat::heard(ui, e.participant.map(|p| p.0), lines);

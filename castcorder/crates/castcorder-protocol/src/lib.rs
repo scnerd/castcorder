@@ -769,6 +769,11 @@ pub enum Event {
     /// joining, every message of the call so far; then each new one, to
     /// everyone in the call. In `seq` order.
     Chat(Vec<ChatLine>),
+    /// Whether the host transcribes the call (appended): sent on joining.
+    /// While true, what anyone says in the call is transcribed, between
+    /// takes too (their lines carry take 0), and filed with the call, so
+    /// every page says so.
+    TranscriptOn(bool),
 }
 
 /// One line of the live transcript: what one participant said in one
@@ -779,7 +784,7 @@ pub struct TranscriptLine {
     pub participant: ParticipantId,
     /// Their display name then.
     pub name: String,
-    /// The take it was said in.
+    /// The take it was said in; take 0: between takes.
     pub take: TakeId,
     /// When they started saying it, on the host timeline (microseconds).
     pub host_us: i64,
@@ -1220,6 +1225,7 @@ mod tests {
                 host_us: 1_767_225_600_000_000,
                 text: "<b>not bold</b>".into(),
             }])),
+            CoreMessage::Event(Event::TranscriptOn(true)),
             CoreMessage::Event(Event::Role(Role {
                 producer: true,
                 host_machine: false,
@@ -1791,6 +1797,7 @@ mod tests {
             vec![20, 1, 0]
         );
         assert_eq!(encode(&Event::Chat(vec![])), vec![21, 0]);
+        assert_eq!(encode(&Event::TranscriptOn(true)), vec![22, 1]);
     }
 
     #[test]
