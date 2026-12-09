@@ -32,7 +32,10 @@ fn now_s() -> f64 {
 /// not starve. A sync-only connection (after the call, from the tray) is
 /// not.
 fn in_live_call() -> bool {
-    with_engine(|e| e.participant.is_some() && !e.sync_only)
+    // `window.__castcorderNoPacing` is the tests' switch for showing what
+    // unpaced uploads do to a call on a constrained link (journey.mjs).
+    let off = get(&window().into(), "__castcorderNoPacing").as_bool() == Some(true);
+    !off && with_engine(|e| e.participant.is_some() && !e.sync_only)
 }
 
 /// How many more bytes may be sent on "data" now: its room, and while in a
@@ -176,6 +179,7 @@ pub(super) fn send_frames(frames: &JsValue) {
             return false;
         };
         let paced = e.participant.is_some() && !e.sync_only;
+        let paced = paced && get(&window().into(), "__castcorderNoPacing").as_bool() != Some(true);
         for f in Array::from(frames).iter() {
             let buf: js_sys::ArrayBuffer = f.unchecked_into();
             if paced {

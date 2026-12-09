@@ -115,6 +115,15 @@ export function jitter(home, ms, spread, reorder) {
     'delay', ms + 'ms', spread + 'ms', 'reorder', reorder + '%', '25%');
   return () => { try { inNs(ns, 'tc', 'qdisc', 'del', 'dev', 'wan', 'root'); } catch { /* gone */ } };
 }
+// Caps a home's uplink (its router's link to the internet) at `rate` (a tc
+// rate such as '2mbit') with a queue of `latency` ms, as a home connection
+// has: what fills it shows as delay. Returns the function that undoes it.
+export function shape(home, rate, latency = 300) {
+  const ns = ROUTER[home];
+  inNs(ns, 'tc', 'qdisc', 'add', 'dev', 'wan', 'root', 'tbf',
+    'rate', rate, 'burst', '16kb', 'latency', latency + 'ms');
+  return () => { try { inNs(ns, 'tc', 'qdisc', 'del', 'dev', 'wan', 'root'); } catch { /* gone */ } };
+}
 export function rebind(home) {
   const ns = ROUTER[home];
   // Not --random: that would make the NAT symmetric (a new port per
