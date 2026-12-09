@@ -49,6 +49,7 @@
 
 mod background;
 mod capture;
+mod chat;
 mod contact_offer;
 mod data;
 mod devices;
@@ -242,6 +243,8 @@ struct Engine {
     camera_requests: Vec<RequestId>,
     /// Source reports (`DeviceSources`) awaiting their answer.
     source_requests: Vec<RequestId>,
+    /// Chat messages awaiting their answer, with their nonces.
+    chat_requests: Vec<(RequestId, u64)>,
     /// The others' cameras as signalled (`Event::CameraState`), by
     /// participant id: their tile shows camera-off while it says off,
     /// whatever its video track reports.
@@ -503,6 +506,18 @@ struct Ui {
     transcript_drafts: RwSignal<Vec<castcorder_protocol::TranscriptLine>>,
     /// What the Transcript panel searches for.
     transcript_query: RwSignal<String>,
+    /// The call's chat, in `seq` order.
+    chat: RwSignal<Vec<castcorder_protocol::ChatLine>>,
+    /// Typed here, not yet answered by the host (sent again on a rejoin).
+    chat_pending: RwSignal<Vec<crate::chat::Pending>>,
+    /// Others' messages since the Chat panel was last open.
+    chat_unread: RwSignal<usize>,
+    /// The latest of those, in a banner until dismissed or the panel opens.
+    chat_toast: RwSignal<Option<castcorder_protocol::ChatLine>>,
+    /// What is typed in the Chat panel's box.
+    chat_draft: RwSignal<String>,
+    /// Why the last message was refused (empty: it was not).
+    chat_error: RwSignal<String>,
     /// The last producer request's result.
     producer_result: RwSignal<String>,
     /// The last debug request's result.
@@ -565,6 +580,7 @@ enum Panel {
     Closed,
     People,
     Recordings,
+    Chat,
 }
 
 impl Ui {

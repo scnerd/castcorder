@@ -224,6 +224,41 @@ pub enum Request {
         /// What to change.
         change: SourceChange,
     },
+    /// Say `text` in the call's chat (appended): the host files it in the
+    /// call and sends it to everyone in the call ([`Event::Chat`]), the
+    /// sender included. Answered with [`Response::Done`], also when `nonce`
+    /// repeats one this participant's device already sent in the call (a
+    /// resend after a dropped connection is not said twice), or an error
+    /// with [`ErrorKind::InvalidState`] (nothing to say, or not joined) or
+    /// [`ErrorKind::NotAllowed`] (too many messages too fast).
+    Chat {
+        /// Picked at random by the sender for this message; the same on a
+        /// resend.
+        nonce: u64,
+        /// What to say. The host trims it, drops control characters and
+        /// keeps at most [`CHAT_MAX_CHARS`] characters.
+        text: String,
+    },
+}
+
+/// The most characters one chat message keeps.
+pub const CHAT_MAX_CHARS: usize = 2000;
+
+/// One message of a call's chat, as the host filed it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatLine {
+    /// Its place in the call's chat, from 0: the order everyone sees, and
+    /// how a device tells a line it has from a new one.
+    pub seq: u32,
+    /// Who said it.
+    pub participant: ParticipantId,
+    /// Their display name then.
+    pub name: String,
+    /// When the host got it, on the host timeline (microseconds since the
+    /// Unix epoch).
+    pub host_us: i64,
+    /// What was said: plain text, never markup.
+    pub text: String,
 }
 
 /// One input device as a participant's browser lists it (cast-swn).
@@ -730,6 +765,10 @@ pub enum Event {
     /// [`Event::Transcript`] line, or a draft with empty text, clears it.
     /// `host_us` is when the utterance began. Drafts are never filed.
     TranscriptDraft(TranscriptLine),
+    /// Messages of the call's chat ([`Request::Chat`]; appended): on
+    /// joining, every message of the call so far; then each new one, to
+    /// everyone in the call. In `seq` order.
+    Chat(Vec<ChatLine>),
 }
 
 /// One line of the live transcript: what one participant said in one
@@ -1012,6 +1051,10 @@ mod tests {
                 participant: ParticipantId(3),
                 change: SourceChange::RemoveBackup("mic-2".into()),
             },
+            Request::Chat {
+                nonce: 0x0123_4567_89ab_cdef,
+                text: "Lost your audio, can you hear me?".into(),
+            },
         ]
     }
 
@@ -1170,6 +1213,13 @@ mod tests {
                 host_us: 12_345_678,
                 text: "And now for".into(),
             })),
+            CoreMessage::Event(Event::Chat(vec![ChatLine {
+                seq: 4,
+                participant: ParticipantId(2),
+                name: "Bea Smith".into(),
+                host_us: 1_767_225_600_000_000,
+                text: "<b>not bold</b>".into(),
+            }])),
             CoreMessage::Event(Event::Role(Role {
                 producer: true,
                 host_machine: false,
@@ -1732,6 +1782,15 @@ mod tests {
             }),
             vec![18, 0, 0, 0]
         );
+        // Chat (appended).
+        assert_eq!(
+            encode(&Request::Chat {
+                nonce: 1,
+                text: String::new()
+            }),
+            vec![20, 1, 0]
+        );
+        assert_eq!(encode(&Event::Chat(vec![])), vec![21, 0]);
     }
 
     #[test]

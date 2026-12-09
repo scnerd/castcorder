@@ -95,6 +95,10 @@ pub(super) fn Icon(name: &'static str, #[prop(optional)] small: bool) -> impl In
         .into_any(),
         "folder" => view! { <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/> }
             .into_any(),
+        "chat" => view! {
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        }
+        .into_any(),
         "lines" => view! { <path d="M4 6h16M4 10h16M4 14h10M4 18h7"/> }.into_any(),
         "link" => view! {
             <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"/>
@@ -742,6 +746,18 @@ fn Call(ui: Ui) -> impl IntoView {
         }
     };
     let pressed = move |p: Panel| if panel() == p { "true" } else { "false" };
+    // Opening the Chat panel reads what was unread.
+    Effect::new(move |_| {
+        if panel() == Panel::Chat {
+            ui.chat_unread.set(0);
+            ui.chat_toast.set(None);
+        }
+    });
+    let unread = move || match ui.chat_unread.get() {
+        0 => String::new(),
+        n if n > 99 => "99+".into(),
+        n => n.to_string(),
+    };
     // Opening a side panel closes the Devices dialog (cast-3u9).
     Effect::new(move |_| {
         if !matches!(ui.panel.get(), Panel::Closed | Panel::Auto) {
@@ -910,6 +926,10 @@ fn Call(ui: Ui) -> impl IntoView {
                     </Show>
                     <button class="btn" id="open-recordings" aria-pressed=move || pressed(Panel::Recordings) on:click=move |_| toggle(Panel::Recordings)>
                         <Icon name="folder" small=true/>"Recordings"</button>
+                    <button class="btn" id="open-chat" aria-pressed=move || pressed(Panel::Chat) on:click=move |_| toggle(Panel::Chat)
+                        aria-label=move || match ui.chat_unread.get() { 0 => "Chat".to_string(), n => format!("Chat, {n} unread") }>
+                        <Icon name="chat" small=true/>"Chat"
+                        <span class="badge" id="chat-unread" hidden=move || ui.chat_unread.get() == 0>{unread}</span></button>
                     <button class="btn" id="open-transcript" aria-pressed=move || if transcript_shown() { "true" } else { "false" }
                         on:click=move |_| toggle_transcript()>
                         <Icon name="lines" small=true/>"Transcript"</button>
@@ -924,6 +944,7 @@ fn Call(ui: Ui) -> impl IntoView {
                         <span>{move || ui.notes.get().join(" ")}</span>
                         <button id="call-notes-dismiss" class="btn" on:click=move |_| ui.notes.set(Vec::new())>"Dismiss"</button></div>
                     <super::contact_offer::ContactOfferBanner ui=ui/>
+                    <super::chat::ChatToast ui=ui/>
                     <div id="disk-warning" class="banner" role="status" hidden=move || !ui.disk.get().iter().any(|d| d.low)>
                         <Icon name="alert" small=true/>
                         <span><strong>"Low disk space"</strong>
@@ -963,6 +984,7 @@ fn Call(ui: Ui) -> impl IntoView {
                         <h2>{move || match panel() {
                             Panel::People => "People and call",
                             Panel::Recordings => "Recordings",
+                            Panel::Chat => "Chat",
                             _ => "",
                         }}</h2>
                         <button class="btn tiny outline" aria-label="Close panel" on:click=move |_| ui.panel.set(Panel::Closed)>
@@ -971,6 +993,9 @@ fn Call(ui: Ui) -> impl IntoView {
                     <div class="side-body">
                         <div class="section" hidden=move || panel() != Panel::People>
                             <Producer ui=ui/>
+                        </div>
+                        <div class="section chat-section" hidden=move || panel() != Panel::Chat>
+                            <super::chat::Chat ui=ui/>
                         </div>
                         <div class="section" hidden=move || panel() != Panel::Recordings>
                             <Show when=producer>
@@ -982,7 +1007,7 @@ fn Call(ui: Ui) -> impl IntoView {
                                 <recordings::YourRecordings ui=ui/>
                             </Show>
                         </div>
-                        <details class="diag">
+                        <details class="diag" hidden=move || panel() == Panel::Chat>
                             <summary>"Connection details"</summary>
                             <dl>
                                 <dt>"Connection"</dt><dd id="state">{move || ui.connection.get()}</dd>
@@ -1097,10 +1122,14 @@ fn Call(ui: Ui) -> impl IntoView {
                                 </Show>
                                 <button id="more-transcript" class="btn ghost" on:click=move |_| { phone_more.set(false); toggle_transcript() }>
                                     <Icon name="lines" small=true/>"Transcript"</button>
+                                <button id="more-chat" class="btn ghost" on:click=move |_| { phone_more.set(false); toggle(Panel::Chat) }>
+                                    <Icon name="chat" small=true/>"Chat"
+                                    <span class="badge" hidden=move || ui.chat_unread.get() == 0>{unread}</span></button>
                             </div>
                         </Show>
                         <button id="dock-more" class="dock-btn" aria-expanded=move || if phone_more.get() { "true" } else { "false" }
-                            on:click=move |_| phone_more.update(|o| *o = !*o)>"..."</button>
+                            on:click=move |_| phone_more.update(|o| *o = !*o)>"..."
+                            <span class="badge dock-badge" id="more-unread" hidden=move || ui.chat_unread.get() == 0>{unread}</span></button>
                         <span class="dock-label">"More"</span>
                     </div>
                     <Show when=producer>
@@ -1190,6 +1219,12 @@ pub(super) fn App() -> impl IntoView {
         transcript: RwSignal::new(Vec::new()),
         transcript_drafts: RwSignal::new(Vec::new()),
         transcript_query: RwSignal::new(String::new()),
+        chat: RwSignal::new(Vec::new()),
+        chat_pending: RwSignal::new(Vec::new()),
+        chat_unread: RwSignal::new(0),
+        chat_toast: RwSignal::new(None),
+        chat_draft: RwSignal::new(String::new()),
+        chat_error: RwSignal::new(String::new()),
         producer_result: RwSignal::new(String::new()),
         debug_result: RwSignal::new(String::new()),
         // `?camera=off` joins with the camera off.

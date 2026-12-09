@@ -238,7 +238,8 @@ impl Call {
                     | Request::SharedRooms
                     | Request::Invite(_)
                     | Request::OfferContact { .. }
-                    | Request::ChangeSource { .. } => Response::Error {
+                    | Request::ChangeSource { .. }
+                    | Request::Chat { .. } => Response::Error {
                         kind: ErrorKind::NotAllowed,
                         message: "one call only in this example".into(),
                     },

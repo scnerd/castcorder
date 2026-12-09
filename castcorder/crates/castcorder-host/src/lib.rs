@@ -13,6 +13,7 @@
 pub mod appupdate;
 mod args;
 mod call;
+mod chat;
 pub mod contact;
 pub mod contact_link;
 mod http;

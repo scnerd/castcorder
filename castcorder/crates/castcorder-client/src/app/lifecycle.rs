@@ -218,6 +218,9 @@ pub(super) fn disconnect() {
         e.mic_requests.clear();
         e.camera_requests.clear();
         e.source_requests.clear();
+        // Unanswered chat messages stay pending and go again after the
+        // next join, under the same nonce.
+        e.chat_requests.clear();
         // The host sends every camera's state again after the next join.
         e.cameras.clear();
         // And every connection's path.
