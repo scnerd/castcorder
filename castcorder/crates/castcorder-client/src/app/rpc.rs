@@ -1044,7 +1044,9 @@ fn watch_audio_flow(who: &str, s: &JsValue, packets_key: &str, bytes_key: &str) 
     let packets = num(s, packets_key);
     let verdict = AUDIO_FLOW.with(|m| {
         let mut m = m.borrow_mut();
-        let e = m.entry(who.to_string()).or_insert((packets, now, now, false));
+        let e = m
+            .entry(who.to_string())
+            .or_insert((packets, now, now, false));
         if packets > e.0 {
             let was_stalled = e.3;
             let gap = now - e.1;
@@ -1061,8 +1063,18 @@ fn watch_audio_flow(who: &str, s: &JsValue, packets_key: &str, bytes_key: &str) 
         None
     });
     match verdict {
-        Some((false, ms)) => warn!(stream = who, silent_ms = ms as u64, packets, "audio stopped flowing"),
-        Some((true, ms)) => info!(stream = who, silent_ms = ms as u64, packets, "audio flowing again"),
+        Some((false, ms)) => warn!(
+            stream = who,
+            silent_ms = ms as u64,
+            packets,
+            "audio stopped flowing"
+        ),
+        Some((true, ms)) => info!(
+            stream = who,
+            silent_ms = ms as u64,
+            packets,
+            "audio flowing again"
+        ),
         None => {}
     }
     let due = AUDIO_FLOW.with(|m| {
