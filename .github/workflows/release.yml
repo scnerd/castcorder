@@ -276,7 +276,12 @@ jobs:
         run: |
           $dest = 'castcorder/crates/castcorder-app/vulkan'
           New-Item -ItemType Directory -Force $dest | Out-Null
-          Copy-Item "$env:VULKAN_SDK\Bin\vulkan-1.dll" $dest
+          # Newer SDKs keep the loader out of Bin; the SDK installer puts the
+          # runtime copy in System32 (the runner has no GPU driver of its own).
+          $dll = @(Get-ChildItem $env:VULKAN_SDK -Recurse -Filter vulkan-1.dll -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'x86|Bin32|Lib32' }) + @(Get-Item 'C:\Windows\System32\vulkan-1.dll' -ErrorAction SilentlyContinue) | Select-Object -First 1
+          if (-not $dll) { Get-ChildItem $env:VULKAN_SDK -Recurse -Filter 'vulkan*' | Select-Object -First 20 FullName; throw 'no vulkan-1.dll found' }
+          Write-Host "Shipping $($dll.FullName) $($dll.VersionInfo.ProductVersion)"
+          Copy-Item $dll.FullName $dest
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
