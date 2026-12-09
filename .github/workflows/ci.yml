@@ -33,7 +33,7 @@ jobs:
 
       # Python tooling always goes through uv, never pip.
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
 
       # For the tofu-fmt hook and the deploy/tofu validation below.
       - name: Install OpenTofu
@@ -137,7 +137,7 @@ jobs:
       # picking between them runs on the real pair: on this GPU-less runner the
       # GPU model is too slow and the CPU model must be kept.
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
 
       - name: Cache bundled models
         id: bundled-models
