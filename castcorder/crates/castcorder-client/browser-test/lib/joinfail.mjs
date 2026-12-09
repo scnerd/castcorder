@@ -88,3 +88,24 @@ export async function cameraHangChecks() {
   check(await page.isVisible('#leave') && await page.locator('#leave').isEnabled(),
     'a camera that never opens: the guest is in the call and can leave');
 }
+
+// In the app, the call window on the host machine's own page must not hand
+// the app its (empty) list of joined rooms: the app refuses the command from
+// that page, and each leave logged a denial. A stand-in for the app's bridge
+// records the commands the page invokes.
+export async function ownPageBridgeChecks() {
+  const { HTTP } = ctx;
+  const T = await openGuest('T', [], HTTP, async (c) => {
+    await c.addInitScript(() => {
+      window.__invoked = [];
+      window.__TAURI_INTERNALS__ = { invoke: (cmd) => { window.__invoked.push(cmd); return Promise.resolve(null); } };
+    });
+  }, 'T');
+  await T.click('#join');
+  await waitFor(async () => (await text(T, '#participant')).length > 0, 'T joined', 30000);
+  await T.click('#leave');
+  await sleep(1500);
+  const invoked = await T.evaluate(() => window.__invoked);
+  check(!invoked.includes('joined_rooms_save'),
+    "the host machine's own page does not hand the app its joined rooms: " + JSON.stringify(invoked));
+}

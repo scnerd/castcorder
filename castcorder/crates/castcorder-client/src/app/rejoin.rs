@@ -139,8 +139,11 @@ fn save(list: &[Room]) {
     ) {
         let _ = s.set_item(KEY, &t);
         // The app's call window also hands the list to the app, for the home
-        // to show as cards (cast-n56.9); a browser has no bridge.
-        if super::contact_offer::bridge().is_some() {
+        // to show as cards (cast-n56.9); a browser has no bridge. Not from
+        // the host machine's own page: it remembers no rooms (its home lists
+        // them), and the app refuses the command there, so each leave logged
+        // a denial.
+        if super::contact_offer::bridge().is_some() && !home::is_local_page() {
             spawn_local(async move {
                 let args = object();
                 set(&args, "rooms", t);
