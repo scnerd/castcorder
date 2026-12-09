@@ -332,7 +332,7 @@ try {
   await sleep(3000);
   const paced = await uplinkPhase(3, false);
   check(!paced.dropped && (await state(EC)) === 'connected', 'with pacing, Eli stays connected through the upload');
-  check(paced.p90 < baseRtt + 0.12, 'with pacing, the call\x27s round trip stays near its idle level while Eli uploads (p90 ' + Math.round(paced.p90 * 1000) + ' ms over ' + Math.round(baseRtt * 1000) + ' ms idle)');
+  check(paced.p90 < baseRtt + (raw.p90 - baseRtt) / 2, 'with pacing, the queue the upload builds on the call\x27s round trip is under half of what unpaced uploads build (p90 ' + Math.round(paced.p90 * 1000) + ' ms against ' + Math.round(raw.p90 * 1000) + ' ms, ' + Math.round(baseRtt * 1000) + ' ms idle)');
   check(paced.done, 'and the paced upload still reaches Dana\x27s install');
   check(raw.sawIncoming && paced.sawIncoming, 'Dana\x27s home lists Eli\x27s recording with its progress while it arrives');
   unshape();

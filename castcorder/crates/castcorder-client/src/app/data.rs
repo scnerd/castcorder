@@ -7,6 +7,9 @@ pub(super) const DATA_MAX_BUFFERED: f64 = 1024.0 * 1024.0;
 /// The bufferedamountlow threshold of "data".
 pub(super) const DATA_LOW: u32 = 256 * 1024;
 
+/// The least room the pacer gives out at a time: a frame must fit.
+const PACE_MIN_ROOM: f64 = 32.0 * 1024.0;
+
 /// How many more bytes "data" should take now.
 pub(super) fn data_room() -> f64 {
     with_engine(|e| {
@@ -43,7 +46,15 @@ fn in_live_call() -> bool {
 pub(super) fn send_room() -> f64 {
     let room = data_room();
     if room > 0.0 && in_live_call() {
-        PACER.with(|p| room.min(p.borrow_mut().room(now_s())))
+        // Less than a frame's worth is no room: the worker would send nothing
+        // and nobody would ask again, so wait for the bucket to fill (a retry
+        // is scheduled by the caller).
+        let paced = PACER.with(|p| p.borrow_mut().room(now_s()));
+        if paced < PACE_MIN_ROOM {
+            0.0
+        } else {
+            room.min(paced)
+        }
     } else {
         room
     }
