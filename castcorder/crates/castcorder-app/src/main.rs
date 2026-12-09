@@ -59,6 +59,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("--smoke-gst") {
         std::process::exit(smoke_gst());
     }
+    if std::env::args().nth(1).as_deref() == Some("--smoke-whisper") {
+        std::process::exit(smoke_whisper());
+    }
     let mut args = AppArgs::parse(std::env::args().skip(1)).unwrap_or_else(|e| {
         eprintln!("castcorder-app: {e}");
         eprintln!(
@@ -180,6 +183,26 @@ fn main() {
 /// needs is found. Prints `GST_ELEMENT <name> <plugin file>` or
 /// `GST_MISSING <name>` per element, then `GST_OK`; exit code 1 if a required
 /// element is missing or the build has no native capture.
+/// `castcorder-app --smoke-whisper`: load the bundled transcription model that
+/// suits this machine (the CPU one where there is no usable GPU or Vulkan
+/// driver) and print `WHISPER_OK <model>`.
+fn smoke_whisper() -> i32 {
+    let Some(models) = castcorder_app::default_models() else {
+        eprintln!("castcorder-app: no transcription models found");
+        return 1;
+    };
+    match castcorder_host::transcribe_check(&models) {
+        Ok(model) => {
+            println!("WHISPER_OK {model}");
+            0
+        }
+        Err(e) => {
+            eprintln!("castcorder-app: transcription: {e}");
+            1
+        }
+    }
+}
+
 fn smoke_gst() -> i32 {
     let elements = match castcorder_host::native_capture_check() {
         Ok(e) => e,

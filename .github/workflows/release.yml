@@ -139,7 +139,7 @@ jobs:
             os: windows-latest
             bundles: nsis,msi
             features: desktop,native-capture,project-rendezvous,vulkan
-            extra_config: --config tauri.gst.conf.json --config tauri.models.conf.json
+            extra_config: --config tauri.gst.conf.json --config tauri.vulkan-win.conf.json --config tauri.models.conf.json
             target_args: ""
             bundle_dir: castcorder/target/release/bundle
           - name: macos
@@ -256,7 +256,10 @@ jobs:
           PKG_CONFIG_PATH="$root/lib/pkgconfig" pkg-config --modversion gstreamer-1.0
 
       # whisper.cpp's Vulkan backend needs the Vulkan headers, loader and glslc
-      # to build; the installed app needs only the GPU driver's loader.
+      # to build. The exe imports the loader (vulkan-1.dll), which only a machine
+      # with a GPU driver has, so the Windows installers ship the SDK's copy
+      # beside the exe: without a driver it finds no GPU and transcription runs
+      # on the CPU, instead of the app failing to start.
       - name: Install the Vulkan SDK (Windows)
         if: matrix.name == 'windows'
         shell: pwsh
@@ -266,6 +269,19 @@ jobs:
           & $exe --root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install | Out-Host
           "VULKAN_SDK=C:\VulkanSDK" >> $env:GITHUB_ENV
           "C:\VulkanSDK\Bin" >> $env:GITHUB_PATH
+
+      - name: Stage the Vulkan loader (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          $dest = 'castcorder/crates/castcorder-app/vulkan'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          # Newer SDKs keep the loader out of Bin; the SDK installer puts the
+          # runtime copy in System32 (the runner has no GPU driver of its own).
+          $dll = @(Get-ChildItem $env:VULKAN_SDK -Recurse -Filter vulkan-1.dll -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch 'x86|Bin32|Lib32' }) + @(Get-Item 'C:\Windows\System32\vulkan-1.dll' -ErrorAction SilentlyContinue) | Select-Object -First 1
+          if (-not $dll) { Get-ChildItem $env:VULKAN_SDK -Recurse -Filter 'vulkan*' | Select-Object -First 20 FullName; throw 'no vulkan-1.dll found' }
+          Write-Host "Shipping $($dll.FullName) $($dll.VersionInfo.ProductVersion)"
+          Copy-Item $dll.FullName $dest
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
@@ -360,8 +376,9 @@ jobs:
           Start-Process -Wait $setup.FullName -ArgumentList '/S', "/D=$dir"
           if (-not (Test-Path "$dir/client/index.html")) { throw 'client not installed' }
           if (-not (Test-Path "$dir/gstreamer-1.0-0.dll")) { throw 'GStreamer not installed' }
+          if (-not (Test-Path "$dir/vulkan-1.dll")) { throw 'Vulkan loader not installed' }
           if (-not (Test-Path "$dir/licenses/gstreamer/NOTICE.txt")) { throw 'GStreamer notice not installed' }
-          foreach ($n in 'rust-crates.html', 'whisper.cpp-and-ggml-LICENSE.txt', 'libopus-COPYING.txt', 'openai-whisper-models-LICENSE.txt') {
+          foreach ($n in 'rust-crates.html', 'whisper.cpp-and-ggml-LICENSE.txt', 'libopus-COPYING.txt', 'openai-whisper-models-LICENSE.txt', 'vulkan-loader-LICENSE.txt') {
             if (-not (Test-Path "$dir/licenses/third-party/$n")) { throw "licence notice $n not installed" }
           }
           foreach ($m in 'ggml-small.en-q5_1.bin', 'ggml-base.en-q8_0.bin') {
@@ -378,6 +395,11 @@ jobs:
           if ($gst -notmatch 'GST_OK') { throw 'GStreamer did not initialise with every element' }
           $outside = $gst -split "`n" | Where-Object { $_ -match '^GST_ELEMENT \S+ (.+)$' -and -not $Matches[1].Trim().StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }
           if ($outside) { throw "plugins loaded from outside the install: $outside" }
+          # The runner has no GPU: the installed exe starts with its own Vulkan
+          # loader, finds no device and loads the CPU model.
+          $whisper = & "$dir/castcorder-app.exe" --smoke-whisper 2>&1 | Out-String
+          Write-Host $whisper
+          if ($whisper -notmatch 'WHISPER_OK ggml-base') { throw 'transcription did not fall back to the CPU model' }
           $out = & "$dir/castcorder-app.exe" --smoke 2>&1 | Out-String
           Write-Host $out
           if ($out -notmatch 'APP_READY') { throw 'smoke run did not reach APP_READY' }
@@ -412,6 +434,10 @@ jobs:
           uv run scripts/check_app_dylibs.py "$app"
           sudo mv /Library/Frameworks/GStreamer.framework "$RUNNER_TEMP/GStreamer.framework.moved"
           for v in $(env | grep -E '^(GST|DYLD)_' | cut -d= -f1); do unset "$v"; done
+          # The bundled models load and run (Metal where the machine has it, else
+          # the CPU); only system frameworks are linked (check_app_dylibs).
+          "$exe" --smoke-whisper 2>&1 | tee smoke-whisper.log
+          grep -q WHISPER_OK smoke-whisper.log
           "$exe" --smoke-gst 2>&1 | tee smoke-gst.log
           grep -q GST_OK smoke-gst.log
           if grep '^GST_ELEMENT' smoke-gst.log | grep -v " $app/"; then

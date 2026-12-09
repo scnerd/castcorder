@@ -5,3 +5,5 @@
 # The transcription models task app:models fetches for the installers.
 /models/
 /licenses/third-party/rust-crates.html
+# The Vulkan loader the Windows installer ships (release.yml stages it from the SDK).
+/vulkan/
