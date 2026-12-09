@@ -8,6 +8,8 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-09
+
 ### Added
 
 - Beta updates. Turn on Settings > Updates > Beta updates to get each night's build of the
@@ -22,6 +24,7 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- The tray's Rooms menu no longer lists archived rooms.
 - Reaching the rendezvous no longer stalls for about 20 seconds when one of its addresses does
   not answer (a reachability check then failed every other time on some networks): each address
   gets 4 seconds before the next is tried.
@@ -158,4 +161,5 @@ hands the files to the host.
 [0.1.1]: https://github.com/scnerd/castcorder/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/scnerd/castcorder/compare/v0.1.1...v0.1.2
 [0.1.3]: https://github.com/scnerd/castcorder/compare/v0.1.2...v0.1.3
-[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.3...HEAD
+[0.1.4]: https://github.com/scnerd/castcorder/compare/v0.1.3...v0.1.4
+[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.4...HEAD
