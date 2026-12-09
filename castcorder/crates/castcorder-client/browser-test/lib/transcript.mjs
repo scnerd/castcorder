@@ -121,6 +121,9 @@ export async function transcriptChecks() {
   // The panel follows the newest line, unless the reader scrolled up: squeeze
   // it so it overflows, scroll up, and "Jump to latest" brings the bottom back.
   await P.evaluate(() => { document.querySelector('#transcript-body').style.maxHeight = '60px'; });
+  // Go to the bottom first, so that going up is a scroll the page sees.
+  await P.evaluate(() => { const b = document.querySelector('#transcript-body'); b.scrollTop = b.scrollHeight; });
+  await new Promise((r) => setTimeout(r, 300));
   await P.evaluate(() => { document.querySelector('#transcript-body').scrollTop = 0; });
   await waitFor(() => P.isVisible('#transcript-latest'), 'scrolling up shows Jump to latest', 5000);
   await P.click('#transcript-latest');
