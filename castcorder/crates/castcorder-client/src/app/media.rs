@@ -42,7 +42,7 @@ pub(super) async fn open_camera() -> Result<MediaStream, JsValue> {
     };
     let picked = devices::picked(devices::Kind::Camera);
     if let Some(id) = picked.as_deref() {
-        match JsFuture::from(open(Some(id))?).await {
+        match JsFuture::from(with_timeout(open(Some(id))?, CAMERA_OPEN_MS)).await {
             Ok(s) => return Ok(s.unchecked_into()),
             Err(e) if devices::device_gone(&e) => {
                 warn!(error = %describe(&e), "the picked camera is gone; opening the default camera");
@@ -50,7 +50,41 @@ pub(super) async fn open_camera() -> Result<MediaStream, JsValue> {
             Err(e) => return Err(e),
         }
     }
-    Ok(JsFuture::from(open(None)?).await?.unchecked_into())
+    Ok(JsFuture::from(with_timeout(open(None)?, CAMERA_OPEN_MS))
+        .await?
+        .unchecked_into())
+}
+
+/// How long to wait for a camera before joining without it. A camera another
+/// program holds can leave getUserMedia pending for good on some systems
+/// (Windows), which would hold up the whole join.
+const CAMERA_OPEN_MS: i32 = 8000;
+
+/// `p`, rejected with a `TimeoutError` if it is still pending after `ms`. A
+/// stream that arrives after that is stopped, so a late camera is not left
+/// open and unused.
+fn with_timeout(p: Promise, ms: i32) -> Promise {
+    let timed_out = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = timed_out.clone();
+    let late = Closure::<dyn FnMut(JsValue)>::new(move |s: JsValue| {
+        if flag.get() {
+            stop_tracks(&[Some(s.unchecked_into())], &[]);
+        }
+    });
+    let _ = p.then(&late);
+    late.forget();
+    let timeout = Promise::new(&mut |_, reject| {
+        let flag = timed_out.clone();
+        let cb = Closure::once_into_js(move || {
+            flag.set(true);
+            let e = js_sys::Error::new("the camera did not open in time");
+            e.set_name("TimeoutError");
+            let _ = reject.call1(&JsValue::NULL, &e);
+        });
+        let _ =
+            window().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), ms);
+    });
+    Promise::race(&js_sys::Array::of2(&p, &timeout))
 }
 
 pub(super) fn first_video(s: &MediaStream) -> Option<MediaStreamTrack> {

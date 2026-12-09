@@ -205,6 +205,9 @@ pub(super) fn camera_help(e: &JsValue) -> String {
         "NotFoundError" | "OverconstrainedError" => {
             "No camera was found, so you joined with sound only.".into()
         }
+        "TimeoutError" | "NotReadableError" | "AbortError" => "Your camera did not start, so you joined with sound only. \
+            Another program may be using it: close that program, then turn your camera on."
+            .into(),
         _ => "Your camera could not be started, so you joined with sound only.".into(),
     }
 }
