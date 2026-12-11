@@ -58,7 +58,7 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             .map(|(_, v)| v.iter().filter(|l| !l.2).count())
             .sum();
         let summary = if total == 0 && drafts.is_empty() {
-            "Nothing yet. What people say while a take records appears here.".to_string()
+            "Nothing yet. What people say in the call appears here, between takes too.".to_string()
         } else if query.trim().is_empty() {
             format!("{total} lines")
         } else {
@@ -69,7 +69,7 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             <div id="transcript">
                 {takes.into_iter().map(|(take, lines)| view! {
                     <section class="transcript-take" data-take=take>
-                        <h4>{format!("Take {take}")}</h4>
+                        <h4>{if take == 0 { "Between takes".to_string() } else { format!("Take {take}") }}</h4>
                         <ul>
                             {lines.into_iter().map(|(name, text, draft)| view! {
                                 <li class="transcript-line" class:draft=draft>
@@ -83,10 +83,23 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             </div>
         }
     };
+    let producer = move || ui.role.get().producer;
+    let on = move || ui.transcript_on.get();
     view! {
       <div class="transcript-wrap">
         <div class="side-body" id="transcript-body" node_ref=body
             on:scroll=move |_| stuck.set(at_bottom())>
+            // Producers can pause it (David, 2026-12-10): it records what people say.
+            <div class="row transcript-state">
+                <span id="transcript-state" class="small muted">
+                    {move || if on() { "Transcribing everything said in the call." } else { "Transcript paused." }}</span>
+                <Show when=producer>
+                    <button id="transcript-toggle" class="btn tiny" aria-pressed=move || if on() { "false" } else { "true" }
+                        on:click=move |_| super::lifecycle::producer_request(ui,
+                            castcorder_protocol::Request::Room(castcorder_protocol::RoomAction::SetTranscribe(!ui.transcript_on.get_untracked())), false)>
+                        {move || if on() { "Pause" } else { "Resume" }}</button>
+                </Show>
+            </div>
             <input id="transcript-search" type="search" placeholder="Search the transcript"
                 aria-label="Search the transcript"
                 prop:value=move || ui.transcript_query.get()

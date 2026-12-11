@@ -484,6 +484,10 @@ pub enum RoomAction {
     /// Move everyone in the call into this past call of the room (its folder
     /// name, [`CallSummary::id`]); its take numbers continue (appended).
     ContinueCall(String),
+    /// Transcribe the room's calls (true) or pause the transcript (false);
+    /// kept with the room. Everyone is told ([`Event::TranscriptOn`])
+    /// (appended).
+    SetTranscribe(bool),
 }
 
 /// This connection's role in the call, sent as [`Event::Role`] after joining
@@ -769,6 +773,12 @@ pub enum Event {
     /// joining, every message of the call so far; then each new one, to
     /// everyone in the call. In `seq` order.
     Chat(Vec<ChatLine>),
+    /// Whether the host transcribes the call (appended): sent on joining
+    /// and to everyone when a producer pauses or resumes it
+    /// ([`RoomAction::SetTranscribe`]). While true, what anyone says in the
+    /// call is transcribed, between takes too (their lines carry take 0),
+    /// and filed with the call, so every page says so.
+    TranscriptOn(bool),
 }
 
 /// One line of the live transcript: what one participant said in one
@@ -779,7 +789,7 @@ pub struct TranscriptLine {
     pub participant: ParticipantId,
     /// Their display name then.
     pub name: String,
-    /// The take it was said in.
+    /// The take it was said in; take 0: between takes.
     pub take: TakeId,
     /// When they started saying it, on the host timeline (microseconds).
     pub host_us: i64,
@@ -987,6 +997,7 @@ mod tests {
             Request::Room(RoomAction::RegenerateLink),
             Request::Room(RoomAction::SetOpen(false)),
             Request::Room(RoomAction::SetRecordVideo(true)),
+            Request::Room(RoomAction::SetTranscribe(false)),
             Request::ProfileUnmet(ProfileIssue {
                 take: TakeId(1),
                 source: SourceId("cam".into()),
@@ -1220,6 +1231,7 @@ mod tests {
                 host_us: 1_767_225_600_000_000,
                 text: "<b>not bold</b>".into(),
             }])),
+            CoreMessage::Event(Event::TranscriptOn(true)),
             CoreMessage::Event(Event::Role(Role {
                 producer: true,
                 host_machine: false,
@@ -1791,6 +1803,8 @@ mod tests {
             vec![20, 1, 0]
         );
         assert_eq!(encode(&Event::Chat(vec![])), vec![21, 0]);
+        assert_eq!(encode(&Event::TranscriptOn(true)), vec![22, 1]);
+        assert_eq!(encode(&RoomAction::SetTranscribe(false)), vec![9, 0]);
     }
 
     #[test]
