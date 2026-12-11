@@ -96,6 +96,12 @@ async function person(ns, who) {
   const browser = await chromium.launch({ headless: true, args: ARGS, executablePath: net.browser(ns, chromium.executablePath()) });
   browsers.push(browser);
   const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
+  // Keep each page's peer connections, to read their stats (the uplink step).
+  await context.addInitScript(() => {
+    window.__pcs = [];
+    const PC = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends PC { constructor(...a) { super(...a); window.__pcs.push(this); } };
+  });
   return context;
 }
 async function page(context, who) {
@@ -263,31 +269,112 @@ try {
   }, 'Eli\'s take 1 track on Dana\'s install', 60000, 1000).catch(() => null);
   check(eliTrack !== null, 'Eli\'s recording of take 1 reached Dana\'s install: ' + eliTrack);
 
-  // 4b. Eli leaves while take 2 still records, and stays on the page (it
+  // 4a. A home uplink of 2 Mbit/s with Eli in the call: after a take, Eli's
+  // track uploads over the call's own connection and must not starve Eli's
+  // live audio and video (the pacer, castcorder-client `pacer`). The same is
+  // done once with the pacer off, to show the link does hurt a call without
+  // it: the round trip rises by the queue the upload builds.
+  const unshape = net.shape('e', '2mbit', 300);
+  const probe = (p) => p.evaluate(async () => {
+    const pc = window.__pcs[window.__pcs.length - 1];
+    if (!pc) return null;
+    const out = { rtt: null, jitter: null, lost: null };
+    (await pc.getStats()).forEach((x) => {
+      if (x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded' && x.currentRoundTripTime !== undefined) out.rtt = x.currentRoundTripTime;
+      if (x.type === 'remote-inbound-rtp' && x.kind === 'audio') { out.jitter = x.jitter; out.lost = x.packetsLost; }
+    });
+    return out;
+  });
+  const p90 = (xs) => xs.length ? [...xs].sort((a, b) => a - b)[Math.floor(xs.length * 0.9)] : NaN;
+  await sleep(3000);
+  const idle = [];
+  for (let i = 0; i < 6; i++) { const r = await probe(EC); if (r && r.rtt !== null) idle.push(r.rtt); await sleep(500); }
+  const baseRtt = idle.length ? idle.sort((a, b) => a - b)[Math.floor(idle.length / 2)] : 0.02;
+  console.log('info uplink: idle round trip ' + Math.round(baseRtt * 1000) + ' ms');
+  const uplinkPhase = async (take, unpaced) => {
+    await EC.evaluate((off) => { window.__castcorderNoPacing = off; }, unpaced);
+    await DC.click('#take-start');
+    await waitFor(async () => (await text(DC, '#take-status')).startsWith('recording'), 'take ' + take + ' recording', 15000);
+    await sleep(25000);
+    await DC.click('#take-stop');
+    await waitFor(async () => (await text(DC, '#take-status')).startsWith('idle'), 'take ' + take + ' stopped', 15000);
+    const name = 'take0' + take;
+    const landed = () => {
+      for (const call of existsSync(lib) ? readdirSync(lib) : []) {
+        const dir = join(lib, call, name);
+        if (existsSync(dir) && readdirSync(dir).some((n) => n.startsWith(name + '_Eli') && n.endsWith('_mic.wav'))) return true;
+      }
+      return false;
+    };
+    const rtts = [];
+    let dropped = false;
+    let sawIncoming = false;
+    let last = null;
+    const t0 = Date.now();
+    // Done once the file is on the host and the home no longer lists it as
+    // arriving (the file exists from the first unit, long before it is whole).
+    let listed = false;
+    let shownAt = 0;
+    const stillIncoming = async () => {
+      const show = (await api(D, '/rooms')).rooms.find((r) => r.name === 'Show');
+      const mine = ((show && show.incoming) || []).filter((t) => t.take === take && t.participant.startsWith('Eli'));
+      if (Date.now() - shownAt > 5000) { shownAt = Date.now(); console.log('info uplink incoming: ' + JSON.stringify(show && show.incoming)); }
+      return mine;
+    };
+    while (Date.now() - t0 < 240000) {
+      const mine0 = await stillIncoming();
+      if (mine0.length) listed = true;
+      if (landed() && !mine0.length && (listed || Date.now() - t0 > 15000)) break;
+      const r = await probe(EC);
+      if (r && r.rtt !== null) rtts.push(r.rtt);
+      if (r) last = r;
+      if ((await state(EC)) !== 'connected') dropped = true;
+      // Dana's home lists the recording as it arrives, with how far it has got.
+      const mine = (await stillIncoming())[0];
+      if (mine && mine.percent !== null && mine.percent > 0) sawIncoming = true;
+      await sleep(500);
+    }
+    const done = landed();
+    console.log('info uplink take ' + take + (unpaced ? ' (unpaced)' : ' (paced)') + ': ' + rtts.length + ' samples, round trip p90 '
+      + Math.round(p90(rtts) * 1000) + ' ms, uploaded ' + done + ' in ' + Math.round((Date.now() - t0) / 1000) + ' s, last audio report ' + JSON.stringify(last));
+    return { p90: p90(rtts), dropped, done, sawIncoming };
+  };
+  const raw = await uplinkPhase(2, true);
+  check(raw.p90 > baseRtt + 0.12, 'without pacing, a 2 Mbit/s uplink makes the upload queue up (round trip p90 ' + Math.round(raw.p90 * 1000) + ' ms over ' + Math.round(baseRtt * 1000) + ' ms idle)');
+  await sleep(3000);
+  const paced = await uplinkPhase(3, false);
+  check(!paced.dropped && (await state(EC)) === 'connected', 'with pacing, Eli stays connected through the upload');
+  check(paced.p90 < baseRtt + (raw.p90 - baseRtt) / 2, 'with pacing, the queue the upload builds on the call\x27s round trip is under half of what unpaced uploads build (p90 ' + Math.round(paced.p90 * 1000) + ' ms against ' + Math.round(raw.p90 * 1000) + ' ms, ' + Math.round(baseRtt * 1000) + ' ms idle)');
+  check(paced.done, 'and the paced upload still reaches Dana\x27s install');
+  check(raw.sawIncoming && paced.sawIncoming, 'Dana\x27s home lists Eli\x27s recording with its progress while it arrives');
+  unshape();
+  await EC.evaluate(() => { window.__castcorderNoPacing = false; });
+
+  // 4b. Eli leaves while take 4 still records, and stays on the page (it
   // stands in for the app's call window, whose outbox delivers beside no
   // call): nothing arrives while the take runs, then Eli's track reaches
   // Dana's install, with Eli in no call (cast-t8v0).
   await DC.click('#take-start');
-  await waitFor(async () => (await text(DC, '#take-status')).startsWith('recording'), 'take 2 recording', 15000);
+  await waitFor(async () => (await text(DC, '#take-status')).startsWith('recording'), 'take 4 recording', 15000);
   await sleep(3000);
   await EC.click('#leave');
   await waitFor(async () => (await state(EC)) === 'left', 'Eli left mid-take', 15000);
   if (await EC.locator('#left-stay').isVisible().catch(() => false)) await EC.click('#left-stay');
   const eliTrack2 = () => {
     for (const call of existsSync(lib) ? readdirSync(lib) : []) {
-      const take = join(lib, call, 'take02');
+      const take = join(lib, call, 'take04');
       if (!existsSync(take)) continue;
-      const f = readdirSync(take).find((n) => n.startsWith('take02_Eli') && n.endsWith('_mic.wav'));
-      if (f) return join(call, 'take02', f);
+      const f = readdirSync(take).find((n) => n.startsWith('take04_Eli') && n.endsWith('_mic.wav'));
+      if (f) return join(call, 'take04', f);
     }
     return null;
   };
   await sleep(8000);
-  check(eliTrack2() === null, 'nothing of Eli\'s take 2 reached Dana\'s install while the take still recorded');
+  check(eliTrack2() === null, 'nothing of Eli\'s take 4 reached Dana\'s install while the take still recorded');
   await DC.click('#take-stop');
-  await waitFor(async () => (await text(DC, '#take-status')).startsWith('idle'), 'take 2 stopped', 15000);
-  const late = await waitFor(eliTrack2, 'Eli\'s take 2 track on Dana\'s install', 90000, 1000).catch(() => null);
-  check(late !== null, 'Eli\'s track of take 2 reached Dana\'s install although Eli had left the call: ' + late);
+  await waitFor(async () => (await text(DC, '#take-status')).startsWith('idle'), 'take 4 stopped', 15000);
+  const late = await waitFor(eliTrack2, 'Eli\'s take 4 track on Dana\'s install', 90000, 1000).catch(() => null);
+  check(late !== null, 'Eli\'s track of take 4 reached Dana\'s install although Eli had left the call: ' + late);
 
   await nem.step('leave');
   // 5. Both leave and go home.

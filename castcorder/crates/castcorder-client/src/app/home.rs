@@ -28,6 +28,18 @@ struct HomeCall {
     archived: bool,
 }
 
+/// One recording still arriving from a guest's device, as `GET /rooms` says.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+struct HomeIncoming {
+    take: u32,
+    participant: String,
+    #[serde(default)]
+    file: String,
+    /// 0 to 99 while it arrives; none while it is only offered.
+    #[serde(default)]
+    percent: Option<u8>,
+}
+
 /// One room, as `GET /rooms` says.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 struct HomeRoom {
@@ -61,6 +73,9 @@ struct HomeRoom {
     /// Who waits for a producer to join it now (cast-n56.9).
     #[serde(default)]
     waiting: Vec<String>,
+    /// Recordings of its current call still arriving from their devices.
+    #[serde(default)]
+    incoming: Vec<HomeIncoming>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -931,6 +946,30 @@ fn room_card(
                 <span class="small muted room-line">{line}</span>
                 {crate::waiting::line(&r.waiting).map(|w| view! {
                     <span class="room-waiting" role="status"><Icon name="people" small=true/>{w}</span>
+                })}
+                {(!r.incoming.is_empty()).then(|| {
+                    let rows = r.incoming.clone();
+                    view! {
+                        <div class="room-incoming" role="status">
+                            <h3>"Recordings arriving"</h3>
+                            <ul>
+                                {rows.into_iter().map(|t| {
+                                    let pct = t.percent.unwrap_or(0);
+                                    let label = match t.percent {
+                                        Some(p) => format!("{p}%"),
+                                        None => "waiting for their device".to_string(),
+                                    };
+                                    view! {
+                                        <li class="incoming-track" data-take=t.take title=t.file.clone()>
+                                            <span class="incoming-who">{format!("Take {} - {}", t.take, t.participant)}</span>
+                                            <progress max="100" value=pct></progress>
+                                            <span class="incoming-pct">{label}</span>
+                                        </li>
+                                    }
+                                }).collect_view()}
+                            </ul>
+                        </div>
+                    }
                 })}
                 <span class="room-actions">
                     <a class="btn primary join-room" href=format!("/?room={}", name)>"Join"</a>

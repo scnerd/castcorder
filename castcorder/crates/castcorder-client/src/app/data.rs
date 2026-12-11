@@ -7,6 +7,9 @@ pub(super) const DATA_MAX_BUFFERED: f64 = 1024.0 * 1024.0;
 /// The bufferedamountlow threshold of "data".
 pub(super) const DATA_LOW: u32 = 256 * 1024;
 
+/// The least room the pacer gives out at a time: a frame must fit.
+const PACE_MIN_ROOM: f64 = 20.0 * 1024.0;
+
 /// How many more bytes "data" should take now.
 pub(super) fn data_room() -> f64 {
     with_engine(|e| {
@@ -18,13 +21,86 @@ pub(super) fn data_room() -> f64 {
     })
 }
 
+thread_local! {
+    /// Paces the outbox while this device is in a live call (castcorder_client::pacer).
+    static PACER: std::cell::RefCell<crate::pacer::Pacer> =
+        std::cell::RefCell::new(crate::pacer::Pacer::new(now_s()));
+}
+
+fn now_s() -> f64 {
+    js_sys::Date::now() / 1000.0
+}
+
+/// Whether this connection is in a call, whose live media the uploads must
+/// not starve. A sync-only connection (after the call, from the tray) is
+/// not.
+fn in_live_call() -> bool {
+    // `window.__castcorderNoPacing` is the tests' switch for showing what
+    // unpaced uploads do to a call on a constrained link (journey.mjs).
+    let off = get(&window().into(), "__castcorderNoPacing").as_bool() == Some(true);
+    !off && with_engine(|e| e.participant.is_some() && !e.sync_only)
+}
+
+/// How many more bytes may be sent on "data" now: its room, and while in a
+/// call, the pacer's.
+pub(super) fn send_room() -> f64 {
+    let room = data_room();
+    if room > 0.0 && in_live_call() {
+        // Less than a frame's worth is no room: the worker would send nothing
+        // and nobody would ask again, so wait for the bucket to fill (a retry
+        // is scheduled by the caller).
+        let paced = PACER.with(|p| p.borrow_mut().room(now_s()));
+        if paced < PACE_MIN_ROOM {
+            0.0
+        } else {
+            room.min(paced)
+        }
+    } else {
+        room
+    }
+}
+
+/// From the connection's stats, once a second: the round trip and the
+/// browser's outgoing estimate, which set how fast uploads may go in a call.
+pub(super) fn observe_link(rtt_s: f64, available_bps: f64) {
+    let (rate, n) = PACER.with(|p| {
+        let mut p = p.borrow_mut();
+        p.observe(rtt_s, available_bps);
+        (p.rate(), p.observations())
+    });
+    if n % 10 == 0 && in_live_call() {
+        info!(
+            upload_kb_s = (rate / 1024.0) as u64,
+            rtt_ms = (rtt_s * 1000.0) as u64,
+            estimate_kbit_s = (available_bps / 1000.0) as u64,
+            "uploads paced during the call"
+        );
+    }
+}
+
+/// The call just began (or the connection was remade): start the pacer over.
+pub(super) fn reset_pacer() {
+    PACER.with(|p| *p.borrow_mut() = crate::pacer::Pacer::new(now_s()));
+}
+
+/// Paced out of room while "data" itself has some: look again shortly.
+fn pull_again_soon() {
+    if data_room() > 0.0 && in_live_call() {
+        let cb = wasm_bindgen::closure::Closure::once_into_js(pull_frames);
+        let _ =
+            window().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 100);
+    }
+}
+
 /// Ask the worker for more outbox frames if "data" has room.
 pub(super) fn pull_frames() {
-    let room = data_room();
+    let room = send_room();
     if room > 0.0 {
         let msg = worker_cmd("xfer-pull");
         set(&msg, "room", room);
         post_worker(&msg, None);
+    } else {
+        pull_again_soon();
     }
 }
 
@@ -113,8 +189,13 @@ pub(super) fn send_frames(frames: &JsValue) {
         let Some(d) = e.data.as_ref() else {
             return false;
         };
+        let paced = e.participant.is_some() && !e.sync_only;
+        let paced = paced && get(&window().into(), "__castcorderNoPacing").as_bool() != Some(true);
         for f in Array::from(frames).iter() {
             let buf: js_sys::ArrayBuffer = f.unchecked_into();
+            if paced {
+                PACER.with(|p| p.borrow_mut().spent(f64::from(buf.byte_length())));
+            }
             if let Err(err) = d.send_with_array_buffer(&buf) {
                 warn!(error = %describe(&err), "data send failed");
                 return false;
@@ -132,6 +213,10 @@ pub(super) fn on_data_message(ev: MessageEvent) {
     let buf = ev.data();
     let msg = worker_cmd("xfer-in");
     set(&msg, "bytes", &buf);
-    set(&msg, "room", data_room());
+    let room = send_room();
+    set(&msg, "room", room);
     post_worker(&msg, Some(&Array::of1(&buf)));
+    if room <= 0.0 {
+        pull_again_soon();
+    }
 }

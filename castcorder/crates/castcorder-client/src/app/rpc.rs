@@ -1130,6 +1130,17 @@ pub(super) async fn refresh_inbound(ui: Ui) -> Result<(), JsValue> {
     let arr = Array::new();
     let a2 = arr.clone();
     let f = Closure::<dyn FnMut(JsValue)>::new(move |s: JsValue| {
+        // The selected pair's round trip and the browser's outgoing estimate
+        // pace the uploads while in a call (pacer).
+        if string(&s, "type") == "candidate-pair"
+            && string(&s, "state") == "succeeded"
+            && get(&s, "nominated").as_bool() == Some(true)
+        {
+            super::data::observe_link(
+                num(&s, "currentRoundTripTime"),
+                num(&s, "availableOutgoingBitrate"),
+            );
+        }
         let kind = string(&s, "kind");
         if kind == "audio" {
             let ty = string(&s, "type");
