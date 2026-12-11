@@ -14,12 +14,12 @@
 pub const MIN_RATE: f64 = 24.0 * 1024.0;
 /// Fastest while the call is live: 1 MB/s.
 pub const MAX_RATE: f64 = 1024.0 * 1024.0;
-/// Where a call's uploads start: 128 KB/s.
-pub const START_RATE: f64 = 128.0 * 1024.0;
-/// Growth per second of calm.
-const GROW: f64 = 32.0 * 1024.0;
+/// Where a call's uploads start: 64 KB/s.
+pub const START_RATE: f64 = 64.0 * 1024.0;
+/// Growth per second of calm (gentle: the queue it overshoots by is felt in the call).
+const GROW: f64 = 12.0 * 1024.0;
 /// How much the round trip may exceed its floor before the uploads back off.
-const QUEUE_S: f64 = 0.06;
+const QUEUE_S: f64 = 0.04;
 /// The smallest burst the bucket allows, so one frame always fits.
 const MIN_BURST: f64 = 20.0 * 1024.0;
 
