@@ -417,7 +417,7 @@ impl World {
                 clock: Arc::new(clock.clone()),
                 gap: Duration::from_secs(3600),
                 host_device: format!("host-{}", key.id()),
-                keep_wav: false,
+                keep_wav: crate::wavpolicy::KeepWav::fixed(false),
                 persons,
                 contacts,
             },

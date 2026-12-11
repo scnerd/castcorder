@@ -65,8 +65,9 @@ pub struct Rooms {
     pub gap: Duration,
     /// The host's own device id (its microphone tracks' manifest device).
     pub host_device: String,
-    /// Keep the host microphone's WAVs after a verified FLAC.
-    pub keep_wav: bool,
+    /// The host's default for keeping WAVs after a verified FLAC (rooms
+    /// may override it; cast-yztg).
+    pub keep_wav: crate::wavpolicy::KeepWav,
     /// This install's person: whose certificate makes a device the rooms'
     /// owner's (castcorder-host `person`).
     pub persons: crate::person::Persons,
@@ -226,6 +227,9 @@ pub struct RoomView {
     /// Tracks of its current call still on their way to the host, so the
     /// home shows them after everyone has left the call.
     pub incoming: Vec<Incoming>,
+    /// Keep WAVs after a verified FLAC; `None`: the host's default
+    /// (cast-yztg).
+    pub keep_wav: Option<bool>,
 }
 
 /// One track still on its way to the host's library, for the home.
@@ -373,7 +377,7 @@ impl<C: Clock + Clone> Call<C> {
             &mut library,
             &takes,
             &self.rooms.host_device,
-            self.rooms.keep_wav,
+            self.keep_wav_for(&self.room_name.clone()),
         );
         let moving: Vec<GuestId> = self.pullers.keys().copied().collect();
         for g in &moving {
@@ -684,6 +688,30 @@ impl<C: Clock + Clone> Call<C> {
         Ok(())
     }
 
+    /// Whether `room` keeps a track's WAV once its FLAC copy verifies: the
+    /// room's own setting, else the host's default (cast-yztg). The one
+    /// place the policy is decided; whoever converts a take asks here.
+    pub(crate) fn keep_wav_for(&self, room: &str) -> bool {
+        let own = if room == self.room_name {
+            self.room.keep_wav()
+        } else {
+            read_room(&self.rooms.room_dir(room)).keep_wav()
+        };
+        self.rooms.keep_wav.for_room(own)
+    }
+
+    /// The home's room setting for WAVs (cast-yztg): keep, delete after a
+    /// verified FLAC, or (`None`) follow the host's default.
+    pub(super) fn set_room_keep_wav(
+        &mut self,
+        room: &str,
+        keep: Option<bool>,
+    ) -> Result<(), String> {
+        self.edit_room(room, |r| Ok(r.set_keep_wav(keep)))?;
+        info!(room = %room, keep_wav = ?keep, "room WAV policy set");
+        Ok(())
+    }
+
     /// The home's Rename of a room (cast-66n): the name it shows; blank goes
     /// back to its folder name. The folder stays, so links keep working.
     pub(super) fn rename_room(&mut self, room: &str, title: &str) -> Result<(), String> {
@@ -781,6 +809,7 @@ impl<C: Clock + Clone> Call<C> {
                 };
                 let (state, persons, producers, devices) = people(r);
                 let (title, archived) = (r.title().unwrap_or(&name).to_string(), r.archived());
+                let keep_wav = r.keep_wav();
                 let room_live = live && name == self.room_name;
                 let current = if room_live {
                     self.call_id.clone()
@@ -790,6 +819,7 @@ impl<C: Clock + Clone> Call<C> {
                 let view = RoomView {
                     title,
                     archived,
+                    keep_wav,
                     link: self.rooms.link(&name),
                     open: state.open,
                     locked: state.locked,

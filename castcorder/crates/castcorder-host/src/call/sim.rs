@@ -125,7 +125,7 @@ impl World {
                 clock: Arc::new(clock.clone()),
                 gap: Duration::from_secs(3600),
                 host_device: format!("host-{}", key.id()),
-                keep_wav: false,
+                keep_wav: crate::wavpolicy::KeepWav::fixed(false),
                 persons,
                 contacts,
             },
@@ -337,5 +337,33 @@ fn a_step_is_driven_by_the_simulated_clock() {
     assert!(
         deadline >= before && deadline < before + Duration::from_secs(3600),
         "the host's deadline is on the simulated clock ({deadline:?}, now {before:?})"
+    );
+}
+
+/// cast-yztg: a room's own WAV policy wins, else the host's default; the
+/// open room's and any other room's alike, and saved with the room.
+#[test]
+fn a_room_says_whether_wavs_stay_else_the_host_default() {
+    let mut w = World::new(1);
+    // This world's host default deletes WAVs.
+    assert!(
+        !w.call.keep_wav_for(ROOM),
+        "the default where a room says nothing"
+    );
+    w.call.set_room_keep_wav(ROOM, Some(true)).unwrap();
+    assert!(w.call.keep_wav_for(ROOM), "the open room's own setting");
+    let other = w.call.rooms.create_room("Other show").unwrap();
+    assert!(!w.call.keep_wav_for(&other));
+    w.call.set_room_keep_wav(&other, Some(true)).unwrap();
+    assert!(
+        w.call.keep_wav_for(&other),
+        "another room's, read from its room.json"
+    );
+    w.call.set_room_keep_wav(&other, None).unwrap();
+    assert!(!w.call.keep_wav_for(&other), "back to the default");
+    assert!(
+        w.call
+            .set_room_keep_wav("no-such-room", Some(true))
+            .is_err()
     );
 }

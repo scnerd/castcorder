@@ -20,7 +20,7 @@
 
 use std::io;
 
-use castcorder_core::library::{Library, LocalItem, hash_local_item};
+use castcorder_core::library::{Library, LocalItem, MANIFEST, hash_local_item, parse_manifest};
 use castcorder_core::timing::{self, SUFFIX, TimingLine};
 use castcorder_port_disk::{Storage, StorageFile};
 use castcorder_protocol::TakeId;
@@ -162,16 +162,93 @@ pub fn convert_take<S: Storage>(dir: &S) -> Vec<String> {
     convert_verified(dir, &wavs)
 }
 
-/// Delete WAVs whose FLAC is verified (`--keep-wav false`), logging each.
+/// Delete WAVs whose FLAC is verified (the WAV policy is off), logging each.
 pub fn delete_wavs<S: Storage>(dir: &S, verified: &[String]) {
     for wav in verified {
         match dir.remove(wav).and_then(|()| dir.sync_dir()) {
             Ok(()) => {
-                info!(wav = %wav, flac = %flac_name(wav), "WAV deleted: its FLAC is verified and --keep-wav is false")
+                info!(wav = %wav, flac = %flac_name(wav), "WAV deleted: its FLAC is verified and this room does not keep WAVs")
             }
             Err(e) => warn!(wav = %wav, error = %e, "WAV not deleted"),
         }
     }
+}
+
+/// The WAV policy for a whole take folder (cast-yztg), after its tracks
+/// were converted: with `keep` off, delete each WAV whose manifest item is
+/// verified (a guest's received in full, or the host's own recorded), that
+/// is not being received, and whose FLAC beside it reads back from disk
+/// sample for sample. Anything else stays. Returns the WAVs deleted.
+///
+/// Whoever converts a take's WAVs calls this after, with the room's
+/// `Call::keep_wav_for`. It waits while a take is being aligned (alignment
+/// reads the WAVs: [`WAVS_READ`]).
+pub fn apply_wav_policy<S: Storage>(dir: &S, keep: bool) -> Vec<String> {
+    if keep {
+        return Vec::new();
+    }
+    let _alone = WAVS_READ.write().unwrap_or_else(|e| e.into_inner());
+    drop_verified_wavs(dir)
+}
+
+/// [`apply_wav_policy`], from the thread that converts tracks as they land:
+/// now if no take is being aligned, else nothing, since the aligner applies
+/// the policy once it is done (and by then these FLACs are there too).
+pub fn apply_wav_policy_unless_aligning<S: Storage>(dir: &S, keep: bool) -> Vec<String> {
+    if keep {
+        return Vec::new();
+    }
+    let _alone = match WAVS_READ.try_write() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
+    };
+    drop_verified_wavs(dir)
+}
+
+/// Held for reading while a take is aligned (its WAVs are read), for writing
+/// while the WAV policy deletes WAVs, so no WAV goes while it is read.
+pub(crate) static WAVS_READ: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn drop_verified_wavs<S: Storage>(dir: &S) -> Vec<String> {
+    // Not while a FLAC is still being written.
+    let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
+    let verified: Vec<String> = match dir.open(MANIFEST).and_then(|mut f| {
+        let mut buf = vec![0u8; f.len()? as usize];
+        read_whole(&mut f, &mut buf)?;
+        Ok(buf)
+    }) {
+        Ok(buf) => parse_manifest(&buf)
+            .0
+            .into_values()
+            .filter(|e| e.verified && e.file.ends_with(".wav"))
+            .map(|e| e.file)
+            .collect(),
+        Err(e) => {
+            warn!(error = %e, "take manifest not read; WAVs kept");
+            return Vec::new();
+        }
+    };
+    let mut gone = Vec::new();
+    for wav in verified {
+        let flac = flac_name(&wav);
+        let present = |f: &str| dir.exists(f).unwrap_or(true);
+        if !dir.exists(&wav).unwrap_or(false)
+            || present(&format!("{wav}.journal"))
+            || present(&format!("{wav}.obao"))
+            || !dir.exists(&flac).unwrap_or(false)
+        {
+            continue;
+        }
+        match verify_flac_of_wav(dir, &wav, &flac) {
+            Ok(()) => gone.push(wav),
+            Err(e) => {
+                warn!(wav = %wav, flac = %flac, error = %e, "FLAC does not match its WAV; the WAV is kept")
+            }
+        }
+    }
+    delete_wavs(dir, &gone);
+    gone
 }
 
 /// What startup recovery did for one take.
@@ -671,6 +748,86 @@ mod tests {
         }
         assert!(convert_take(&dir).is_empty(), "nothing left to convert");
         let _ = std::fs::remove_dir_all(root.root());
+    }
+
+    #[test]
+    fn a_take_folder_drops_only_verified_wavs_whose_flac_matches() {
+        // cast-yztg: the room's WAV policy over a whole take folder.
+        let root = temp("policy");
+        let mut lib = library(&root);
+        let dir = lib.take_dir(TakeId(1)).unwrap().clone();
+        // A verified item (as a guest's track once received in full).
+        wav(&dir, "take01_host_mic.wav", fmt(SampleFormat::I16), 4_800);
+        for item in items(&dir, &["take01_host_mic.wav".to_string()], None).unwrap() {
+            lib.record_local(DEVICE, "host", TakeId(1), SOURCE, &item)
+                .unwrap();
+        }
+        // A track still arriving: offered, not verified, its journal there.
+        let offer = castcorder_protocol::TrackOffer {
+            device: "guest-g".into(),
+            take: TakeId(1),
+            source: castcorder_protocol::SourceId("mic".into()),
+            kind: castcorder_protocol::SourceKind::Audio,
+            name: "g-mic".into(),
+            size: 9_680,
+            root: [7; 32],
+            format: "wav".into(),
+        };
+        let arriving = lib.offer("G", &offer).unwrap().file;
+        wav(&dir, &arriving, fmt(SampleFormat::I16), 4_800);
+        dir.open(&format!("{arriving}.journal")).unwrap();
+        // A WAV no manifest item names (left by hand, or anything else).
+        wav(&dir, "stray.wav", fmt(SampleFormat::I16), 4_800);
+        let converted = convert_take(&dir);
+        assert_eq!(converted.len(), 3, "every WAV gets its FLAC: {converted:?}");
+
+        // Kept: the policy changes nothing.
+        assert!(apply_wav_policy(&dir, true).is_empty());
+        assert!(dir.exists("take01_host_mic.wav").unwrap());
+
+        // A FLAC that does not match its WAV keeps it.
+        {
+            let mut f = dir.open("take01_host_mic.wav").unwrap();
+            f.write_at(80 + 10, &[1, 2]).unwrap();
+        }
+        assert!(apply_wav_policy(&dir, false).is_empty());
+        assert!(dir.exists("take01_host_mic.wav").unwrap());
+        {
+            let mut f = dir.open("take01_host_mic.wav").unwrap();
+            let mut orig = Vec::new();
+            for i in 0..4_800u64 {
+                orig.extend_from_slice(&((((i % 200) as i32 - 100) * 100) as i16).to_le_bytes());
+            }
+            // Put the data back as written (data starts after the header).
+            let data_at = f.len().unwrap() - orig.len() as u64;
+            f.write_at(data_at, &orig).unwrap();
+        }
+
+        // Not while a take is being aligned (it reads WAVs): the arrival
+        // thread leaves it to the aligner.
+        {
+            let _aligning = WAVS_READ.read().unwrap();
+            assert!(apply_wav_policy_unless_aligning(&dir, false).is_empty());
+            assert!(dir.exists("take01_host_mic.wav").unwrap());
+        }
+
+        // Not kept: only the verified item's WAV goes, its FLAC stays.
+        assert_eq!(
+            apply_wav_policy_unless_aligning(&dir, false),
+            vec!["take01_host_mic.wav".to_string()]
+        );
+        assert!(!dir.exists("take01_host_mic.wav").unwrap());
+        assert!(dir.exists("take01_host_mic.flac").unwrap());
+        assert!(
+            dir.exists(&arriving).unwrap(),
+            "a track still arriving stays"
+        );
+        assert!(
+            dir.exists("stray.wav").unwrap(),
+            "a WAV no verified item names stays"
+        );
+        // Again: nothing more to do.
+        assert!(apply_wav_policy(&dir, false).is_empty());
     }
 
     #[test]

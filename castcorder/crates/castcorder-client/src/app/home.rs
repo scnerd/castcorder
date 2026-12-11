@@ -76,6 +76,10 @@ struct HomeRoom {
     /// Recordings of its current call still arriving from their devices.
     #[serde(default)]
     incoming: Vec<HomeIncoming>,
+    /// Keep WAVs after a verified FLAC; `None`: the host's default
+    /// (cast-yztg).
+    #[serde(default)]
+    keep_wav: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -1074,6 +1078,23 @@ fn room_card(
                     <code class="room-link" title="The link guests open to join this room">{link.clone()}</code>
                 </div>
                 <span class="small muted">{summary}</span>
+                <span class="room-keep-wav-line">
+                    <label class="small muted" for=format!("keep-wav-{name}")>"WAV copies"</label>
+                    <select class="room-keep-wav" id=format!("keep-wav-{name}")
+                        title="Every track is also saved as FLAC. Delete a WAV once its FLAC matches it exactly, keep it, or do as Settings says."
+                        on:change={let n = name.clone(); move |ev| {
+                            let keep = match event_target_value(&ev).as_str() {
+                                "keep" => serde_json::json!(true),
+                                "drop" => serde_json::json!(false),
+                                _ => serde_json::Value::Null,
+                            };
+                            act("/rooms/keep-wav", serde_json::json!({ "room": n.clone(), "keep_wav": keep }), "WAV copies setting saved.");
+                        }}>
+                        <option value="" selected=r.keep_wav.is_none()>"As in Settings"</option>
+                        <option value="keep" selected=r.keep_wav == Some(true)>"Keep"</option>
+                        <option value="drop" selected=r.keep_wav == Some(false)>"Delete once the FLAC matches"</option>
+                    </select>
+                </span>
                 <super::person::RoomTrust room=name.clone() trusted=r.persons.clone() producers=r.producers.clone()
                     devices=r.devices.clone() contacts=contacts/>
             </div>

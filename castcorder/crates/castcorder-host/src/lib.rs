@@ -40,6 +40,7 @@ pub use tls::unverified_client;
 mod tracks;
 pub mod transcript;
 mod turn_stream;
+mod wavpolicy;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -937,6 +938,7 @@ impl Running {
                 room: room.to_string(),
                 title: title.map(str::to_string),
                 archived,
+                keep_wav: None,
                 reply,
             })
             .map_err(|_| "the host is stopping")?;
@@ -1183,6 +1185,7 @@ pub fn start(
     if let Some(on) = args.record_video {
         room.set_record_video(on);
     }
+    let keep_wav = wavpolicy::KeepWav::load(&args.library, args.keep_wav);
     let mut call = call::Call::new(
         timeline.clone(),
         call::Rooms {
@@ -1192,7 +1195,7 @@ pub fn start(
             clock,
             gap: args.idle_gap,
             host_device: host_device.clone(),
-            keep_wav: args.keep_wav,
+            keep_wav: keep_wav.clone(),
             persons: persons.clone(),
             contacts: contacts.clone(),
         },
@@ -1219,7 +1222,6 @@ pub fn start(
             call: room_name.clone(),
             timeline: timeline.clone(),
             device_id: host_device.clone(),
-            keep_wav: args.keep_wav,
         },
     ));
     let stop = Arc::new(AtomicBool::new(false));
@@ -1272,6 +1274,7 @@ pub fn start(
         contact_links: contact_links.clone(),
         relocate: args.relocate.clone(),
         update: args.update.clone(),
+        keep_wav,
     });
     threads.push(http::serve(
         https,

@@ -87,8 +87,6 @@ pub(crate) struct NativeBase {
     pub timeline: HostTimeline<SystemClock>,
     /// The host's own device id (manifest items).
     pub device_id: String,
-    /// Keep each WAV after its FLAC is verified.
-    pub keep_wav: bool,
 }
 
 #[cfg_attr(not(feature = "native-capture"), allow(dead_code))]
@@ -163,7 +161,6 @@ impl NativeCtl {
                 call: "test".into(),
                 timeline: HostTimeline::new(SystemClock::new()),
                 device_id: "host-test".into(),
-                keep_wav: true,
             },
         )
     }
@@ -201,7 +198,6 @@ impl NativeCtl {
                 call: self.base.call.clone(),
                 timeline: self.base.timeline.clone(),
                 device_id: self.base.device_id.clone(),
-                keep_wav: self.base.keep_wav,
                 muted: self.muted.clone(),
                 switch: self.switch.clone(),
             });
