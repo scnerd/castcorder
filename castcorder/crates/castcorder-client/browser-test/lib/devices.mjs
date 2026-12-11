@@ -247,23 +247,18 @@ export async function devicesChecks() {
     const bStart = b.t.hostUsAt(0);
     check(a.t.end > rate(a.t) * 2 && b.t.end > rate(b.t) * 2, 'both segments hold audio (' + a.t.end + ' and ' + b.t.end + ' frames)');
     // The first segment holds all the audio from when Y said it recorded
-    // until the switch (less 0.5 s of slack), not just its start. Measured
-    // against what Y's microphones delivered: on a loaded CI runner
-    // Chromium's fake microphones run slow (every track of X and Y, the
-    // untouched backup included, got about 60% of the wall time, with
-    // continuous timestamps), and a recorder cannot hold audio that was
-    // never captured. Y's backup, untouched by the switch, gives the rate.
+    // until the switch (less 0.5 s of slack), not just its start. The message
+    // gives the rate Y's untouched backup microphone delivered: a recorder
+    // cannot hold audio that was never captured, and on a starved runner
+    // (calls of earlier sections left running) Chromium's fake microphones
+    // fell to 27-60% of real time.
     const aSec = a.t.end / rate(a.t);
     const heldSec = (switchAt - recordingAt) / 1000;
     const backupWav = firefox ? [] : wavs().filter((f) => /^take01_Y(-\d+)?_mic-2\.wav$/.test(f));
-    let delivered = 1;
-    if (backupWav.length === 1) {
-      const bt = timing(backupWav[0]);
-      delivered = Math.min(1, bt.end / rate(bt) / ((stopAt - backupAt) / 1000));
-    }
-    if (delivered < 0.9) console.log('note: Y\x27s microphones delivered ' + (delivered * 100).toFixed(0) + '% of real time (a slow fake device)');
-    check(aSec > heldSec * delivered - 0.5, 'the first segment holds the audio up to the switch ('
-      + aSec.toFixed(2) + ' s recorded, ' + heldSec.toFixed(2) + ' s between recording and the switch, microphones delivering '
+    const delivered = backupWav.length === 1
+      ? (timing(backupWav[0]).end / rate(timing(backupWav[0]))) / ((stopAt - backupAt) / 1000) : NaN;
+    check(aSec > heldSec - 0.5, 'the first segment holds the audio up to the switch ('
+      + aSec.toFixed(2) + ' s recorded, ' + heldSec.toFixed(2) + ' s between recording and the switch; the backup microphone delivered '
       + (delivered * 100).toFixed(0) + '% of real time)');
     check(Number.isFinite(aEnd) && Number.isFinite(bStart), 'both segments are placed on the host timeline');
     const gapMs = (bStart - aEnd) / 1000;
@@ -285,12 +280,8 @@ export async function devicesChecks() {
   const ALIGNED = join(TAKE, 'aligned');
   const aligned = () => (existsSync(ALIGNED) ? readdirSync(ALIGNED) : []);
   const wantAligned = [...yMain.map((s) => s.f), ...wavs().filter((f) => /_mic-2\.wav$/.test(f))].map((f) => f.replace(/\.wav$/, '.flac'));
-  // A slow fake microphone (see above) leaves tracks whose timing maps a
-  // few seconds of audio onto a much longer stretch of the host timeline;
-  // aligning them resamples hard. Locally that is half a second; on a
-  // loaded CI runner it has taken 37 s (run 48729222381), and it finished.
   await waitFor(async () => wantAligned.every((f) => aligned().includes(f)) ? true : null,
-    'the host aligned every segment and the backup', 120000, 250);
+    'the host aligned every segment and the backup', 30000, 250);
   check(true, 'every segment and the backup are aligned: ' + wantAligned.join(' '));
 
   // Leave releases the backups too.
