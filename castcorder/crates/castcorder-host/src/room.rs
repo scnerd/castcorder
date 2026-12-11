@@ -140,6 +140,9 @@ struct Saved {
     /// The recording profile records video (webcams). Default off.
     #[serde(default)]
     record_video: bool,
+    /// A producer paused the live transcript. Default: it runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    transcript_paused: bool,
     /// Persons (ids) the host machine trusts in this room: each of their
     /// devices is trusted here, whether or not it joined with a producer.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -311,6 +314,7 @@ pub fn need(action: &RoomAction) -> Need {
         | RoomAction::Kick { .. }
         | RoomAction::RegenerateLink
         | RoomAction::SetRecordVideo(_)
+        | RoomAction::SetTranscribe(_)
         | RoomAction::NewCall
         | RoomAction::ContinueCall(_) => Need::Producer,
         RoomAction::SetProducer { .. } | RoomAction::SetOpen(_) => Need::HostMachine,
@@ -334,6 +338,8 @@ pub fn action_name(action: &RoomAction) -> &'static str {
         RoomAction::SetOpen(false) => "make producer-gated",
         RoomAction::SetRecordVideo(true) => "record video",
         RoomAction::SetRecordVideo(false) => "stop recording video",
+        RoomAction::SetTranscribe(true) => "resume transcript",
+        RoomAction::SetTranscribe(false) => "pause transcript",
         RoomAction::NewCall => "start a new call",
         RoomAction::ContinueCall(_) => "continue a past call",
     }
@@ -439,6 +445,11 @@ impl Room {
     /// Whether the recording profile records video.
     pub fn record_video(&self) -> bool {
         self.saved.record_video
+    }
+
+    /// Whether the live transcript runs (a producer may pause it).
+    pub fn transcribe(&self) -> bool {
+        !self.saved.transcript_paused
     }
 
     /// The name the host machine gave the room, if any (cast-66n).
@@ -1087,6 +1098,13 @@ impl Room {
             }
             RoomAction::SetRecordVideo(on) => {
                 self.set_record_video(*on);
+                Ok(Effect::Changed)
+            }
+            RoomAction::SetTranscribe(on) => {
+                if self.saved.transcript_paused == *on {
+                    self.saved.transcript_paused = !*on;
+                    self.dirty = true;
+                }
                 Ok(Effect::Changed)
             }
             RoomAction::RegenerateLink => Ok(Effect::RegenerateLink),

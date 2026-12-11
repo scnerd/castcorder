@@ -691,6 +691,33 @@ fn producers_set_whether_video_is_recorded_and_it_persists() {
     assert!(!again.record_video() && again.take_dirty());
 }
 
+#[test]
+fn producers_pause_the_transcript_and_it_stays_paused() {
+    let mut room = Room::new(true);
+    // On by default, also for a room.json from before the setting existed.
+    assert!(room.transcribe());
+    assert!(Room::from_json("{}").unwrap().transcribe());
+    let h = host_page(&mut room);
+    enter(&mut room, 2, "dev-b", false, None).unwrap();
+    assert!(
+        room.apply(2, &RoomAction::SetTranscribe(false), SALT)
+            .is_err(),
+        "a guest must not pause the transcript"
+    );
+    assert!(room.transcribe());
+    room.take_dirty();
+    room.apply(h, &RoomAction::SetTranscribe(false), SALT)
+        .unwrap();
+    assert!(!room.transcribe() && room.take_dirty());
+    let mut again = Room::from_json(&room.to_json()).unwrap();
+    assert!(!again.transcribe(), "kept with the room");
+    let h = host_page(&mut again);
+    again
+        .apply(h, &RoomAction::SetTranscribe(true), SALT)
+        .unwrap();
+    assert!(Room::from_json(&again.to_json()).unwrap().transcribe());
+}
+
 /// A status query (cast-zr8) tells only devices that were in the room, and
 /// what they are there: removed, trusted, producer; an upgraded device is
 /// judged by its old id's record.

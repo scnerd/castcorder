@@ -154,5 +154,24 @@ export async function transcriptChecks() {
   check((await text(P, '#transcript-count')).startsWith('0 of '), 'search hides what does not match');
   check(await P.locator('.transcript-line:not(.draft)').count() === 0, 'no lines shown for a search that matches none');
   await P.click('#take-stop');
+  // A producer pauses it (David, 2026-12-10): every page stops saying
+  // "Transcribing" and nothing more is heard until Resume.
+  await P.fill('#transcript-search', '');
+  check(await G.locator('#transcript-toggle').count() === 0, 'a guest has no Pause button');
+  await P.click('#transcript-toggle');
+  for (const [n, p] of [['P', P], ['G', G]]) {
+    await waitFor(async () => !(await p.locator('#transcript-on').isVisible()), n + ' no longer says Transcribing', 5000);
+  }
+  check((await text(G, '#transcript-state')).startsWith('Transcript paused'), 'G\'s panel says the transcript is paused');
+  const finished = () => P.evaluate(() => document.querySelectorAll('.transcript-line:not(.draft)').length);
+  await new Promise((r) => setTimeout(r, 2000));
+  const paused = await finished();
+  await new Promise((r) => setTimeout(r, 9000));
+  check(await finished() === paused, 'nothing G says while paused is transcribed (G\'s clip loops every few seconds)');
+  if (!(await P.locator('#transcript-toggle').isVisible())) await P.click('#open-transcript');
+  await P.click('#transcript-toggle');
+  await waitFor(async () => G.locator('#transcript-on').isVisible(), 'Resume: G says Transcribing again', 5000);
+  await waitFor(async () => (await finished()) > paused, 'Resume: G is heard again', 40000);
+  check(true, 'after Resume, what G says is transcribed again');
   console.log('transcript: ' + said.length + ' lines heard');
 }

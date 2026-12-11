@@ -19,6 +19,7 @@ moves them under the new version (docs/release.md).
 - The live transcript runs for the whole call, not only while a take records. What is said
   between takes shows under "Between takes" and is saved with the call, and the call's top bar
   says "Transcribing" so everyone knows. Muting yourself in the call also stops your transcript.
+  A producer can pause and resume it from the Transcript panel; the room remembers the choice.
 
 ## [0.1.4] - 2026-12-09
 

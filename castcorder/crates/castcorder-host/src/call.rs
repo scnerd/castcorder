@@ -1068,7 +1068,32 @@ impl<C: Clock + Clone> Call<C> {
         };
         self.save_room();
         self.broadcast_room();
+        if let RoomAction::SetTranscribe(_) = action {
+            self.transcript_changed();
+        }
         response
+    }
+
+    /// Whether what is said in the call is transcribed now: there is an
+    /// engine and no producer paused it.
+    fn transcript_on(&self) -> bool {
+        self.transcripts.is_some() && self.room.transcribe()
+    }
+
+    /// A producer paused or resumed the transcript: what was being said is
+    /// finished as it stands (nothing after the pause is heard), and
+    /// everyone is told.
+    fn transcript_changed(&mut self) {
+        let on = self.transcript_on();
+        if !on && let Some(t) = &self.transcripts {
+            t.flush();
+        }
+        for (id, rpc) in &mut self.rpc {
+            if self.room.joined_person(id.0).is_some() && rpc.emit(Event::TranscriptOn(on)).is_err()
+            {
+                warn!(guest = id.0, "transcript state not sent: channel closed");
+            }
+        }
     }
 
     /// Resolve guests' `.local` ICE candidates on the LAN with `r`
@@ -1093,6 +1118,9 @@ impl<C: Clock + Clone> Call<C> {
     /// the call is told it is on ([`Event::TranscriptOn`]).
     fn transcribe(&self, who: u64, name: &str, rtp_time: u64, data: &[u8]) {
         let Some(t) = &self.transcripts else { return };
+        if !self.room.transcribe() {
+            return;
+        }
         let take = match self.status {
             TakeStatus::Recording { take, .. } => take,
             TakeStatus::Idle => TakeId(0),
@@ -2014,10 +2042,9 @@ impl<C: Clock + Clone> Call<C> {
                     self.send_cameras(id);
                     self.send_paths(id);
                     self.tell_path(id);
+                    let on = self.transcript_on();
                     if let Some(rpc) = self.rpc.get_mut(&id)
-                        && rpc
-                            .emit(Event::TranscriptOn(self.transcripts.is_some()))
-                            .is_err()
+                        && rpc.emit(Event::TranscriptOn(on)).is_err()
                     {
                         warn!(guest = id.0, "transcript state not sent: channel closed");
                     }
