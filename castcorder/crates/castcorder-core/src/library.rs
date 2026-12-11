@@ -60,7 +60,7 @@ use castcorder_transfer::wire::Msg;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
-use crate::sync::{SyncConfig, hex, sync_order};
+use crate::sync::{SyncConfig, hex, is_original, sync_order};
 
 /// The manifest file in each take directory.
 pub const MANIFEST: &str = "manifest.jsonl";
@@ -1088,7 +1088,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             .map(|l| l.call().to_string())
             .unwrap_or_default();
         info!(call = %call, device = %offer.device, take = offer.take.0, track = %c.entry.file,
-            "video sync paused: the connection is not direct");
+            "sync paused; it resumes from here");
         c.receiver.on_disconnect()?;
         // Its call closed meanwhile: the guest offers the track again.
         if !call.is_empty() {
@@ -1169,6 +1169,20 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             .current
             .as_ref()
             .is_some_and(|c| self.held(&c.entry.offer))
+        {
+            self.park_current(libs)?;
+        }
+        // An original (the guest's WAV) gives way to a track that is not one,
+        // such as the FLAC copy that just arrived: it keeps what it received and
+        // resumes from there once it is back on top of the queue.
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|c| is_original(&c.entry.offer))
+            && self
+                .queue
+                .iter()
+                .any(|(_, o)| !self.held(o) && !is_original(o) && o.kind == SourceKind::Audio)
         {
             self.park_current(libs)?;
         }

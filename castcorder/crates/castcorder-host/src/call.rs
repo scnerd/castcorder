@@ -1361,12 +1361,14 @@ impl<C: Clock + Clone> Call<C> {
             others: &mut self.elsewhere,
         };
         // Sync-only connections go below the live call: they ask for nothing
-        // while a take records or a guest in the call is still syncing.
-        let busy = self.pullers.values().any(|p| !p.is_idle());
+        // while a take records. Not while another guest is still syncing: each
+        // device's uplink is its own (usually the scarce side), so the host
+        // pulls from every connection at once (David, 2026-12-09: Rachel's
+        // take waited behind Greg's 1.9 GB).
         self.remove.extend(sync::poll_syncers(
             &mut self.syncers,
             &mut libs,
-            recording || busy,
+            recording,
             &self.paths,
         ));
         // Tracks filed into a call by key (a sync-only connection's, or a

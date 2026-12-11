@@ -80,7 +80,15 @@ thread_local! {
     /// The tracks whose FLAC copy is being made.
     static COPYING: RefCell<std::collections::BTreeSet<String>> =
         const { RefCell::new(std::collections::BTreeSet::new()) };
+    /// When each track's copy was first started (ms), for [`COPY_GRACE_MS`].
+    static COPY_STARTED: RefCell<std::collections::BTreeMap<String, f64>> =
+        const { RefCell::new(std::collections::BTreeMap::new()) };
 }
+
+/// How long a track waits for its FLAC copy before its WAV goes anyway: a
+/// quick copy goes first with nothing in between, a slow one never leaves the
+/// uplink idle (the WAV goes, and the copy supersedes it when done).
+const COPY_GRACE_MS: f64 = 15_000.0;
 
 /// The marker of a finished, checked FLAC copy (see the module docs).
 const FLAC_OK: &str = ".flac-ok";
@@ -300,11 +308,18 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     for n in names.iter().filter(|n| n.ends_with(".wav")) {
         let track = n.trim_end_matches(".wav").to_string();
         let original = format!("{track}{}", castcorder_core::sync::ORIGINAL);
-        if OUTBOX.with(|o| {
-            o.borrow()
-                .as_ref()
-                .is_some_and(|o| o.contains(&track) || o.contains(&original))
-        }) {
+        let (has_flac_offer, has_original) = OUTBOX.with(|o| {
+            o.borrow().as_ref().map_or((false, false), |o| {
+                (o.contains(&track), o.contains(&original))
+            })
+        });
+        if has_original && !has_flac_offer && has(format!("{track}{FLAC_OK}")) {
+            // The WAV is already on its way (it goes first when there is no
+            // copy yet); its copy is done now and supersedes it.
+            offer_copy_of_sent_original(&dir, &track, &original).await;
+            continue;
+        }
+        if has_flac_offer || has_original {
             continue;
         }
         if COPYING.with(|c| c.borrow().contains(&track)) {
@@ -348,10 +363,20 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             }
         };
         if copy && !sent && !ready {
-            h.close();
-            wav.close();
+            // The WAV goes now, as the original, at the back of the audio
+            // queue; the copy is made meanwhile and goes ahead of it when done.
             start_copy(track.clone());
-            continue;
+            let started = COPY_STARTED.with(|m| {
+                *m.borrow_mut()
+                    .entry(track.clone())
+                    .or_insert_with(js_sys::Date::now)
+            });
+            if js_sys::Date::now() - started < COPY_GRACE_MS {
+                h.close();
+                wav.close();
+                prepare_later();
+                continue;
+            }
         }
         let base = TrackOffer {
             device: string(&meta, "device"),
@@ -548,15 +573,68 @@ fn start_copy(track: String) {
     });
 }
 
+/// Offer the finished FLAC copy of a track whose WAV (`original`) is already
+/// in the outbox. The host sets the WAV aside, keeping what it has, and takes
+/// the copy first; the WAV then resumes where it left off.
+async fn offer_copy_of_sent_original(
+    dir: &web_sys::FileSystemDirectoryHandle,
+    track: &str,
+    original: &str,
+) {
+    let Some(base) = OUTBOX.with(|o| {
+        o.borrow()
+            .as_ref()
+            .and_then(|o| o.pending().into_iter().find(|p| p.name == original))
+    }) else {
+        return;
+    };
+    let name = format!("{track}.flac");
+    let Opened::Open(f) = open_existing(dir, &name).await else {
+        return;
+    };
+    let offer = TrackOffer {
+        name: track.to_string(),
+        format: "flac".into(),
+        size: 0,
+        root: [0; 32],
+        ..base
+    };
+    let file = OpfsFile::register(name.clone(), f);
+    let r = OUTBOX.with(|o| {
+        o.borrow_mut()
+            .as_mut()
+            .map(|o| o.add(offer, file).map(|_| ()))
+    });
+    if let Some(Err(e)) = r {
+        warn!(track = %track, error = %e, "FLAC copy not added to outbox");
+        release(&name);
+    } else {
+        info!(track = %track, "FLAC copy offered ahead of the WAV in flight");
+    }
+}
+
 /// `<track>.flac` from `<track>.wav`, checked, and marked done.
 async fn make_copy(track: &str) -> Result<(), String> {
     use castcorder_recorder::{FlacCheck, Floats, WavToFlac};
     let js = |e: JsValue| describe(&e);
     let dir = tracks_dir().await.map_err(js)?;
-    let wav = match open_existing(&dir, &format!("{track}.wav")).await {
-        Opened::Open(h) => h,
-        Opened::Missing => return Err("the WAV is gone".into()),
-        Opened::Busy(why) => return Err(format!("the WAV is in use: {why}")),
+    // The WAV may be in the outbox already (it goes while the copy is made):
+    // OPFS allows one handle per file, so share the outbox's.
+    let wav_name = format!("{track}.wav");
+    let shared_id = HANDLES.with(|m| {
+        m.borrow()
+            .iter()
+            .find(|(_, (f, _))| *f == wav_name)
+            .map(|(id, _)| *id)
+    });
+    let shared = held(&wav_name);
+    let wav = match shared.clone() {
+        Some(h) => h,
+        None => match open_existing(&dir, &format!("{track}.wav")).await {
+            Opened::Open(h) => h,
+            Opened::Missing => return Err("the WAV is gone".into()),
+            Opened::Busy(why) => return Err(format!("the WAV is in use: {why}")),
+        },
     };
     let name = format!("{track}.flac");
     let flac = match open_sync(&dir, &name, true).await {
@@ -567,7 +645,10 @@ async fn make_copy(track: &str) -> Result<(), String> {
         }
     };
     let (w, f) = (
-        OpfsFile::register(format!("{track}.wav"), wav),
+        match shared_id {
+            Some(id) => OpfsFile { id },
+            None => OpfsFile::register(format!("{track}.wav"), wav),
+        },
         OpfsFile::register(name.clone(), flac),
     );
     let both = |a: &OpfsFile, b: &OpfsFile| (OpfsFile { id: a.id }, OpfsFile { id: b.id });
@@ -589,7 +670,9 @@ async fn make_copy(track: &str) -> Result<(), String> {
         Ok(())
     }
     .await;
-    release(&format!("{track}.wav"));
+    if shared.is_none() {
+        release(&format!("{track}.wav"));
+    }
     release(&name);
     match result {
         Ok(()) => touch(&dir, &format!("{track}{FLAC_OK}")).await.map_err(js),
