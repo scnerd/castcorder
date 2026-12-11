@@ -134,8 +134,13 @@ export async function transcriptChecks() {
   // Go to the bottom first, so that going up is a scroll the page sees.
   await P.evaluate(() => { const b = document.querySelector('#transcript-body'); b.scrollTop = b.scrollHeight; });
   await new Promise((r) => setTimeout(r, 300));
-  await P.evaluate(() => { document.querySelector('#transcript-body').scrollTop = 0; });
-  await waitFor(() => P.isVisible('#transcript-latest'), 'scrolling up shows Jump to latest', 5000);
+  // A new line can land between the two scrolls (G's clip loops, and a slow
+  // runner delivers it late), so scroll up again until the page has seen it.
+  await waitFor(async () => {
+    await P.evaluate(() => { document.querySelector('#transcript-body').scrollTop = 0; });
+    await new Promise((r) => setTimeout(r, 200));
+    return P.isVisible('#transcript-latest');
+  }, 'scrolling up shows Jump to latest', 10000);
   await P.click('#transcript-latest');
   const atBottom = () => P.evaluate(() => { const b = document.querySelector('#transcript-body'); return b.scrollHeight - b.scrollTop - b.clientHeight <= 2; });
   await waitFor(atBottom, 'Jump to latest returns to the newest line', 5000);
