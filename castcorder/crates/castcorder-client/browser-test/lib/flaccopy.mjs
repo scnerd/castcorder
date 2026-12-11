@@ -10,19 +10,8 @@ import { join } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { parseWav } from '../analyze.mjs';
 import { ctx } from './ctx.mjs';
-import { waitFor, check, opfsNames, callDir, withLan } from './helpers.mjs';
+import { waitFor, check, opfsNames, callDir, withLan, flacInfo } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
-
-/// A FLAC file's STREAMINFO: bits per sample, channels, total frames.
-function flacInfo(bytes) {
-  if (bytes.toString('latin1', 0, 4) !== 'fLaC') return null;
-  const si = bytes.subarray(8, 8 + 34);
-  const rate = (si[10] << 12) | (si[11] << 4) | (si[12] >> 4);
-  const channels = ((si[12] >> 1) & 7) + 1;
-  const bits = (((si[12] & 1) << 4) | (si[13] >> 4)) + 1;
-  const frames = (si[13] & 15) * 2 ** 32 + si.readUInt32BE(14);
-  return { rate, channels, bits, frames };
-}
 
 export async function flacCopyChecks() {
   const { MODE, exe, dist, RESULTS } = ctx;
@@ -62,8 +51,8 @@ export async function flacCopyChecks() {
     'the copy is a 24-bit FLAC of the original\x27s length: ' + JSON.stringify(info) + ' vs ' + wav.frames + ' frames');
   check(statSync(copy()).mtimeMs <= statSync(original()).mtimeMs, 'the copy arrived first, then the original');
   const ALIGNED = join(take(), 'aligned');
-  await waitFor(async () => existsSync(join(ALIGNED, 'take01_G_mic.wav')) && !existsSync(join(ALIGNED, 'take01_G_mic.flac')),
-    'aligned again from the original, the copy\x27s aligned file replaced', 60000);
+  await waitFor(async () => existsSync(join(ALIGNED, 'take01_G_mic.flac')) && !existsSync(join(ALIGNED, 'take01_G_mic.wav')),
+    'G\x27s aligned track is a FLAC', 60000);
   // The summary is written last, after the aligned files: until the
   // re-alignment from the original finishes, the one on disk can be the
   // copy's. Wait for the take to settle, then say what it holds.
@@ -77,10 +66,10 @@ export async function flacCopyChecks() {
   const gTracks = (s) => (s ? s.tracks.filter((t) => t.who === 'G') : []);
   const summary = await waitFor(async () => {
     const s = summaryOf();
-    return gTracks(s).length === 1 && gTracks(s)[0].aligned.endsWith('.wav') ? s : null;
-  }, 'the summary lists G once, from the original', 30000).catch(() => summaryOf());
-  check(gTracks(summary).length === 1 && gTracks(summary)[0].aligned.endsWith('.wav'),
-    'G is one aligned track, from the original: ' + JSON.stringify(gTracks(summary)));
+    return gTracks(s).length === 1 && gTracks(s)[0].aligned.endsWith('.flac') ? s : null;
+  }, 'the summary lists G once', 30000).catch(() => summaryOf());
+  check(gTracks(summary).length === 1 && gTracks(summary)[0].aligned.endsWith('.flac'),
+    'G is one aligned track: ' + JSON.stringify(gTracks(summary)));
   const left = await waitFor(async () => {
     const names = await opfsNames(G);
     return names.length === 0 ? names : null;

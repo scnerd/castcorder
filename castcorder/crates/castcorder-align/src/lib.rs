@@ -6,8 +6,8 @@
 //! # Layout
 //!
 //! ```text
-//! <take>/aligned/takeNN_<who>_<src>.flac    one per audio track (integer samples;
-//!                                           .wav for float, or with OutputFormat::Wav)
+//! <take>/aligned/takeNN_<who>_<src>.flac    one per audio track (a float source as 24-bit;
+//!                                           .wav instead with OutputFormat::Wav)
 //! <take>/aligned/takeNN_markers.txt         Audacity labels
 //! <take>/aligned/takeNN_markers.csv         Adobe Audition markers (tab-separated)
 //! <take>/aligned/takeNN_alignment.json      the take summary, written last
@@ -836,7 +836,15 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         } else {
             0.0
         };
-        let flac = cfg.format == OutputFormat::Flac && t.format != SampleFormat::F32;
+        // A float source is aligned to a 24-bit FLAC too (nearest, clipped at
+        // full scale): the aligned track is a rendered mix of the raw one, not
+        // the original, and the float WAV stays beside it.
+        let flac = cfg.format == OutputFormat::Flac;
+        let out_format = if flac && t.format == SampleFormat::F32 {
+            SampleFormat::I24
+        } else {
+            t.format
+        };
         let name = format!("{}.{}", t.found.base, if flac { "flac" } else { "wav" });
         // A take aligned before from a guest's FLAC copy, now from its float
         // original (cast-4yhj): the earlier file would be a stale second copy.
@@ -863,7 +871,7 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         let render = || -> io::Result<()> {
             let file = out_dir.open(&tmp)?;
             let mut sink = if flac {
-                TrackSink::flac(file, t.channels, t.format, &stamp)?
+                TrackSink::flac(file, t.channels, out_format, &stamp)?
             } else {
                 TrackSink::wav(
                     file,
@@ -921,7 +929,7 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
             timing: t.found.timing_file.clone(),
             sample_rate: t.rate,
             channels: t.channels,
-            sample_format: format_name(t.format).into(),
+            sample_format: format_name(out_format).into(),
             offset_s,
             clock: t.clock,
             drift_ppm,

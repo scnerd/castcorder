@@ -700,6 +700,14 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .chat-form input { flex: 1; min-width: 0; }
 .chat-toast span { flex: 1; overflow-wrap: anywhere; }
 
+/* Recordings still arriving after everyone left the call (the home's room card). */
+.room-incoming { flex-basis: 100%; margin: 6px 0 2px; }
+.room-incoming h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.room-incoming ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.incoming-track { display: grid; grid-template-columns: minmax(120px, 220px) 1fr 8em; gap: 10px; align-items: center; font-size: 13px; }
+.incoming-track progress { width: 100%; height: 8px; }
+.incoming-pct { color: var(--muted); }
+
 /* Stage layout (cast-m429, app/stage.rs): tiles sized to the stage and their count, or one pinned
    large with the others in a strip. Phones keep the rules above. */
 .stage.fitted { min-height: 0; overflow-y: auto; justify-content: center; align-content: center; }

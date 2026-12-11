@@ -42,7 +42,7 @@ A free, open-source desktop app for recording podcasts, at `castcorder.app`. Par
 5. If the host is lost mid-take, guests keep recording locally until it returns or they stop manually.
 6. Local copies are deleted only after the host confirms verified receipt. App guests keep them 7 more days; browser guests delete on confirmation.
 
-The outbox syncs whenever the host is connected and no take is recording: audio before video, oldest take first. Sync and live traffic compete, with priority hints where the platform honours them. Transfer is our own verified, resumable, range-based protocol over the existing connection, sized to suit S3 multipart later.
+The outbox syncs whenever the host is connected and no take is recording: audio before video, oldest take first. Sync and live traffic compete, with priority hints where the platform honours them; so that uploads never starve a live call, a device in a call paces its uploads (castcorder-client `pacer`: a token bucket whose rate backs off when the round trip rises above its floor, grows slowly while calm, and stays under a share of the browser's outgoing estimate), and sends at full speed once it is out of the call. Transfer is our own verified, resumable, range-based protocol over the existing connection, sized to suit S3 multipart later.
 
 Browser guests store tracks in the browser's private filesystem: persistent storage is requested (best effort), and the guest is told to return in the same browser to finish syncing. Chromium browsers and Firefox are supported targets; Safari is a medium-low priority. Chromium records on the microphone's clock (MediaStreamTrackProcessor); other browsers use an AudioWorklet fallback, with any detected drift written to the track's metadata.
 

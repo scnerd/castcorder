@@ -572,6 +572,7 @@ mod tests {
             producers: vec![],
             devices: vec![],
             waiting: vec![],
+            incoming: vec![],
         };
         let rooms = tray_rooms_of(vec![view("a", false), view("old", true), view("b", false)]);
         let names: Vec<_> = rooms.iter().map(|r| r.name.as_str()).collect();

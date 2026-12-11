@@ -33,7 +33,7 @@ use castcorder_core::sync::SyncConfig;
 use castcorder_port_clock::Clock;
 use castcorder_port_disk::{FsStorage, Storage};
 use castcorder_protocol::{
-    CallRef, CallSummary, ErrorKind, Event, Response, TakeId, TakeStatus, TrackOffer,
+    CallRef, CallSummary, ErrorKind, Event, Response, TakeId, TakeStatus, TrackOffer, TrackState,
 };
 use castcorder_transport::GuestId;
 use serde::Serialize;
@@ -223,6 +223,23 @@ pub struct RoomView {
     pub devices: Vec<JoinedDevice>,
     /// Who waits for a producer to join it now, by name (cast-n56.9).
     pub waiting: Vec<String>,
+    /// Tracks of its current call still on their way to the host, so the
+    /// home shows them after everyone has left the call.
+    pub incoming: Vec<Incoming>,
+}
+
+/// One track still on its way to the host's library, for the home.
+#[derive(Clone, Debug, Serialize)]
+pub struct Incoming {
+    /// The take.
+    pub take: u32,
+    /// Whose it is.
+    pub participant: String,
+    /// Its file name.
+    pub file: String,
+    /// How much is on the host (0 to 99); `None` while it is only offered
+    /// and waits its turn or its device.
+    pub percent: Option<u8>,
 }
 
 /// How long after its last ask a waiting guest still counts as waiting
@@ -692,6 +709,31 @@ impl<C: Clock + Clone> Call<C> {
         Ok(())
     }
 
+    /// The current call's tracks that are offered or being received, oldest
+    /// take first (what the home shows after everyone has left).
+    fn incoming_tracks(&mut self) -> Vec<Incoming> {
+        if self.call_dir.is_none() || self.last_take == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for take in self.tracks_state().takes {
+            for t in take.tracks {
+                let percent = match t.state {
+                    TrackState::Pending => None,
+                    TrackState::Receiving { percent } => Some(percent),
+                    _ => continue,
+                };
+                out.push(Incoming {
+                    take: take.take.0,
+                    participant: t.participant,
+                    file: t.file,
+                    percent,
+                });
+            }
+        }
+        out
+    }
+
     /// Every room, for the host machine's home.
     /// Every room as the producer page's Rooms list shows it, but for the
     /// calls, which [`RoomsPlan::finish`] reads off the call thread (cast-0af).
@@ -703,6 +745,7 @@ impl<C: Clock + Clone> Call<C> {
         let live = self.is_live();
         let default = self.rooms.default_room();
         let live_call = if live { self.call_id.clone() } else { None };
+        let mut incoming = self.incoming_tracks();
         let views = rooms::list_rooms(&self.rooms.library)
             .into_iter()
             .filter(|r| self.rooms.exists(r))
@@ -768,6 +811,11 @@ impl<C: Clock + Clone> Call<C> {
                         w.sort();
                         w.dedup();
                         w
+                    },
+                    incoming: if name == self.room_name {
+                        std::mem::take(&mut incoming)
+                    } else {
+                        Vec::new()
                     },
                     name,
                 };
