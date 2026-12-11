@@ -70,6 +70,7 @@ mod recvideo;
 mod rejoin;
 mod rpc;
 mod settings;
+mod stage;
 mod transcript;
 mod view;
 

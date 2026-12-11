@@ -838,6 +838,10 @@ pub(super) fn remote_tile(origin: &str) -> Option<web_sys::Element> {
         origin_participant(origin).is_some_and(|p| with_engine(|e| e.relayed.contains(&p)));
     let _ = relay.toggle_attribute_with_force("hidden", !relayed);
     let _ = tile.append_child(&relay);
+    // Pin them large (cast-m429).
+    if let Some(pin) = super::stage::pin_button(&doc, origin, &tile_name(origin)) {
+        let _ = tile.append_child(&pin);
+    }
     // Its camera may have been signalled off before its first track came.
     if signalled_camera(origin_participant(origin)) == Some(false) {
         let _ = tile.class_list().add_1("camera-off");

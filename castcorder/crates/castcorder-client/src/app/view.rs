@@ -32,13 +32,13 @@ fn take_label(take: &str) -> String {
 }
 
 /// At or below this width the page is laid out for a phone (style.css).
-const PHONE_WIDTH: f64 = 760.0;
+pub(super) const PHONE_WIDTH: f64 = 760.0;
 
 /// From this width the Transcript panel and People or Recordings fit side by
 /// side beside the stage (two 360 px panels).
 const TWO_PANELS_WIDTH: f64 = 1240.0;
 
-fn page_width() -> f64 {
+pub(super) fn page_width() -> f64 {
     web_sys::window()
         .and_then(|w| w.inner_width().ok())
         .and_then(|v| v.as_f64())
@@ -746,6 +746,14 @@ fn Call(ui: Ui) -> impl IntoView {
         }
     };
     let pressed = move |p: Panel| if panel() == p { "true" } else { "false" };
+    // The stage's tiles fit its size (cast-m429), checked a few times a
+    // second: remote tiles come and go outside Leptos.
+    if let Ok(handle) = set_interval_with_handle(
+        super::stage::relayout,
+        std::time::Duration::from_millis(250),
+    ) {
+        on_cleanup(move || handle.clear());
+    }
     // Opening the Chat panel reads what was unread.
     Effect::new(move |_| {
         if panel() == Panel::Chat {
@@ -967,6 +975,8 @@ fn Call(ui: Ui) -> impl IntoView {
                             // Hidden from you only: not the camera-off avatar (cast-n56.5).
                             <div class="self-hidden-note" id="self-hidden-note">"Self view hidden. Others still see you."</div>
                             <div class="tile-name">{move || format!("{} (you)", ui.name.get())}</div>
+                            <button type="button" class="tile-pin" aria-pressed="false" aria-label="Pin yourself: show your tile large"
+                                on:click=move |_| super::stage::toggle_pin(super::stage::SELF)>"Pin"</button>
                             <div class="tile-relay" title={RELAY_TITLE}
                                 hidden=move || !self_relayed()>"Relay"</div>
                             // Your own level, from the same readings as the dock's waveform.
