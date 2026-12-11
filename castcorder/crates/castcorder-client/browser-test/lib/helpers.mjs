@@ -184,3 +184,14 @@ export function relayProof(callSecret) {
   const key = hkdfSync('sha256', Buffer.from(callSecret, 'base64url'), 'castcorder-relay-proof-v1', 'relay credentials', 32);
   return Buffer.from(key).toString('base64url');
 }
+
+// A FLAC file's STREAMINFO: bits per sample, channels, total frames.
+export function flacInfo(bytes) {
+  if (bytes.toString('latin1', 0, 4) !== 'fLaC') return null;
+  const si = bytes.subarray(8, 8 + 34);
+  const rate = (si[10] << 12) | (si[11] << 4) | (si[12] >> 4);
+  const channels = ((si[12] >> 1) & 7) + 1;
+  const bits = (((si[12] & 1) << 4) | (si[13] >> 4)) + 1;
+  const frames = (si[13] & 15) * 2 ** 32 + si.readUInt32BE(14);
+  return { rate, channels, bits, frames };
+}

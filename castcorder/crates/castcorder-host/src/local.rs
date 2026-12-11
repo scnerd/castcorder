@@ -124,11 +124,30 @@ pub fn convert_verified<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
     verified
 }
 
+/// One conversion at a time in the process, so a track the arrival thread
+/// and the aligner both reach is converted once (the second finds its FLAC).
+static CONVERTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Convert the verified WAVs `wavs` of a take folder that have no FLAC beside
+/// them yet, as each track lands (cast-5nbd): never a file still arriving.
+/// Returns the WAVs converted.
+pub fn convert_arrived<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
+    let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
+    let todo: Vec<String> = wavs
+        .iter()
+        .filter(|w| w.ends_with(".wav") && !dir.exists(&flac_name(w)).unwrap_or(true))
+        .cloned()
+        .collect();
+    convert_verified(dir, &todo)
+}
+
 /// Convert every WAV in the take folder `dir` that has no FLAC beside it
 /// yet (cast-4yhj): guests' tracks once received, and any of the host's own
 /// left over. Their WAVs are kept: a guest's WAV is the verified item of the
-/// take manifest. Returns the WAVs converted.
+/// take manifest. Only for a folder whose tracks have all arrived. Returns
+/// the WAVs converted.
 pub fn convert_take<S: Storage>(dir: &S) -> Vec<String> {
+    let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
     let wavs: Vec<String> = match dir.list() {
         Ok(names) => names
             .into_iter()
@@ -162,11 +181,38 @@ pub fn delete_wavs<S: Storage>(dir: &S, verified: &[String]) {
 /// sample for sample. Anything else stays. Returns the WAVs deleted.
 ///
 /// Whoever converts a take's WAVs calls this after, with the room's
-/// `Call::keep_wav_for`.
+/// `Call::keep_wav_for`. It waits while a take is being aligned (alignment
+/// reads the WAVs: [`WAVS_READ`]).
 pub fn apply_wav_policy<S: Storage>(dir: &S, keep: bool) -> Vec<String> {
     if keep {
         return Vec::new();
     }
+    let _alone = WAVS_READ.write().unwrap_or_else(|e| e.into_inner());
+    drop_verified_wavs(dir)
+}
+
+/// [`apply_wav_policy`], from the thread that converts tracks as they land:
+/// now if no take is being aligned, else nothing, since the aligner applies
+/// the policy once it is done (and by then these FLACs are there too).
+pub fn apply_wav_policy_unless_aligning<S: Storage>(dir: &S, keep: bool) -> Vec<String> {
+    if keep {
+        return Vec::new();
+    }
+    let _alone = match WAVS_READ.try_write() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Vec::new(),
+    };
+    drop_verified_wavs(dir)
+}
+
+/// Held for reading while a take is aligned (its WAVs are read), for writing
+/// while the WAV policy deletes WAVs, so no WAV goes while it is read.
+pub(crate) static WAVS_READ: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn drop_verified_wavs<S: Storage>(dir: &S) -> Vec<String> {
+    // Not while a FLAC is still being written.
+    let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
     let verified: Vec<String> = match dir.open(MANIFEST).and_then(|mut f| {
         let mut buf = vec![0u8; f.len()? as usize];
         read_whole(&mut f, &mut buf)?;
@@ -757,9 +803,17 @@ mod tests {
             f.write_at(data_at, &orig).unwrap();
         }
 
+        // Not while a take is being aligned (it reads WAVs): the arrival
+        // thread leaves it to the aligner.
+        {
+            let _aligning = WAVS_READ.read().unwrap();
+            assert!(apply_wav_policy_unless_aligning(&dir, false).is_empty());
+            assert!(dir.exists("take01_host_mic.wav").unwrap());
+        }
+
         // Not kept: only the verified item's WAV goes, its FLAC stays.
         assert_eq!(
-            apply_wav_policy(&dir, false),
+            apply_wav_policy_unless_aligning(&dir, false),
             vec!["take01_host_mic.wav".to_string()]
         );
         assert!(!dir.exists("take01_host_mic.wav").unwrap());
@@ -774,6 +828,33 @@ mod tests {
         );
         // Again: nothing more to do.
         assert!(apply_wav_policy(&dir, false).is_empty());
+    }
+
+    #[test]
+    fn a_track_is_converted_as_it_lands_and_one_still_arriving_is_left_alone() {
+        let root = temp("convert-arrived");
+        let dir = FsStorage::new(root.root().join("take01")).unwrap();
+        wav(&dir, "take01_bea_mic.wav", fmt(SampleFormat::I16), 4_800);
+        // Another guest's track is still being received into the folder.
+        wav(&dir, "take01_dee_mic.wav", fmt(SampleFormat::I16), 4_800);
+        let done = convert_arrived(&dir, &["take01_bea_mic.wav".to_string()]);
+        assert_eq!(done, ["take01_bea_mic.wav"]);
+        assert!(dir.exists("take01_bea_mic.flac").unwrap());
+        assert!(
+            !dir.exists("take01_dee_mic.flac").unwrap(),
+            "only the track that landed"
+        );
+        // Landing again (another track arrived) does not convert it twice.
+        let before = std::fs::metadata(root.root().join("take01/take01_bea_mic.flac"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(convert_arrived(&dir, &["take01_bea_mic.wav".to_string()]).is_empty());
+        let after = std::fs::metadata(root.root().join("take01/take01_bea_mic.flac"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after);
         let _ = std::fs::remove_dir_all(root.root());
     }
 

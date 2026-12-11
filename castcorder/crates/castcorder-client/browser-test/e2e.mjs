@@ -208,6 +208,13 @@ try {
   // devices, homelink, incall, joinfail, lobby, transcript, chat, layout, keepwav, mobile), each on its own host, skipping guests A and B (for iterating).
   const ONLY = (process.env.CASTCORDER_E2E_ONLY || '').split(',').filter((s) => s.length > 0);
   const want = (s) => ONLY.length === 0 || ONLY.includes(s);
+  // A section's browsers close when it ends, so a call it left open stops
+  // capturing, encoding and forwarding fake media. Left open, the calls piled
+  // up: by the devices section 26 renderers held live calls, the load average
+  // passed 80 on 4 cores, and Chromium's fake microphones delivered 27% of
+  // real time, so whichever later section ran slowest failed.
+  const done = async () => { for (const b of browsers.splice(0)) await b.close().catch(() => {}); };
+  const section = async (...runs) => { try { for (const r of runs) await r(); } finally { await done(); } };
   if (ONLY.length === 0) {
   const A = await openGuest('A', ['--use-file-for-fake-audio-capture=' + INPUT_WAV], HTTP);
   const B = await openGuest('B', [], withLan(HTTPS, LIBRARY, 'browser-test'));
@@ -374,26 +381,27 @@ try {
   }
   for (const [n, p] of [['A', A], ['B', B]]) await noErrors(p, n);
   }
-  if (FULL && want('security')) await securityChecks();
-  if (MODE !== 'fallback' && want('identity')) await identityChecks();
-  if (MODE !== 'fallback' && want('cap')) await capChecks();
-  if (MODE !== 'fallback' && want('names')) await namesChecks();
-  if (MODE !== 'fallback' && want('takeinfo')) await takeInfoChecks();
-  if (MODE === 'chromium' && want('transcript')) await transcriptChecks();
-  if (MODE === 'chromium' && want('chat')) await chatChecks();
-  if (MODE === 'chromium' && want('layout')) await layoutChecks();
-  if (MODE === 'chromium' && want('keepwav')) await keepWavChecks();
-  if (MODE === 'chromium' && want('flaccopy')) await flacCopyChecks();
-  if (MODE !== 'fallback' && want('rooms')) await roomsChecks();
-  if (MODE !== 'fallback' && want('restart')) await hostRestartChecks();
-  if ((FULL || MODE === 'firefox') && want('rejoin')) await rejoinChecks();
-  if (FULL && want('joinfail')) { await joinFailChecks(); await cameraHangChecks(); await ownPageBridgeChecks(); }
-  if (MODE !== 'fallback' && want('lobby')) await lobbyChecks();
+  await done();
+  if (FULL && want('security')) await section(securityChecks);
+  if (MODE !== 'fallback' && want('identity')) await section(identityChecks);
+  if (MODE !== 'fallback' && want('cap')) await section(capChecks);
+  if (MODE !== 'fallback' && want('names')) await section(namesChecks);
+  if (MODE !== 'fallback' && want('takeinfo')) await section(takeInfoChecks);
+  if (MODE === 'chromium' && want('transcript')) await section(transcriptChecks);
+  if (MODE === 'chromium' && want('chat')) await section(chatChecks);
+  if (MODE === 'chromium' && want('layout')) await section(layoutChecks);
+  if (MODE === 'chromium' && want('keepwav')) await section(keepWavChecks);
+  if (MODE === 'chromium' && want('flaccopy')) await section(flacCopyChecks);
+  if (MODE !== 'fallback' && want('rooms')) await section(roomsChecks);
+  if (MODE !== 'fallback' && want('restart')) await section(hostRestartChecks);
+  if ((FULL || MODE === 'firefox') && want('rejoin')) await section(rejoinChecks);
+  if (FULL && want('joinfail')) await section(joinFailChecks, cameraHangChecks, ownPageBridgeChecks);
+  if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);
   // Every mode: in fallback the backups take the AudioWorklet path too.
-  if (want('devices')) await devicesChecks();
-  if (MODE !== 'fallback' && want('homelink')) await homeLinkChecks();
-  if (MODE !== 'fallback' && want('incall')) await inCallChecks();
-  if (MODE === 'chromium' && want('mobile')) await mobileChecks();
+  if (want('devices')) await section(devicesChecks);
+  if (MODE !== 'fallback' && want('homelink')) await section(homeLinkChecks);
+  if (MODE !== 'fallback' && want('incall')) await section(inCallChecks);
+  if (MODE === 'chromium' && want('mobile')) await section(mobileChecks);
   passed = checks.every((c) => c.ok);
 
 } catch (e) {

@@ -94,7 +94,7 @@ export async function keepWavChecks() {
   await P.click('#take-stop');
   const take = () => join(callDir(LIB, ROOM), 'take01');
   const files = () => (existsSync(take()) ? readdirSync(take()) : []);
-  await waitFor(async () => /kept as WAV wav=take01_P_mic\.wav/.test(ctx.host17Log) && existsSync(join(take(), 'aligned', 'take01_P_mic.wav')),
+  await waitFor(async () => /kept as WAV wav=take01_P_mic\.wav/.test(ctx.host17Log) && ['wav', 'flac'].some((x) => existsSync(join(take(), 'aligned', 'take01_P_mic.' + x))),
     'the host tried P\x27s track as FLAC and aligned the take', 90000);
   await sleep(1000);
   check(files().includes('take01_P_mic.wav') && !files().includes('take01_P_mic.flac'),

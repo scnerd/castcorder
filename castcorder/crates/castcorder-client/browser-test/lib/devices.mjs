@@ -170,6 +170,7 @@ export async function devicesChecks() {
       'Y backup microphone recording', 15000);
     check(true, 'a backup microphone records beside the main one');
   }
+  const backupAt = Date.now();
   await sleep(3000);
 
   // Switch the live microphone mid-take.
@@ -219,6 +220,7 @@ export async function devicesChecks() {
   }
 
   await sleep(2000);
+  const stopAt = Date.now();
   await X.click('#take-stop');
   await waitFor(async () => (await text(X, '#take-status')).startsWith('idle'), 'take 1 stopped', 10000);
   const TAKE = join(callDir(LIB, ROOM), 'take01');
@@ -245,11 +247,19 @@ export async function devicesChecks() {
     const bStart = b.t.hostUsAt(0);
     check(a.t.end > rate(a.t) * 2 && b.t.end > rate(b.t) * 2, 'both segments hold audio (' + a.t.end + ' and ' + b.t.end + ' frames)');
     // The first segment holds all the audio from when Y said it recorded
-    // until the switch (less 0.5 s of slack), not just its start.
+    // until the switch (less 0.5 s of slack), not just its start. The message
+    // gives the rate Y's untouched backup microphone delivered: a recorder
+    // cannot hold audio that was never captured, and on a starved runner
+    // (calls of earlier sections left running) Chromium's fake microphones
+    // fell to 27-60% of real time.
     const aSec = a.t.end / rate(a.t);
     const heldSec = (switchAt - recordingAt) / 1000;
+    const backupWav = firefox ? [] : wavs().filter((f) => /^take01_Y(-\d+)?_mic-2\.wav$/.test(f));
+    const delivered = backupWav.length === 1
+      ? (timing(backupWav[0]).end / rate(timing(backupWav[0]))) / ((stopAt - backupAt) / 1000) : NaN;
     check(aSec > heldSec - 0.5, 'the first segment holds the audio up to the switch ('
-      + aSec.toFixed(2) + ' s recorded, ' + heldSec.toFixed(2) + ' s between recording and the switch)');
+      + aSec.toFixed(2) + ' s recorded, ' + heldSec.toFixed(2) + ' s between recording and the switch; the backup microphone delivered '
+      + (delivered * 100).toFixed(0) + '% of real time)');
     check(Number.isFinite(aEnd) && Number.isFinite(bStart), 'both segments are placed on the host timeline');
     const gapMs = (bStart - aEnd) / 1000;
     check(gapMs > -50 && gapMs < 3000, 'the second segment starts after the first ends (gap ' + gapMs.toFixed(0) + ' ms)');
@@ -269,9 +279,9 @@ export async function devicesChecks() {
   // Each segment and the backup are aligned as tracks of their own.
   const ALIGNED = join(TAKE, 'aligned');
   const aligned = () => (existsSync(ALIGNED) ? readdirSync(ALIGNED) : []);
-  const wantAligned = [...yMain.map((s) => s.f), ...wavs().filter((f) => /_mic-2\.wav$/.test(f))];
+  const wantAligned = [...yMain.map((s) => s.f), ...wavs().filter((f) => /_mic-2\.wav$/.test(f))].map((f) => f.replace(/\.wav$/, '.flac'));
   await waitFor(async () => wantAligned.every((f) => aligned().includes(f)) ? true : null,
-    'the host aligned every segment and the backup', 30000, 250);
+    'the host aligned every segment and the backup', 120000, 250);
   check(true, 'every segment and the backup are aligned: ' + wantAligned.join(' '));
 
   // Leave releases the backups too.
