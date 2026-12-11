@@ -653,20 +653,37 @@ async fn make_copy(track: &str) -> Result<(), String> {
     );
     let both = |a: &OpfsFile, b: &OpfsFile| (OpfsFile { id: a.id }, OpfsFile { id: b.id });
     let result: Result<(), String> = async {
+        let began = js_sys::Date::now();
+        // How long each stage takes shows in the log: a slow copy of a long
+        // track is otherwise silent until it is done (or the window closes).
+        let seconds = || ((js_sys::Date::now() - began) / 1000.0) as u64;
         let (a, b) = both(&w, &f);
         let mut conv = WavToFlac::start(a, b, Floats::Nearest24).map_err(|e| e.to_string())?;
+        info!(track = %track, "FLAC copy started");
+        let mut steps = 0u64;
         loop {
             if conv.step().map_err(|e| e.to_string())?.is_some() {
                 break;
             }
+            steps += 1;
+            if steps.is_multiple_of(2000) {
+                info!(track = %track, steps, seconds = seconds(), "FLAC copy encoding");
+            }
             yield_now().await;
         }
         drop(conv);
+        info!(track = %track, steps, seconds = seconds(), "FLAC copy encoded; checking it");
         let (a, b) = both(&w, &f);
         let mut check = FlacCheck::start(a, b, Floats::Nearest24).map_err(|e| e.to_string())?;
+        let mut checked = 0u64;
         while !check.step().map_err(|e| e.to_string())? {
+            checked += 1;
+            if checked.is_multiple_of(2000) {
+                info!(track = %track, checked, seconds = seconds(), "FLAC copy being checked");
+            }
             yield_now().await;
         }
+        info!(track = %track, seconds = seconds(), "FLAC copy checked");
         Ok(())
     }
     .await;
