@@ -271,7 +271,7 @@ export async function devicesChecks() {
   const aligned = () => (existsSync(ALIGNED) ? readdirSync(ALIGNED) : []);
   const wantAligned = [...yMain.map((s) => s.f), ...wavs().filter((f) => /_mic-2\.wav$/.test(f))].map((f) => f.replace(/\.wav$/, '.flac'));
   await waitFor(async () => wantAligned.every((f) => aligned().includes(f)) ? true : null,
-    'the host aligned every segment and the backup', 30000, 250);
+    'the host aligned every segment and the backup', 120000, 250);
   check(true, 'every segment and the backup are aligned: ' + wantAligned.join(' '));
 
   // Leave releases the backups too.

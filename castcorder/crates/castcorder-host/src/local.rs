@@ -124,11 +124,30 @@ pub fn convert_verified<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
     verified
 }
 
+/// One conversion at a time in the process, so a track the arrival thread
+/// and the aligner both reach is converted once (the second finds its FLAC).
+static CONVERTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Convert the verified WAVs `wavs` of a take folder that have no FLAC beside
+/// them yet, as each track lands (cast-5nbd): never a file still arriving.
+/// Returns the WAVs converted.
+pub fn convert_arrived<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
+    let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
+    let todo: Vec<String> = wavs
+        .iter()
+        .filter(|w| w.ends_with(".wav") && !dir.exists(&flac_name(w)).unwrap_or(true))
+        .cloned()
+        .collect();
+    convert_verified(dir, &todo)
+}
+
 /// Convert every WAV in the take folder `dir` that has no FLAC beside it
 /// yet (cast-4yhj): guests' tracks once received, and any of the host's own
 /// left over. Their WAVs are kept: a guest's WAV is the verified item of the
-/// take manifest. Returns the WAVs converted.
+/// take manifest. Only for a folder whose tracks have all arrived. Returns
+/// the WAVs converted.
 pub fn convert_take<S: Storage>(dir: &S) -> Vec<String> {
+    let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
     let wavs: Vec<String> = match dir.list() {
         Ok(names) => names
             .into_iter()
@@ -651,6 +670,34 @@ mod tests {
             );
         }
         assert!(convert_take(&dir).is_empty(), "nothing left to convert");
+        let _ = std::fs::remove_dir_all(root.root());
+    }
+
+    #[test]
+    fn a_track_is_converted_as_it_lands_and_one_still_arriving_is_left_alone() {
+        let root = temp("convert-arrived");
+        let dir = FsStorage::new(root.root().join("take01")).unwrap();
+        wav(&dir, "take01_bea_mic.wav", fmt(SampleFormat::I16), 4_800);
+        // Another guest's track is still being received into the folder.
+        wav(&dir, "take01_dee_mic.wav", fmt(SampleFormat::I16), 4_800);
+        let done = convert_arrived(&dir, &["take01_bea_mic.wav".to_string()]);
+        assert_eq!(done, ["take01_bea_mic.wav"]);
+        assert!(dir.exists("take01_bea_mic.flac").unwrap());
+        assert!(
+            !dir.exists("take01_dee_mic.flac").unwrap(),
+            "only the track that landed"
+        );
+        // Landing again (another track arrived) does not convert it twice.
+        let before = std::fs::metadata(root.root().join("take01/take01_bea_mic.flac"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(convert_arrived(&dir, &["take01_bea_mic.wav".to_string()]).is_empty());
+        let after = std::fs::metadata(root.root().join("take01/take01_bea_mic.flac"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after);
         let _ = std::fs::remove_dir_all(root.root());
     }
 
