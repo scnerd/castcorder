@@ -5,7 +5,7 @@ import { INPUT_RATE } from '../gen-wav.mjs';
 import { parseWav, deinterleave, analyzeRecording } from '../analyze.mjs';
 import { parseOggOpus } from '../ogg.mjs';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, buttons, json, noErrors, checks, check, opfsNames, parseTiming, inputZeroHostUs, callDir } from './helpers.mjs';
+import { sleep, waitFor, text, buttons, json, noErrors, checks, check, opfsNames, flacInfo, parseTiming, inputZeroHostUs, callDir } from './helpers.mjs';
 import { muteChecks } from './levels.mjs';
 import { chipsBeforeTake, chipsWhileRecording, chipsAfterTake } from './trackchips.mjs';
 
@@ -283,10 +283,10 @@ export async function takeChecks(A, B) {
   await waitFor(async () => existsSync(join(ALIGNED, 'take01_alignment.json')), 'aligned take01', 60000);
   const alignedFiles = readdirSync(ALIGNED).filter((f) => f.endsWith('.wav') || f.endsWith('.flac')).sort();
   const summary = JSON.parse(readFileSync(join(ALIGNED, 'take01_alignment.json'), 'utf8'));
-  const alignedLens = alignedFiles.filter((f) => f.endsWith('.wav')).map((f) => parseWav(readFileSync(join(ALIGNED, f))).frames);
+  const alignedLens = alignedFiles.filter((f) => f.endsWith('.wav') || f.endsWith('.flac')).map((f) => (f.endsWith('.flac') ? flacInfo(readFileSync(join(ALIGNED, f))).frames : parseWav(readFileSync(join(ALIGNED, f))).frames));
   console.log('info aligned take01: ' + alignedFiles.join(' ') + '; frames ' + alignedLens.join(' ') + '; offsets '
     + summary.tracks.map((t) => t.who + ' ' + (t.offset_s * 1000).toFixed(1) + ' ms, drift ' + t.drift_ppm.toFixed(1) + ' ppm').join(', '));
-  check(alignedFiles.length === 2 && alignedFiles.every((f, i) => f === ['take01_A_mic.wav', 'take01_B_mic.wav'][i])
+  check(alignedFiles.length === 2 && alignedFiles.every((f, i) => f === ['take01_A_mic.flac', 'take01_B_mic.flac'][i])
     && alignedLens.length === 2 && alignedLens.every((n) => n === summary.frames && n > 0)
     && existsSync(join(ALIGNED, 'take01_markers.txt')) && existsSync(join(ALIGNED, 'take01_markers.csv')),
     'host aligned take01: one track per guest, equal lengths (' + summary.frames + ' frames), with marker exports');

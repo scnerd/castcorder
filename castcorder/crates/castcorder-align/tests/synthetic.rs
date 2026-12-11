@@ -454,7 +454,7 @@ fn aligned_tracks_line_up_within_a_sample() {
         names,
         [
             "take01_A_mic.flac",
-            "take01_B_mic.wav",
+            "take01_B_mic.flac",
             "take01_host_mic.flac"
         ]
     );
@@ -683,13 +683,14 @@ fn a_guests_flac_copy_aligns_first_and_its_original_takes_over_once_here() {
     let names: Vec<&str> = second.tracks.iter().map(|t| t.aligned.as_str()).collect();
     assert_eq!(
         names,
-        ["take01_B_mic.wav"],
-        "from the float original: {second:?}"
+        ["take01_B_mic.flac"],
+        "from the float original, still a FLAC: {second:?}"
     );
     assert_eq!(first.frames, second.frames);
     assert!(
-        !root.join("call/take01/aligned/take01_B_mic.flac").exists(),
-        "the copy's aligned file is replaced, not left beside"
+        root.join("call/take01/aligned/take01_B_mic.flac").exists()
+            && !root.join("call/take01/aligned/take01_B_mic.wav").exists(),
+        "one aligned file for the track, from the original now"
     );
     let _ = std::fs::remove_dir_all(&root);
 }
