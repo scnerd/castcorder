@@ -193,6 +193,18 @@ pub fn ready(entries: &[ManifestEntry]) -> bool {
     any
 }
 
+/// Whether a take can be aligned now: at least one audio track is verified
+/// with its verified timing file. Tracks still arriving are left out of the
+/// render ([`align_take`] reads only verified items) and the take is aligned
+/// again when they land, so one slow guest never holds the others back
+/// ([`ready`] says when nothing is left to wait for).
+pub fn usable(entries: &[ManifestEntry]) -> bool {
+    entries
+        .iter()
+        .filter(|e| is_audio_track(e) && !superseded(entries, e))
+        .any(|e| e.verified && timing_for(entries, e).is_some_and(|t| t.verified))
+}
+
 fn read_all<S: Storage>(dir: &S, name: &str) -> io::Result<Vec<u8>> {
     if !dir.exists(name)? {
         return Err(io::Error::new(
@@ -963,4 +975,50 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
     info!(take, tracks = summary.tracks.len(), skipped = summary.skipped.len(), frames = n_out,
         rate, mode = ?cfg.mode, "take aligned");
     Ok(summary)
+}
+
+#[cfg(test)]
+mod usable_tests {
+    use super::*;
+    use castcorder_protocol::{SourceId, SourceKind, TakeId, TrackOffer};
+
+    fn entry(device: &str, name: &str, format: &str, verified: bool) -> ManifestEntry {
+        let kind = if format == "wav" {
+            SourceKind::Audio
+        } else {
+            SourceKind::Log
+        };
+        ManifestEntry {
+            offer: TrackOffer {
+                device: device.into(),
+                take: TakeId(1),
+                source: SourceId("mic".into()),
+                kind,
+                name: name.into(),
+                size: 1,
+                root: [0; 32],
+                format: format.into(),
+            },
+            participant: device.into(),
+            file: format!("take01_{name}.{format}"),
+            verified,
+        }
+    }
+
+    #[test]
+    fn a_take_with_one_track_in_is_usable_while_another_still_arrives() {
+        let mut e = vec![
+            entry("a", "t-a", "wav", true),
+            entry("a", "t-a-timing", "timing.jsonl", true),
+            entry("b", "t-b", "wav", false),
+            entry("b", "t-b-timing", "timing.jsonl", true),
+        ];
+        assert!(!ready(&e), "not everything is in");
+        assert!(usable(&e), "but one track is: align it now");
+        e[2].verified = true;
+        assert!(ready(&e) && usable(&e));
+        e[3].verified = false;
+        e[1].verified = false;
+        assert!(!usable(&e), "nothing is verified with its timing");
+    }
 }

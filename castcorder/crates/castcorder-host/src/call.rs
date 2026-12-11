@@ -408,6 +408,8 @@ pub struct Call<C: Clock = SystemClock> {
     /// Takes whose host microphone files are still being finalised: not
     /// aligned until the recorder says done.
     local_busy: std::collections::BTreeSet<u32>,
+    /// Converts landed tracks to FLAC (set with the aligner).
+    convert: Option<mpsc::Sender<(FsStorage, Vec<String>)>>,
     /// Each take's aligned tracks, as the align thread reports them.
     aligned: crate::tracks::Aligned,
     /// Whether takes aligned in an earlier run were read into `aligned`.
@@ -480,6 +482,23 @@ const LIBRARY_FREE_EVERY_US: i64 = 30_000_000;
 /// How often producers' tracks state is worked out (and sent if changed).
 const TRACKS_EVERY_US: i64 = 500_000;
 
+/// Convert each track to FLAC on its own thread as it lands, so a FLAC never
+/// waits for the take's alignment (which waits for no one, but takes minutes).
+fn spawn_converter() -> mpsc::Sender<(FsStorage, Vec<String>)> {
+    let (tx, rx) = mpsc::channel::<(FsStorage, Vec<String>)>();
+    let spawned = thread::Builder::new()
+        .name("convert".into())
+        .spawn(move || {
+            while let Ok((dir, wavs)) = rx.recv() {
+                crate::local::convert_arrived(&dir, &wavs);
+            }
+        });
+    if let Err(e) = spawned {
+        warn!(error = %e, "convert thread not started; tracks are converted after alignment only");
+    }
+    tx
+}
+
 /// Render aligned tracks on their own thread, one take at a time (never on
 /// the host thread: it answers clock pings, and their delay is error).
 /// Requests for a take already queued are merged; a take whose tracks keep
@@ -532,9 +551,12 @@ fn spawn_aligner(
                     }
                     Err(e) => warn!(take, error = %e, "take not aligned"),
                 }
-                // Every received track as FLAC too, beside its WAV
-                // (cast-4yhj); after alignment, so that is not delayed.
-                crate::local::convert_take(&dir);
+                // Another call's take, all in: every track as FLAC too, beside
+                // its WAV (cast-4yhj). The open call's tracks are converted as
+                // each lands, by the convert thread (cast-5nbd).
+                if !open {
+                    crate::local::convert_take(&dir);
+                }
             }
         }
     });
@@ -619,6 +641,7 @@ impl<C: Clock + Clone> Call<C> {
             calls_sent: BTreeMap::new(),
             remove: Vec::new(),
             local_busy: Default::default(),
+            convert: None,
             aligned: Default::default(),
             aligned_seeded: false,
             tracks_sent: BTreeMap::new(),
@@ -1257,7 +1280,39 @@ impl<C: Clock + Clone> Call<C> {
     /// are all verified, and again when a late track arrives.
     pub fn with_alignment(mut self, cfg: castcorder_align::AlignConfig) -> Self {
         self.align = Some(spawn_aligner(cfg, self.aligned.clone()));
+        self.convert = Some(spawn_converter());
         self
+    }
+
+    /// Queue the verified WAVs of `takes` for FLAC conversion (cast-5nbd).
+    fn convert_arrived(&mut self, takes: &[TakeId]) {
+        let (Some(tx), Some(library)) = (&self.convert, self.library.as_mut()) else {
+            return;
+        };
+        for take in takes {
+            if take.0 == 0 {
+                continue;
+            }
+            let (Ok(entries), Ok(dir)) = (library.entries(*take), library.take_dir(*take)) else {
+                continue;
+            };
+            let wavs: Vec<String> = entries
+                .iter()
+                .filter(|e| {
+                    e.verified
+                        && e.offer.kind == SourceKind::Audio
+                        && e.offer.format == "wav"
+                        && e.file.ends_with(".wav")
+                })
+                .map(|e| e.file.clone())
+                .collect();
+            if !wavs.is_empty() && tx.send((dir.clone(), wavs)).is_err() {
+                warn!(
+                    take = take.0,
+                    "convert thread gone; tracks not converted yet"
+                );
+            }
+        }
     }
 
     /// Queue alignment of takes whose host microphone tracks startup recovery
@@ -1282,7 +1337,9 @@ impl<C: Clock + Clone> Call<C> {
             let Some(library) = self.library.as_mut() else {
                 return;
             };
-            let ready = library.entries(take).map(|e| castcorder_align::ready(&e));
+            // Whatever is verified is aligned now, and the take again as the
+            // rest lands: one slow guest holds nobody back.
+            let ready = library.entries(take).map(|e| castcorder_align::usable(&e));
             match (ready, library.take_dir(take)) {
                 (Ok(true), Ok(dir)) => {
                     if tx.send((take, dir.clone(), true)).is_err() {
@@ -1450,6 +1507,7 @@ impl<C: Clock + Clone> Call<C> {
             }
         }
         if !completed.is_empty() {
+            self.convert_arrived(&completed);
             self.align_completed(completed);
         }
     }
@@ -2508,6 +2566,7 @@ impl<C: Clock + Clone> Call<C> {
             }
             Command::LocalTracksDone { take } => {
                 self.local_busy.remove(&take.0);
+                self.convert_arrived(&[take]);
                 self.align_completed(vec![take]);
             }
             Command::Stop => {}
