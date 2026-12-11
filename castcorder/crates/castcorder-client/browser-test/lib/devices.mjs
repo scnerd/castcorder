@@ -285,8 +285,12 @@ export async function devicesChecks() {
   const ALIGNED = join(TAKE, 'aligned');
   const aligned = () => (existsSync(ALIGNED) ? readdirSync(ALIGNED) : []);
   const wantAligned = [...yMain.map((s) => s.f), ...wavs().filter((f) => /_mic-2\.wav$/.test(f))];
+  // A slow fake microphone (see above) leaves tracks whose timing maps a
+  // few seconds of audio onto a much longer stretch of the host timeline;
+  // aligning them resamples hard. Locally that is half a second; on a
+  // loaded CI runner it has taken 37 s (run 48729222381), and it finished.
   await waitFor(async () => wantAligned.every((f) => aligned().includes(f)) ? true : null,
-    'the host aligned every segment and the backup', 30000, 250);
+    'the host aligned every segment and the backup', 120000, 250);
   check(true, 'every segment and the backup are aligned: ' + wantAligned.join(' '));
 
   // Leave releases the backups too.
