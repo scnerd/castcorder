@@ -908,6 +908,9 @@ fn Call(ui: Ui) -> impl IntoView {
                     </div>
                     <div class="pill idle" role="status" hidden=take_rec>
                         <span class="dot"></span>"Not recording"
+                        <span id="transcript-on" class="pill-note" hidden=move || !ui.transcript_on.get()
+                            title="What people say is transcribed and kept with the call, between takes too">
+                            "Transcribing"</span>
                     </div>
                 </div>
                 <div class="right">
@@ -1219,6 +1222,7 @@ pub(super) fn App() -> impl IntoView {
         transcript: RwSignal::new(Vec::new()),
         transcript_drafts: RwSignal::new(Vec::new()),
         transcript_query: RwSignal::new(String::new()),
+        transcript_on: RwSignal::new(false),
         chat: RwSignal::new(Vec::new()),
         chat_pending: RwSignal::new(Vec::new()),
         chat_unread: RwSignal::new(0),

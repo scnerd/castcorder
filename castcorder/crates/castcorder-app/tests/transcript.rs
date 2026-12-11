@@ -6,7 +6,8 @@
 //!
 //! - Bea and Cy join an open room; the host machine starts a take. Bea says
 //!   "hello there" and Cy is sent the line, with Bea's name and the take.
-//! - Said between takes, nothing is transcribed.
+//! - Everyone is told the transcript is on.
+//! - Said between takes, it is transcribed too, as take 0.
 //! - Dan joins after and is sent the transcript so far, which is also in
 //!   the call's folder.
 
@@ -270,26 +271,33 @@ fn what_a_guest_says_during_a_take_reaches_everyone_as_text() {
     assert_eq!(got[0].take, TakeId(1));
     take(&h, "stop");
 
-    // Between takes: not transcribed.
-    say(&mut bea, &mut [&mut cy], "secret");
-    let end = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < end {
-        cy.step();
-        bea.step();
-        sleep(Duration::from_millis(5));
-    }
-    assert_eq!(lines(&cy.events).len(), 1, "{:?}", lines(&cy.events));
+    assert!(
+        cy.events.contains(&Event::TranscriptOn(true)),
+        "every page is told the transcript is on"
+    );
+
+    // Between takes: transcribed too, as take 0.
+    say(&mut bea, &mut [&mut cy], "between");
+    let all = cy.until(&mut [&mut bea], |events| {
+        let l = lines(events);
+        (l.len() == 2).then_some(l)
+    });
+    assert_eq!(all[1].text, "between");
+    assert_eq!(all[1].take, TakeId(0));
 
     // A latecomer gets the transcript so far; the call's folder keeps it.
     let mut dan = Part::join(&h, &[9; 32], None, "Dan");
     let so_far = dan.until(&mut [&mut bea, &mut cy], |events| {
         let l = lines(events);
-        (!l.is_empty()).then_some(l)
+        (l.len() >= 2).then_some(l)
     });
-    assert_eq!(so_far, got);
+    assert_eq!(so_far, all);
     let saved = std::fs::read_to_string(h.call_dir().join("transcript.jsonl")).unwrap();
-    assert_eq!(saved.lines().count(), 1, "{saved}");
-    assert!(saved.contains("hello there"), "{saved}");
+    assert_eq!(saved.lines().count(), 2, "{saved}");
+    assert!(
+        saved.contains("hello there") && saved.contains("between"),
+        "{saved}"
+    );
 
     drop((bea, cy, dan));
     h.stop();

@@ -1068,7 +1068,32 @@ impl<C: Clock + Clone> Call<C> {
         };
         self.save_room();
         self.broadcast_room();
+        if let RoomAction::SetTranscribe(_) = action {
+            self.transcript_changed();
+        }
         response
+    }
+
+    /// Whether what is said in the call is transcribed now: there is an
+    /// engine and no producer paused it.
+    fn transcript_on(&self) -> bool {
+        self.transcripts.is_some() && self.room.transcribe()
+    }
+
+    /// A producer paused or resumed the transcript: what was being said is
+    /// finished as it stands (nothing after the pause is heard), and
+    /// everyone is told.
+    fn transcript_changed(&mut self) {
+        let on = self.transcript_on();
+        if !on && let Some(t) = &self.transcripts {
+            t.flush();
+        }
+        for (id, rpc) in &mut self.rpc {
+            if self.room.joined_person(id.0).is_some() && rpc.emit(Event::TranscriptOn(on)).is_err()
+            {
+                warn!(guest = id.0, "transcript state not sent: channel closed");
+            }
+        }
     }
 
     /// Resolve guests' `.local` ICE candidates on the LAN with `r`
@@ -1088,12 +1113,19 @@ impl<C: Clock + Clone> Call<C> {
         self
     }
 
-    /// Give the live transcript one Opus frame of participant `who`, if a
-    /// take records (nothing said between takes is transcribed).
+    /// Give the live transcript one Opus frame of participant `who`: what is
+    /// said between takes too (David, 2026-12-09), as take 0. Everyone in
+    /// the call is told it is on ([`Event::TranscriptOn`]).
     fn transcribe(&self, who: u64, name: &str, rtp_time: u64, data: &[u8]) {
-        if let (Some(t), TakeStatus::Recording { take, .. }) = (&self.transcripts, self.status) {
-            t.audio(who, name, take, rtp_time, data, self.timeline.now_us());
+        let Some(t) = &self.transcripts else { return };
+        if !self.room.transcribe() {
+            return;
         }
+        let take = match self.status {
+            TakeStatus::Recording { take, .. } => take,
+            TakeStatus::Idle => TakeId(0),
+        };
+        t.audio(who, name, take, rtp_time, data, self.timeline.now_us());
     }
 
     /// File and send the transcript lines heard since the last turn, and
@@ -2010,6 +2042,12 @@ impl<C: Clock + Clone> Call<C> {
                     self.send_cameras(id);
                     self.send_paths(id);
                     self.tell_path(id);
+                    let on = self.transcript_on();
+                    if let Some(rpc) = self.rpc.get_mut(&id)
+                        && rpc.emit(Event::TranscriptOn(on)).is_err()
+                    {
+                        warn!(guest = id.0, "transcript state not sent: channel closed");
+                    }
                     self.send_transcript(id);
                     self.send_chat(id);
                     self.calls_dirty = true;

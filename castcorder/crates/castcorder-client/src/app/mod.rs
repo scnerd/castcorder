@@ -506,6 +506,9 @@ struct Ui {
     transcript_drafts: RwSignal<Vec<castcorder_protocol::TranscriptLine>>,
     /// What the Transcript panel searches for.
     transcript_query: RwSignal<String>,
+    /// The host transcribes the call, between takes too
+    /// (`Event::TranscriptOn`): the top bar says so.
+    transcript_on: RwSignal<bool>,
     /// The call's chat, in `seq` order.
     chat: RwSignal<Vec<castcorder_protocol::ChatLine>>,
     /// Typed here, not yet answered by the host (sent again on a rejoin).
