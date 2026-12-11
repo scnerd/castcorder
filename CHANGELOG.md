@@ -10,6 +10,10 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Settings has "Keep WAV copies". Every track is also saved as FLAC, which is lossless and about
+  half the size; turn this off to delete each WAV once its FLAC copy matches it exactly. A room
+  can choose otherwise in its People and settings. Guests send the same either way.
+
 - Chat in calls. The Chat button (under More on a phone) sends a message to everyone in the
   call, and an unread count and a banner show new ones. It works when audio does not, a message
   typed while disconnected is sent once you reconnect, and the chat is saved with the call.

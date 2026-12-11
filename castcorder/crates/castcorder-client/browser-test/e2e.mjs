@@ -119,6 +119,7 @@ import { takeInfoChecks } from './lib/takeinfo.mjs';
 import { transcriptChecks } from './lib/transcript.mjs';
 import { chatChecks } from './lib/chat.mjs';
 import { layoutChecks } from './lib/layout.mjs';
+import { keepWavChecks } from './lib/keepwav.mjs';
 import { flacCopyChecks } from './lib/flaccopy.mjs';
 import { devicesChecks } from './lib/devices.mjs';
 import { homeLinkChecks } from './lib/homelink.mjs';
@@ -204,7 +205,7 @@ let passed = false;
 try {
   // CASTCORDER_E2E_ONLY=<section>[,<section>...] runs only those of the later
   // sections (security, identity, cap, names, takeinfo, rooms, restart, rejoin,
-  // devices, homelink, incall, joinfail, lobby, transcript, chat, layout, mobile), each on its own host, skipping guests A and B (for iterating).
+  // devices, homelink, incall, joinfail, lobby, transcript, chat, layout, keepwav, mobile), each on its own host, skipping guests A and B (for iterating).
   const ONLY = (process.env.CASTCORDER_E2E_ONLY || '').split(',').filter((s) => s.length > 0);
   const want = (s) => ONLY.length === 0 || ONLY.includes(s);
   if (ONLY.length === 0) {
@@ -381,6 +382,7 @@ try {
   if (MODE === 'chromium' && want('transcript')) await transcriptChecks();
   if (MODE === 'chromium' && want('chat')) await chatChecks();
   if (MODE === 'chromium' && want('layout')) await layoutChecks();
+  if (MODE === 'chromium' && want('keepwav')) await keepWavChecks();
   if (MODE === 'chromium' && want('flaccopy')) await flacCopyChecks();
   if (MODE !== 'fallback' && want('rooms')) await roomsChecks();
   if (MODE !== 'fallback' && want('restart')) await hostRestartChecks();
@@ -409,6 +411,7 @@ try {
   if (ctx.host14) ctx.host14.kill();
   if (ctx.host15) ctx.host15.kill();
   if (ctx.host16) ctx.host16.kill();
+  if (ctx.host17) ctx.host17.kill();
   if (ctx.host7) ctx.host7.kill();
   if (ctx.host8) ctx.host8.kill();
   if (ctx.rv8) ctx.rv8.kill();
@@ -438,6 +441,7 @@ if (ctx.host13) writeFileSync(join(RESULTS, 'host-mobile-' + MODE + '.log'), ctx
 if (ctx.host14) writeFileSync(join(RESULTS, 'host-flaccopy-' + MODE + '.log'), ctx.host14Log || '');
 if (ctx.host15) writeFileSync(join(RESULTS, 'host-chat-' + MODE + '.log'), ctx.host15Log || '');
 if (ctx.host16) writeFileSync(join(RESULTS, 'host-layout-' + MODE + '.log'), ctx.host16Log || '');
+if (ctx.host17) writeFileSync(join(RESULTS, 'host-keepwav-' + MODE + '.log'), ctx.host17Log || '');
 if (!passed) {
   console.log('host log tail:');
   console.log(ctx.hostLog.split('\n').slice(-30).join('\n'));

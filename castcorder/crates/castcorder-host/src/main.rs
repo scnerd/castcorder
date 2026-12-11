@@ -47,8 +47,9 @@
 //! recorded into each take as `takeNN_<name>_mic.wav` (then FLAC), and the
 //! guests are played on the default output. `--name NAME` is their display
 //! name (default `host`). The track is an item of the take manifest under the
-//! host's own device id. `--keep-wav false` deletes each WAV once its FLAC is
-//! verified (both are kept by default). At startup, host-mic WAVs a previous
+//! host's own device id. `--keep-wav false` makes deleting each WAV once its
+//! FLAC is verified the default (both are kept by default) until the home's
+//! Settings choose; a room may override it (see `wavpolicy`). At startup, host-mic WAVs a previous
 //! run left unfinalised are recovered (see `local`). See `native`.
 
 use castcorder_host::Config;

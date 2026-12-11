@@ -159,6 +159,11 @@ struct Saved {
     /// Hidden from the home's Rooms list until shown (cast-66n).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     archived: bool,
+    /// Keep each track's WAV once its FLAC copy verifies (cast-yztg):
+    /// `None` follows the host's default (Settings). Host-side storage only:
+    /// what guests send never changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keep_wav: Option<bool>,
 }
 
 /// The longest room name, in characters.
@@ -478,6 +483,22 @@ impl Room {
     /// Hidden from the home's Rooms list (cast-66n).
     pub fn archived(&self) -> bool {
         self.saved.archived
+    }
+
+    /// Whether this room keeps WAVs after a verified FLAC; `None`: the
+    /// host's default decides.
+    pub fn keep_wav(&self) -> Option<bool> {
+        self.saved.keep_wav
+    }
+
+    /// Set (or, with `None`, clear) the room's WAV policy. Whether it changed.
+    pub fn set_keep_wav(&mut self, keep: Option<bool>) -> bool {
+        if self.saved.keep_wav == keep {
+            return false;
+        }
+        self.saved.keep_wav = keep;
+        self.dirty = true;
+        true
     }
 
     /// Hide the room from the Rooms list, or bring it back. Whether it changed.

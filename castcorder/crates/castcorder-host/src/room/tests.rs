@@ -718,6 +718,28 @@ fn producers_pause_the_transcript_and_it_stays_paused() {
     assert!(Room::from_json(&again.to_json()).unwrap().transcribe());
 }
 
+#[test]
+fn a_room_keeps_its_wav_policy_or_follows_the_host() {
+    // A room.json from before the setting follows the host's default.
+    let mut room = Room::from_json("{}").unwrap();
+    assert_eq!(room.keep_wav(), None);
+    assert!(
+        !room.to_json().contains("keep_wav"),
+        "nothing written while it follows the host"
+    );
+    room.take_dirty();
+    assert!(room.set_keep_wav(Some(false)) && room.take_dirty());
+    assert!(
+        !room.set_keep_wav(Some(false)),
+        "no change, nothing to save"
+    );
+    let again = Room::from_json(&room.to_json()).unwrap();
+    assert_eq!(again.keep_wav(), Some(false), "kept with the room");
+    let mut back = again;
+    assert!(back.set_keep_wav(None));
+    assert_eq!(Room::from_json(&back.to_json()).unwrap().keep_wav(), None);
+}
+
 /// A status query (cast-zr8) tells only devices that were in the room, and
 /// what they are there: removed, trusted, producer; an upgraded device is
 /// judged by its old id's record.

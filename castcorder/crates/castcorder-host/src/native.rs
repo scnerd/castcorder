@@ -86,8 +86,6 @@ pub struct Config {
     pub timeline: HostTimeline<SystemClock>,
     /// The host's own device id: the device of its manifest items.
     pub device_id: String,
-    /// Keep each WAV after its FLAC is verified (`--keep-wav`, default on).
-    pub keep_wav: bool,
     /// Muted in the call (the live stream only; the track keeps recording).
     pub muted: Arc<AtomicBool>,
     /// A device to switch to mid-call: the recorder ends its segment, opens
@@ -237,7 +235,6 @@ struct Rec {
     retired: Vec<thread::JoinHandle<()>>,
     call: String,
     device_id: String,
-    keep_wav: bool,
     commands: mpsc::Sender<Command>,
     timeline: HostTimeline<SystemClock>,
     take: Option<(TakeId, FsStorage)>,
@@ -259,7 +256,6 @@ impl Rec {
             retired: vec![],
             call: cfg.call.clone(),
             device_id: cfg.device_id.clone(),
-            keep_wav: cfg.keep_wav,
             commands,
             timeline: cfg.timeline.clone(),
             timing: None,
@@ -375,9 +371,8 @@ impl Rec {
             }
         });
         info!(take = take.0, source = %self.source, files = ?files, timing = ?timing, "host microphone: take stopped");
-        let (device_id, keep_wav, commands, participant, source, main) = (
+        let (device_id, commands, participant, source, main) = (
             self.device_id.clone(),
-            self.keep_wav,
             self.commands.clone(),
             self.name.clone(),
             self.source.clone(),
@@ -391,6 +386,9 @@ impl Rec {
                 // 2. Record the finished files in the take manifest (the
                 // host thread owns it); they are verified by being read whole.
                 let mut recorded = false;
+                // Kept unless the manifest item is recorded and the room
+                // says otherwise.
+                let mut keep_wav = true;
                 match local::items(&dir, &files, timing.as_deref()) {
                     Ok(items) => {
                         let (ack, acked) = mpsc::channel();
@@ -402,8 +400,13 @@ impl Rec {
                             items,
                             ack,
                         });
-                        recorded =
-                            sent.is_ok() && acked.recv_timeout(Duration::from_secs(10)).is_ok();
+                        // The room's WAV policy comes with the answer.
+                        if sent.is_ok()
+                            && let Ok(keep) = acked.recv_timeout(Duration::from_secs(10))
+                        {
+                            recorded = true;
+                            keep_wav = keep;
+                        }
                         if !recorded {
                             warn!(take = take.0, "host microphone files not recorded in the manifest");
                         }
@@ -416,8 +419,6 @@ impl Rec {
                 // manifest item exists.
                 if !keep_wav && recorded {
                     local::delete_wavs(&dir, &verified);
-                } else if !keep_wav {
-                    warn!(take = take.0, "--keep-wav false: WAVs kept, the manifest item was not recorded");
                 }
                 // 4. The backups' files of this take (main only): the take is
                 // final once theirs are.
@@ -829,7 +830,6 @@ fn run_backup(input: NativeInput, takes: mpsc::Receiver<TakeCtl>, mut rec: Rec) 
         call: rec.call.clone(),
         timeline: rec.timeline.clone(),
         device_id: rec.device_id.clone(),
-        keep_wav: rec.keep_wav,
         muted: Default::default(),
         switch: Default::default(),
     };
@@ -1051,7 +1051,6 @@ mod tests {
             call: "call".into(),
             timeline: HostTimeline::new(SystemClock::new()),
             device_id: "host-test".into(),
-            keep_wav: true,
             muted: Default::default(),
             switch: Default::default(),
         };
@@ -1081,7 +1080,7 @@ mod tests {
                     if source == "mic-2" {
                         held = Some(ack);
                     } else {
-                        let _ = ack.send(());
+                        let _ = ack.send(true);
                     }
                 }
                 Ok(Command::LocalTracksDone { .. }) => done_early = true,
@@ -1102,7 +1101,7 @@ mod tests {
             done_rx.try_recv().is_err(),
             "done before the backup's files"
         );
-        let _ = held.take().unwrap().send(());
+        let _ = held.take().unwrap().send(true);
         let files = done_rx.recv_timeout(Duration::from_secs(30)).expect("done");
         let end = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1170,7 +1169,6 @@ mod tests {
             call: "call".into(),
             timeline: timeline.clone(),
             device_id: "host-test".into(),
-            keep_wav: true,
             muted: Default::default(),
             switch: Default::default(),
         };
@@ -1232,7 +1230,7 @@ mod tests {
                 cmd_rx.recv_timeout(Duration::from_millis(50))
             {
                 items = i;
-                let _ = ack.send(());
+                let _ = ack.send(true);
             }
         };
         println!("files: {files:?}; live packets: {packets}");

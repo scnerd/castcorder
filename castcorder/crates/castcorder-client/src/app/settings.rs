@@ -55,6 +55,10 @@ struct SettingsView {
     /// (docs/release.md, "Beta track"), which hides the choice.
     #[serde(default)]
     beta_updates: Option<bool>,
+    /// Keep each track's WAV once its FLAC verifies, where a room does not
+    /// say (cast-yztg); `None`: an older host without the setting.
+    #[serde(default)]
+    keep_wav: Option<bool>,
 }
 
 /// How a status row reads: fine, needs a look, or off.
@@ -181,6 +185,23 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                         "Beta updates on. Castcorder looks for one now.".into()
                     } else {
                         "Beta updates off. You get the next stable release.".into()
+                    });
+                }
+                Err(e) => message.set(e),
+            }
+        })
+    };
+    let set_keep_wav = move |on: bool| {
+        spawn_local(async move {
+            let body = serde_json::json!({ "keep_wav": on }).to_string();
+            match home_request("POST", "/settings/storage", Some(body)).await {
+                Ok(_) => {
+                    data.update(|d| d.keep_wav = Some(on));
+                    message.set(if on {
+                        "WAV copies are kept beside their FLAC.".into()
+                    } else {
+                        "From now on, a WAV is deleted once its FLAC copy matches it exactly."
+                            .into()
                     });
                 }
                 Err(e) => message.set(e),
@@ -338,6 +359,15 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                     }}</span>
                     <span class="muted">{move || used().map(|u| format!("{u}% used")).unwrap_or_default()}</span>
                 </div>
+                <Show when=move || data.get().keep_wav.is_some()>
+                    <label class="settings-line start">
+                        <input id="keep-wav" type="checkbox"
+                            prop:checked=move || data.get().keep_wav != Some(false)
+                            on:change=move |ev| set_keep_wav(event_target_checked(&ev))/>
+                        <span class="settings-key">"Keep WAV copies"</span>
+                    </label>
+                    <span class="small muted">"Every track is also saved as FLAC: lossless, and about half the size. With this off, a track's WAV is deleted once its FLAC copy has been read back and matches it exactly. Each room can choose otherwise. Guests send the same either way."</span>
+                </Show>
             </section>
             <Show when=move || data.get().beta_updates.is_some()>
                 <section id="settings-updates" class="settings-card" aria-labelledby="h-updates">

@@ -191,6 +191,9 @@ pub enum Command {
         title: Option<String>,
         /// Hide it (else bring it back), if that changes.
         archived: Option<bool>,
+        /// Its WAV policy (`Some(None)`: follow the host's default), if
+        /// that changes (cast-yztg).
+        keep_wav: Option<Option<bool>>,
         /// Whether it was done, or why not.
         reply: mpsc::Sender<Result<(), String>>,
     },
@@ -241,8 +244,10 @@ pub enum Command {
         source: String,
         /// The verified files.
         items: Vec<castcorder_core::library::LocalItem>,
-        /// Told when the items are in the manifest.
-        ack: mpsc::Sender<()>,
+        /// Told when the items are in the manifest, with the room's WAV
+        /// policy (true: keep; cast-yztg). True whenever any was not
+        /// recorded.
+        ack: mpsc::Sender<bool>,
     },
     /// The host's own recorder is done with a take's files (converted,
     /// WAV policy applied): alignment may read them.
@@ -384,7 +389,7 @@ pub struct Call<C: Clock = SystemClock> {
     /// and synced on their own thread, never this one.
     safety: SafetyWriter<FsStorage>,
     /// Takes to align go to the align thread (`None`: alignment is off).
-    align: Option<mpsc::Sender<(TakeId, FsStorage, bool)>>,
+    align: Option<mpsc::Sender<AlignJob>>,
     /// The loaded room's security: admission, roles, producer actions.
     room: Room,
     /// The loaded room's name (its folder in the library).
@@ -484,20 +489,29 @@ const TRACKS_EVERY_US: i64 = 500_000;
 /// the host thread: it answers clock pings, and their delay is error).
 /// Requests for a take already queued are merged; a take whose tracks keep
 /// arriving is aligned again after each.
+///
+/// A job: the take, its folder, whether it is the open call's, and whether
+/// its room keeps WAVs once their FLAC verifies (`Call::keep_wav_for`).
+type AlignJob = (TakeId, FsStorage, bool, bool);
+
 fn spawn_aligner(
     cfg: castcorder_align::AlignConfig,
     aligned: crate::tracks::Aligned,
-) -> mpsc::Sender<(TakeId, FsStorage, bool)> {
-    let (tx, rx) = mpsc::channel::<(TakeId, FsStorage, bool)>();
+) -> mpsc::Sender<AlignJob> {
+    let (tx, rx) = mpsc::channel::<AlignJob>();
     let spawned = thread::Builder::new().name("align".into()).spawn(move || {
         while let Ok(first) = rx.recv() {
             // Keyed by the take's folder: other calls' takes number alike.
-            let mut jobs: BTreeMap<std::path::PathBuf, (u32, FsStorage, bool)> = BTreeMap::new();
-            jobs.insert(first.1.root().to_path_buf(), (first.0.0, first.1, first.2));
-            while let Ok((t, d, open)) = rx.try_recv() {
-                jobs.insert(d.root().to_path_buf(), (t.0, d, open));
+            let mut jobs: BTreeMap<std::path::PathBuf, (u32, FsStorage, bool, bool)> =
+                BTreeMap::new();
+            jobs.insert(
+                first.1.root().to_path_buf(),
+                (first.0.0, first.1, first.2, first.3),
+            );
+            while let Ok((t, d, open, keep)) = rx.try_recv() {
+                jobs.insert(d.root().to_path_buf(), (t.0, d, open, keep));
             }
-            for (_, (take, dir, open)) in jobs {
+            for (_, (take, dir, open, keep_wav)) in jobs {
                 // The host's own recorder finalises its timing file just
                 // after the take stops; give it a moment.
                 for _ in 0..50 {
@@ -535,6 +549,8 @@ fn spawn_aligner(
                 // Every received track as FLAC too, beside its WAV
                 // (cast-4yhj); after alignment, so that is not delayed.
                 crate::local::convert_take(&dir);
+                // Then the room's WAV policy (cast-yztg).
+                crate::local::apply_wav_policy(&dir, keep_wav);
             }
         }
     });
@@ -1269,6 +1285,7 @@ impl<C: Clock + Clone> Call<C> {
     /// Queue alignment of the takes that just completed a track, if all
     /// their tracks are in.
     fn align_completed(&mut self, takes: Vec<TakeId>) {
+        let keep_wav = self.keep_wav_for(&self.room_name.clone());
         let Some(tx) = &self.align else {
             return;
         };
@@ -1285,7 +1302,7 @@ impl<C: Clock + Clone> Call<C> {
             let ready = library.entries(take).map(|e| castcorder_align::ready(&e));
             match (ready, library.take_dir(take)) {
                 (Ok(true), Ok(dir)) => {
-                    if tx.send((take, dir.clone(), true)).is_err() {
+                    if tx.send((take, dir.clone(), true, keep_wav)).is_err() {
                         warn!(take = take.0, "align thread gone; take not aligned");
                     }
                 }
@@ -1457,6 +1474,7 @@ impl<C: Clock + Clone> Call<C> {
     /// Queue alignment of `take` of another call (filed into its folder by
     /// a sync-only connection or an `OfferCallTrack`), if all its tracks are in.
     fn align_elsewhere(&mut self, key: &str, take: TakeId) {
+        let keep_wav = self.keep_wav_for(key.split('/').next().unwrap_or_default());
         let (Some(tx), Some(library)) = (&self.align, self.elsewhere.get_mut(key)) else {
             return;
         };
@@ -1467,7 +1485,7 @@ impl<C: Clock + Clone> Call<C> {
         match (ready, library.take_dir(take)) {
             (Ok(true), Ok(dir)) => {
                 info!(call = %key, take = take.0, "aligning a take of another call");
-                if tx.send((take, dir.clone(), false)).is_err() {
+                if tx.send((take, dir.clone(), false, keep_wav)).is_err() {
                     warn!(take = take.0, "align thread gone; take not aligned");
                 }
             }
@@ -2454,11 +2472,13 @@ impl<C: Clock + Clone> Call<C> {
                 room,
                 title,
                 archived,
+                keep_wav,
                 reply,
             } => {
                 let done = title
                     .map_or(Ok(()), |t| self.rename_room(&room, &t))
-                    .and_then(|()| archived.map_or(Ok(()), |a| self.archive_room(&room, a)));
+                    .and_then(|()| archived.map_or(Ok(()), |a| self.archive_room(&room, a)))
+                    .and_then(|()| keep_wav.map_or(Ok(()), |k| self.set_room_keep_wav(&room, k)));
                 let _ = reply.send(done);
             }
             Command::TrustPerson {
@@ -2490,21 +2510,26 @@ impl<C: Clock + Clone> Call<C> {
                 items,
                 ack,
             } => {
+                let keep_wav = self.keep_wav_for(&self.room_name.clone());
                 let Some(library) = self.library.as_mut() else {
                     warn!(
                         take = take.0,
                         "no call is open; host track not recorded in the manifest"
                     );
-                    let _ = ack.send(());
+                    // Nothing recorded: its WAVs stay.
+                    let _ = ack.send(true);
                     return;
                 };
+                let mut all = true;
                 for item in &items {
                     if let Err(e) = library.record_local(&device, &participant, take, &source, item)
                     {
+                        all = false;
                         warn!(take = take.0, file = %item.file, error = %e, "host track not recorded in the manifest");
                     }
                 }
-                let _ = ack.send(());
+                // A file not recorded keeps its WAV (and so do the others).
+                let _ = ack.send(keep_wav || !all);
             }
             Command::LocalTracksDone { take } => {
                 self.local_busy.remove(&take.0);

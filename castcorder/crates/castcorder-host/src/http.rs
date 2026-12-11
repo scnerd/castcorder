@@ -118,6 +118,8 @@ pub struct App {
     pub relocate: Option<crate::library::Relocate>,
     /// The embedding app's update (cast-b3k).
     pub update: Option<crate::appupdate::AppUpdate>,
+    /// The host's default for keeping WAVs after a verified FLAC (cast-yztg).
+    pub keep_wav: crate::wavpolicy::KeepWav,
 }
 
 /// `GET /person`: the person as the home shows it (never the key).
@@ -142,6 +144,7 @@ fn settings_json(app: &App) -> String {
         "library_movable": app.relocate.is_some(),
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
         "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
+        "keep_wav": app.keep_wav.get(),
         "free_bytes": free,
         "total_bytes": total,
         "audio_secs_left": free.map(|f| diskspace::seconds_left(f, false)),
@@ -465,6 +468,10 @@ struct HomeRequest {
     /// `/folder/open`: the whole recordings folder (Settings).
     #[serde(default)]
     library: bool,
+    /// `/rooms/keep-wav`: keep WAVs after a verified FLAC, delete them, or
+    /// (`null`) follow the host's default (cast-yztg).
+    #[serde(default)]
+    keep_wav: Option<bool>,
 }
 
 /// A room's call secret as a LAN page carries it (`#lan.<secret>`), if the
@@ -1132,11 +1139,12 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             }
         }
         ("GET", "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms")
-        | ("POST", "/settings/library" | "/settings/update" | "/settings/beta")
+        | ("POST", "/settings/library" | "/settings/update" | "/settings/beta" | "/settings/storage")
         | (
             "POST",
             "/native/join" | "/native/leave" | "/native/mute" | "/native/switch" | "/native/backup"
             | "/rooms" | "/rooms/link" | "/rooms/call" | "/rooms/archive" | "/rooms/rename"
+            | "/rooms/keep-wav"
             | "/person" | "/person/code" | "/person/decide" | "/person/join" | "/person/revoke"
             | "/person/leave",
         ) if !native_allowed(req, producer) => text(
@@ -1244,7 +1252,24 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             ),
             None => gone(),
         },
-        ("POST", "/rooms" | "/rooms/link" | "/rooms/call" | "/rooms/archive" | "/rooms/rename") => {
+        ("POST", "/settings/storage") => {
+            #[derive(serde::Deserialize)]
+            struct Storage {
+                keep_wav: bool,
+            }
+            match serde_json::from_slice::<Storage>(&req.body) {
+                Ok(s) => match app.keep_wav.set(s.keep_wav) {
+                    Ok(()) => json(200, serde_json::json!({ "keep_wav": s.keep_wav }).to_string()),
+                    Err(e) => text(500, format!("the setting was not saved: {e}")),
+                },
+                Err(e) => text(400, format!("bad json: {e}")),
+            }
+        }
+        (
+            "POST",
+            "/rooms" | "/rooms/link" | "/rooms/call" | "/rooms/archive" | "/rooms/rename"
+            | "/rooms/keep-wav",
+        ) => {
             let r = match serde_json::from_slice::<HomeRequest>(&req.body) {
                 Ok(r) => r,
                 Err(e) => return text(400, format!("bad json: {e}")),
@@ -1264,6 +1289,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     room: r.room.unwrap_or_default(),
                     title: None,
                     archived: Some(r.archived),
+                    keep_wav: None,
                     reply,
                 })
                 .map(|a| a.map(|()| serde_json::json!({}))),
@@ -1271,6 +1297,15 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     room: r.room.unwrap_or_default(),
                     title: Some(r.title.unwrap_or_default()),
                     archived: None,
+                    keep_wav: None,
+                    reply,
+                })
+                .map(|a| a.map(|()| serde_json::json!({}))),
+                "/rooms/keep-wav" => ask(app, |reply| Command::EditRoom {
+                    room: r.room.unwrap_or_default(),
+                    title: None,
+                    archived: None,
+                    keep_wav: Some(r.keep_wav),
                     reply,
                 })
                 .map(|a| a.map(|()| serde_json::json!({}))),
@@ -1573,6 +1608,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1656,6 +1692,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = lan.local_addr().unwrap();
@@ -1736,6 +1773,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1819,6 +1857,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = local.local_addr().unwrap();
@@ -1874,6 +1913,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = local.local_addr().unwrap();
@@ -1908,6 +1948,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1952,6 +1993,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2048,6 +2090,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
