@@ -346,14 +346,45 @@ fn connect_any(addrs: &[SocketAddr], each: Duration) -> io::Result<TcpStream> {
     Err(last)
 }
 
-fn connect(t: &Target) -> io::Result<Box<dyn Stream>> {
+/// How long the TLS and WebSocket handshakes may wait on one read. They run
+/// before the short [`READ_SLICE`] applies: with it, a rendezvous that takes
+/// over 100 ms to answer failed the handshake (Windows reports the expired
+/// read as `TimedOut`, os error 10060, which tungstenite treats as fatal;
+/// elsewhere it gives up as "interrupted").
+const HANDSHAKE_READ: Duration = Duration::from_secs(20);
+
+/// A connection to the rendezvous: the stream to speak over, and a handle on
+/// its socket to set its read timeout with.
+struct Link {
+    stream: Box<dyn Stream>,
+    sock: TcpStream,
+}
+
+/// The WebSocket handshake for `url` over `link`, then reads in
+/// [`READ_SLICE`]s.
+fn upgrade(url: &str, link: Link) -> Result<WebSocket<Box<dyn Stream>>, String> {
+    link.sock
+        .set_read_timeout(Some(HANDSHAKE_READ))
+        .map_err(|e| e.to_string())?;
+    let (ws, _) = tungstenite::client(url, link.stream).map_err(|e| e.to_string())?;
+    link.sock
+        .set_read_timeout(Some(READ_SLICE))
+        .map_err(|e| e.to_string())?;
+    Ok(ws)
+}
+
+fn connect(t: &Target) -> io::Result<Link> {
     let addrs: Vec<SocketAddr> = (t.host.as_str(), t.port).to_socket_addrs()?.collect();
     let tcp = connect_any(&addrs, CONNECT_EACH)?;
-    tcp.set_read_timeout(Some(READ_SLICE))?;
+    tcp.set_read_timeout(Some(HANDSHAKE_READ))?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
     tcp.set_nodelay(true)?;
+    let sock = tcp.try_clone()?;
     if !t.tls {
-        return Ok(Box::new(tcp));
+        return Ok(Link {
+            stream: Box::new(tcp),
+            sock,
+        });
     }
     let roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
@@ -366,7 +397,10 @@ fn connect(t: &Target) -> io::Result<Box<dyn Stream>> {
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(t.host.clone()).map_err(io::Error::other)?;
     let conn = rustls::ClientConnection::new(Arc::new(cfg), name).map_err(io::Error::other)?;
-    Ok(Box::new(rustls::StreamOwned::new(conn, tcp)))
+    Ok(Link {
+        stream: Box::new(rustls::StreamOwned::new(conn, tcp)),
+        sock,
+    })
 }
 
 fn read_msg(ws: &mut WebSocket<Box<dyn Stream>>) -> Result<ServerMsg, String> {
@@ -479,11 +513,10 @@ pub fn exchange_within(
 ) -> Result<Vec<u8>, String> {
     let unreachable = |e: String| format!("{UNREACHABLE}: {e}");
     let t = target(base).map_err(unreachable)?;
-    let stream =
+    let link =
         connect(&t).map_err(|e| unreachable(format!("connect {}:{}: {e}", t.host, t.port)))?;
     let url = castcorder_link::wire::mailbox_url(&t.ws_url, to);
-    let (mut ws, _) =
-        tungstenite::client(url.as_str(), stream).map_err(|e| unreachable(e.to_string()))?;
+    let mut ws = upgrade(url.as_str(), link).map_err(unreachable)?;
     match read_msg(&mut ws).map_err(unreachable)? {
         ServerMsg::Hello { .. } => {}
         ServerMsg::Error { code, message } => return Err(format!("{code}: {message}")),
@@ -761,14 +794,13 @@ fn drive(
 }
 
 fn open(t: &Target, cfg: &Config) -> Result<WebSocket<Box<dyn Stream>>, String> {
-    let stream = connect(t).map_err(|e| format!("connect {}:{}: {e}", t.host, t.port))?;
+    let link = connect(t).map_err(|e| format!("connect {}:{}: {e}", t.host, t.port))?;
     // The rendezvous gives this host relay (TURN) credentials in `registered`,
     // once it has proved its key (a `?host=` here would ask for them in the
     // hello, which is refused while this host is not yet online). It names
     // its own mailbox, which a Worker rendezvous routes on (ADR 0004).
     let url = castcorder_link::wire::mailbox_url(&t.ws_url, &cfg.key.id());
-    let (ws, _) = tungstenite::client(url.as_str(), stream).map_err(|e| e.to_string())?;
-    Ok(ws)
+    upgrade(url.as_str(), link)
 }
 
 /// The first server with credentials and a `turn:` or `turns:` URL among
@@ -1133,6 +1165,29 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn a_slow_rendezvous_still_gets_its_handshake() {
+        // The handshake reply comes 400 ms late, past READ_SLICE (100 ms):
+        // the upgrade must wait for it (it failed with os error 10060 on
+        // Windows, "interrupted" elsewhere).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(400));
+            let _ws = tungstenite::accept(tcp).unwrap();
+            thread::sleep(Duration::from_millis(500));
+        });
+        let tcp = TcpStream::connect(addr).unwrap();
+        let sock = tcp.try_clone().unwrap();
+        let link = Link {
+            stream: Box::new(tcp),
+            sock,
+        };
+        let r = upgrade(&format!("ws://{addr}/"), link);
+        assert!(r.is_ok(), "{:?}", r.err());
     }
 
     #[test]
