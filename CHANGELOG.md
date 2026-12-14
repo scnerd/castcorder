@@ -8,6 +8,8 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-14
+
 ### Added
 
 - Automatic updates, on by default in Settings, Updates. Castcorder already downloaded new
@@ -38,6 +40,32 @@ moves them under the new version (docs/release.md).
   between takes shows under "Between takes" and is saved with the call, and the call's top bar
   says "Transcribing" so everyone knows. Muting yourself in the call also stops your transcript.
   A producer can pause and resume it from the Transcript panel; the room remembers the choice.
+
+- Recordings reach the host sooner and take less disk. Each track is converted to FLAC as soon
+  as it arrives, and a take is aligned as soon as one track is in, then again as each later one
+  lands, instead of waiting for the slowest guest. Browser guests' tracks now align to 24-bit
+  FLAC too, not to WAVs of the same size. App guests send their WAV at once and switch to the
+  smaller FLAC copy when it is ready.
+
+- Uploads during a call are paced to leave room for the call itself, so call quality no longer
+  collapses when guests start sending recordings. The host's home shows each recording still
+  arriving, with its progress, on the room's card.
+
+- The live transcript follows new lines as they arrive. Scroll up to read back; "Jump to
+  latest" resumes following.
+
+- Your own camera is mirrored in the call, as in the lobby. What others see and what is recorded
+  is unchanged.
+
+### Fixed
+
+- Joining a call no longer hangs when the camera is slow or held by another program: the call
+  connects without it after 8 seconds and the camera joins when it opens.
+- A guest who reconnects after a call now sends their remaining recordings even while other
+  guests are still sending theirs.
+- Leaving a call in the app on the host's own computer no longer logs an error about saving
+  joined rooms.
+- The status dot on a track's chip sits centred again.
 
 ## [0.1.4] - 2026-12-09
 
@@ -196,4 +224,5 @@ hands the files to the host.
 [0.1.2]: https://github.com/scnerd/castcorder/compare/v0.1.1...v0.1.2
 [0.1.3]: https://github.com/scnerd/castcorder/compare/v0.1.2...v0.1.3
 [0.1.4]: https://github.com/scnerd/castcorder/compare/v0.1.3...v0.1.4
-[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.4...HEAD
+[0.1.5]: https://github.com/scnerd/castcorder/compare/v0.1.4...v0.1.5
+[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.5...HEAD
