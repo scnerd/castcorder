@@ -4,7 +4,9 @@
 //! (`POST /settings/update`, the host machine's own page only). Settings
 //! can also turn on beta updates (`GET /settings` `beta_updates`,
 //! `POST /settings/beta`, the host machine's own page only) where the app
-//! can follow the beta track (docs/release.md, "Beta track").
+//! can follow the beta track (docs/release.md, "Beta track"), and turn
+//! automatic updates off and on (`GET /settings` `auto_updates`,
+//! `POST /settings/auto-updates`, the host machine's own page only).
 
 use std::fmt;
 use std::sync::Arc;
@@ -20,6 +22,9 @@ pub struct AppUpdate {
     /// Whether the app follows the beta track, where it can; `None` hides the
     /// choice (a development build, or an MSI install, which betas skip).
     pub beta: Option<BetaTrack>,
+    /// Whether updates install by themselves once the app is quiet; `None`
+    /// hides the choice.
+    pub auto: Option<AutoUpdates>,
 }
 
 /// The app's choice of update track: stable releases only, or betas too.
@@ -29,6 +34,22 @@ pub struct BetaTrack {
     pub on: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Turn them on or off (saved across restarts).
     pub set: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
+}
+
+/// Automatic updates: on, the app installs a downloaded update by itself
+/// once it is quiet (no call, nothing syncing, the window in the tray).
+#[derive(Clone)]
+pub struct AutoUpdates {
+    /// Automatic updates are on.
+    pub on: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Turn them on or off (saved across restarts).
+    pub set: Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
+}
+
+impl fmt::Debug for AutoUpdates {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AutoUpdates(..)")
+    }
 }
 
 impl fmt::Debug for BetaTrack {

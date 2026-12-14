@@ -6,14 +6,18 @@
 //! `TAURI_UPDATER_PUBKEY` exists (docs/release.md); development builds and
 //! forks without the key have no updates at all.
 //!
-//! The app looks for a newer signed release at start and every
-//! [`EVERY`], and downloads one it finds in the background (its signature is
-//! checked on download and again on install). Once downloaded, the tray item
-//! reads "Restart to update to Castcorder X" and the home says the update is
-//! ready ([`ready`], through the host's `/settings`); either installs it and
-//! restarts, refused while a call is on. Quit installs a downloaded update
-//! too, so nobody stays on an old version for long. With nothing downloaded,
-//! the tray item checks now.
+//! With automatic updates on (the default; Settings turns them off,
+//! [`set_auto`]), the app looks for a newer signed release at start and
+//! every [`EVERY`], and downloads one it finds in the background (its
+//! signature is checked on download and again on install). Once downloaded,
+//! the tray item reads "Restart to update to Castcorder X" and the home says
+//! the update is ready ([`ready`], through the host's `/settings`); either
+//! installs it and restarts, refused while a call is on. With nobody acting,
+//! the app installs it by itself once it has been quiet for
+//! [`autoupdate::QUIET`] ([`watch`]: no call here or in the call window,
+//! nothing syncing, the window in the tray) and restarts into the tray.
+//! Quit installs a downloaded update too. With nothing downloaded, the tray
+//! item checks now; with automatic updates off that is the only check.
 //!
 //! On Windows an update installs from the same kind of installer as the app
 //! (the release manifest has one per bundle type): the setup.exe, per user,
@@ -30,9 +34,9 @@
 //! would uninstall it first.
 
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
-use castcorder_app::track;
+use castcorder_app::{autoupdate, track};
 use tauri::menu::MenuItem;
 use tauri::{AppHandle, Manager, Url, Wry};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -121,6 +125,28 @@ pub fn set_beta(app: &AppHandle, on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether automatic updates are on (the default).
+pub fn auto_on(app: &AppHandle) -> bool {
+    app.path()
+        .app_data_dir()
+        .map_or(true, |d| autoupdate::on(&d))
+}
+
+/// Turn automatic updates on (and look for one now) or off (an update
+/// already downloaded still installs on Quit or on request).
+pub fn set_auto(app: &AppHandle, on: bool) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("no data folder: {e}"))?;
+    autoupdate::save(&dir, on).map_err(|e| format!("the choice was not saved: {e}"))?;
+    tracing::info!(auto = on, "automatic updates changed");
+    if on {
+        check(app, false);
+    }
+    Ok(())
+}
+
 /// Register the plugin and the update state (only when [`configured`]).
 pub fn register(app: &AppHandle) {
     if !configured(app) {
@@ -134,7 +160,8 @@ pub fn register(app: &AppHandle) {
 }
 
 /// The tray's update item, if the updater is configured; also starts the
-/// checks (now and every [`EVERY`]).
+/// automatic checks (now and every [`EVERY`], while automatic updates are
+/// on) and [`watch`].
 pub fn item(app: &AppHandle, smoke: bool) -> Option<MenuItem<Wry>> {
     let updates = app.try_state::<Updates>()?;
     let item = MenuItem::with_id(app, ID, "Check for updates", !smoke, None::<&str>).ok()?;
@@ -142,13 +169,17 @@ pub fn item(app: &AppHandle, smoke: bool) -> Option<MenuItem<Wry>> {
         *i = Some(item.clone());
     }
     if !smoke {
-        let app = app.clone();
+        let a = app.clone();
         std::thread::spawn(move || {
             loop {
-                check(&app, false);
+                if auto_on(&a) {
+                    check(&a, false);
+                }
                 std::thread::sleep(EVERY);
             }
         });
+        let a = app.clone();
+        std::thread::spawn(move || watch(&a));
     }
     Some(item)
 }
@@ -308,6 +339,49 @@ fn updater(
         builder
     };
     builder.build()
+}
+
+/// Install a downloaded update by itself once the app has been quiet for
+/// [`autoupdate::QUIET`] without a break (never in a call, hosted here or
+/// joined in the call window, never while recordings sync either way, never
+/// under the open window), then restart into the tray.
+fn watch(app: &AppHandle) {
+    let mut quiet = autoupdate::Quiet::default();
+    let mut said: Option<&'static str> = None;
+    loop {
+        std::thread::sleep(autoupdate::POLL);
+        if ready(app).is_none() || !auto_on(app) {
+            quiet = autoupdate::Quiet::default();
+            said = None;
+            continue;
+        }
+        let why = autoupdate::blocker(&crate::activity(app));
+        if why != said {
+            match why {
+                Some(why) => tracing::info!(why, "the downloaded update waits"),
+                None => tracing::info!("the app is quiet; the update installs if it stays so"),
+            }
+            said = why;
+        }
+        if !quiet.observe(Instant::now(), why.is_none()) {
+            continue;
+        }
+        // The same rule the home's button has, checked once more last thing.
+        if let Err(e) = app.state::<crate::Shell>().host.may_update() {
+            tracing::info!(why = %e, "the downloaded update waits");
+            quiet = autoupdate::Quiet::default();
+            continue;
+        }
+        if let Ok(dir) = app.path().app_data_dir()
+            && let Err(e) = autoupdate::mark_start_hidden(&dir, SystemTime::now())
+        {
+            tracing::warn!(error = %e, "the updated app will open its window");
+        }
+        tracing::info!(version = ?ready(app), "installing the update by itself");
+        if restart_into_update(app).is_ok() {
+            return;
+        }
+    }
 }
 
 /// Take the downloaded update.
