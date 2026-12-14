@@ -220,8 +220,8 @@ pub(super) fn NativeMic(
                         {
                             let name = StoredValue::new(d.clone());
                             view! {
-                                <label class="small">
-                                    <input type="checkbox" class="native-backup" data-device=d.clone()
+                                <label class="small check">
+                                    <input type="checkbox" role="switch" class="switch native-backup" data-device=d.clone()
                                         disabled=move || busy.get()
                                         prop:checked=move || state.get().backups.contains(&name.get_value())
                                         on:change=move |ev| backup(name.get_value(), event_target_checked(&ev)) />

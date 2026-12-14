@@ -20,6 +20,10 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- On/off choices (Settings, the lobby's camera, contacts, backup microphones) are toggle
+  switches instead of checkboxes. They work from the keyboard and screen readers announce them
+  as on or off.
+
 - Video tiles in a call keep their shape and fill the space they have, so three or more people
   are no longer squeezed into a thin column. Hover a tile and press Pin to show that person
   large with everyone else in a strip; Unpin goes back to the grid.

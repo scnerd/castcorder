@@ -830,7 +830,7 @@ pub(super) fn ContactsCard(
                                 }).collect_view()}
                             </select>
                             <label class="check">
-                                <input id="contact-link-once" type="checkbox" prop:checked=move || once.get()
+                                <input id="contact-link-once" type="checkbox" role="switch" class="switch" prop:checked=move || once.get()
                                     on:change=move |ev| once.set(event_target_checked(&ev)) />
                                 "One person only"
                             </label>
@@ -910,8 +910,8 @@ pub(super) fn ContactsCard(
                         <span class="small muted">"No contacts yet. Add one with Add contact."</span>
                     </Show>
                     <Show when=presence_on>
-                        <label class="small muted">
-                            <input id="appear-offline" type="checkbox" prop:checked=move || data.get().appear_offline
+                        <label class="small muted check">
+                            <input id="appear-offline" type="checkbox" role="switch" class="switch" prop:checked=move || data.get().appear_offline
                                 on:change=move |ev| post("/contacts/presence", serde_json::json!({ "appear_offline": event_target_checked(&ev) }), "Saved.") />
                             " Appear offline to your contacts"
                         </label>

@@ -514,7 +514,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     <span class="small warn-text" id="test-note" hidden=move || test.note.get().is_empty()>{move || test.note.get()}</span>
                     <div class="lobby-pickers"><devices::LobbyDevices ui=ui/></div>
                     <label class="check">
-                        <input id="lobby-camera" type="checkbox" prop:checked=move || ui.camera.get() on:change=move |_| toggle_camera(ui) />
+                        <input id="lobby-camera" type="checkbox" role="switch" class="switch" prop:checked=move || ui.camera.get() on:change=move |_| toggle_camera(ui) />
                         "Camera on when I join"
                     </label>
                 </div>

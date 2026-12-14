@@ -54,7 +54,12 @@ export async function keepWavChecks() {
       return undefined;
     }
   };
-  await box.uncheck();
+  // Drawn as a toggle switch, announced as one, and worked from the keyboard.
+  check((await box.getAttribute('role')) === 'switch', 'Keep WAV copies is a switch');
+  check(await box.evaluate((e) => getComputedStyle(e).appearance === 'none' && e.getBoundingClientRect().width > e.getBoundingClientRect().height),
+    'the switch is drawn as a track, not a checkbox');
+  await box.focus();
+  await home.keyboard.press('Space');
   await waitFor(async () => stored() === false, 'turning it off is saved in the recordings folder', 10000);
   await home.reload();
   await home.click('#nav-settings');

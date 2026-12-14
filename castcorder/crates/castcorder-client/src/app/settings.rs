@@ -361,7 +361,7 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                 </div>
                 <Show when=move || data.get().keep_wav.is_some()>
                     <label class="settings-line start">
-                        <input id="keep-wav" type="checkbox"
+                        <input id="keep-wav" type="checkbox" role="switch" class="switch"
                             prop:checked=move || data.get().keep_wav != Some(false)
                             on:change=move |ev| set_keep_wav(event_target_checked(&ev))/>
                         <span class="settings-key">"Keep WAV copies"</span>
@@ -373,7 +373,7 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                 <section id="settings-updates" class="settings-card" aria-labelledby="h-updates">
                     <h2 id="h-updates">"Updates"</h2>
                     <label class="settings-line start">
-                        <input id="beta-updates" type="checkbox"
+                        <input id="beta-updates" type="checkbox" role="switch" class="switch"
                             prop:checked=move || data.get().beta_updates == Some(true)
                             on:change=move |ev| set_beta(event_target_checked(&ev))/>
                         <span class="settings-key">"Beta updates"</span>
