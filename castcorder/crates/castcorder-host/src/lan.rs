@@ -180,6 +180,33 @@ fn instance(id: &HostId) -> String {
     format!("castcorder-{hex}")
 }
 
+/// The LAN addresses to try for a resolved instance. A loopback address is
+/// kept only when it was heard on the loopback interface itself: another
+/// install on this machine (macOS delivers a same-machine announcement only
+/// there). The same address heard on a real interface is the announcer's own
+/// loopback, which is no route to it, so it is dropped.
+fn reachable(s: &mdns_sd::ResolvedService, port: u16) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for ip in s.get_addresses() {
+        let mdns_sd::ScopedIp::V4(v4) = ip else {
+            continue;
+        };
+        let addr = *v4.addr();
+        let ok = if addr.is_unspecified() {
+            false
+        } else if addr.is_loopback() {
+            !v4.interface_ids().is_empty()
+                && v4.interface_ids().iter().all(|i| i.name.starts_with("lo"))
+        } else {
+            true
+        };
+        if ok {
+            out.push(SocketAddr::new(IpAddr::V4(addr), port));
+        }
+    }
+    out
+}
+
 /// What one install announces.
 pub struct Announce {
     /// Its host id.
@@ -318,12 +345,7 @@ pub fn spawn(
                             continue;
                         }
                         let port = s.get_port();
-                        let addrs: Vec<SocketAddr> = s
-                            .get_addresses_v4()
-                            .into_iter()
-                            .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
-                            .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
-                            .collect();
+                        let addrs = reachable(&s, port);
                         debug!(peer = %s.get_fullname(), addrs = ?addrs, "install found on the LAN");
                         peers.found(s.get_fullname(), id, addrs);
                     }
