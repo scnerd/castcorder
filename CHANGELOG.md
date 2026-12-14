@@ -10,6 +10,12 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Automatic updates, on by default in Settings, Updates. Castcorder already downloaded new
+  versions in the background; now it also installs them by itself, but only once it has been
+  quiet for 10 minutes in the tray: never during a call you host or join, while recordings
+  are still being sent either way, or while its window is open. It restarts in the tray on
+  the new version. Turn it off to update only when you choose.
+
 - Settings has "Keep WAV copies". Every track is also saved as FLAC, which is lossless and about
   half the size; turn this off to delete each WAV once its FLAC copy matches it exactly. A room
   can choose otherwise in its People and settings. Guests send the same either way.

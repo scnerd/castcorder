@@ -144,6 +144,7 @@ fn settings_json(app: &App) -> String {
         "library_movable": app.relocate.is_some(),
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
         "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
+        "auto_updates": app.update.as_ref().and_then(|u| u.auto.as_ref()).map(|a| (a.on)()),
         "keep_wav": app.keep_wav.get(),
         "free_bytes": free,
         "total_bytes": total,
@@ -1139,7 +1140,11 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             }
         }
         ("GET", "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms")
-        | ("POST", "/settings/library" | "/settings/update" | "/settings/beta" | "/settings/storage")
+        | (
+            "POST",
+            "/settings/library" | "/settings/update" | "/settings/beta" | "/settings/auto-updates"
+            | "/settings/storage",
+        )
         | (
             "POST",
             "/native/join" | "/native/leave" | "/native/mute" | "/native/switch" | "/native/backup"
@@ -1195,6 +1200,24 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 None => text(409, "this app cannot take beta updates".to_string()),
                 Some(b) => match (b.set)(on) {
                     Ok(()) => json(200, serde_json::json!({ "beta_updates": on }).to_string()),
+                    Err(e) => text(409, e),
+                },
+            }
+        }
+        // Automatic updates (docs/release.md, "Updates"): on or off.
+        ("POST", "/settings/auto-updates") => {
+            #[derive(serde::Deserialize)]
+            struct Auto {
+                on: bool,
+            }
+            let on = match serde_json::from_slice::<Auto>(&req.body) {
+                Ok(a) => a.on,
+                Err(e) => return text(400, format!("bad json: {e}")),
+            };
+            match app.update.as_ref().and_then(|u| u.auto.as_ref()) {
+                None => text(409, "this app does not update itself".to_string()),
+                Some(a) => match (a.set)(on) {
+                    Ok(()) => json(200, serde_json::json!({ "auto_updates": on }).to_string()),
                     Err(e) => text(409, e),
                 },
             }

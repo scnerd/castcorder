@@ -23,6 +23,7 @@ fn main() {
             "contact_add",
             "joined_rooms_save",
             "show_home",
+            "call_busy",
         ]),
     ))
     .expect("tauri build step");

@@ -498,3 +498,119 @@ fn an_app_without_the_beta_track_hides_the_choice() {
     assert_eq!(code, 409);
     control.stop();
 }
+
+/// Automatic updates: Settings shows whether they are on and turns them off
+/// and on through the app, from the host machine's own page only.
+#[test]
+fn settings_turn_automatic_updates_off_and_on_through_the_app() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let root = scratch("auto-updates");
+    let control = std::sync::Arc::new(HostControl::new(config(&root)));
+    control.allow_updating(|| None, || Ok(()));
+    let auto = std::sync::Arc::new(AtomicBool::new(true));
+    let (read, write) = (auto.clone(), auto.clone());
+    control.allow_auto_updates(
+        move || read.load(Ordering::SeqCst),
+        move |on| {
+            write.store(on, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    let status = control.start().unwrap();
+    let auto_updates = || {
+        let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+        serde_json::from_str::<serde_json::Value>(&settings).unwrap()["auto_updates"].clone()
+    };
+    assert_eq!(auto_updates(), true);
+
+    // Only the host machine's own page may change it.
+    let (code, _) = request(
+        status.http_addr,
+        "POST",
+        "/settings/auto-updates",
+        r#"{"on":false}"#,
+    );
+    assert_eq!(code, 403);
+    assert!(auto.load(Ordering::SeqCst));
+
+    let (code, why) = home(
+        status.http_addr,
+        "POST",
+        "/settings/auto-updates",
+        r#"{"on":false}"#,
+    );
+    assert_eq!(code, 200, "{why}");
+    assert!(!auto.load(Ordering::SeqCst));
+    assert_eq!(auto_updates(), false);
+    let (code, _) = home(
+        status.http_addr,
+        "POST",
+        "/settings/auto-updates",
+        "nonsense",
+    );
+    assert_eq!(code, 400);
+    let (code, why) = home(
+        status.http_addr,
+        "POST",
+        "/settings/auto-updates",
+        r#"{"on":true}"#,
+    );
+    assert_eq!(code, 200, "{why}");
+    assert_eq!(auto_updates(), true);
+    control.stop();
+
+    // Without the app, the choice is hidden.
+    let root = scratch("no-auto-updates");
+    let control = HostControl::new(config(&root));
+    let status = control.start().unwrap();
+    let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    assert!(settings["auto_updates"].is_null(), "{settings}");
+    let (code, _) = home(
+        status.http_addr,
+        "POST",
+        "/settings/auto-updates",
+        r#"{"on":false}"#,
+    );
+    assert_eq!(code, 409);
+    control.stop();
+}
+
+/// An automatic update waits while a guest is in the call hosted here, and
+/// while the host is not running.
+#[test]
+fn an_automatic_update_waits_for_the_call_to_end() {
+    use castcorder_app::autoupdate::blocker;
+    let root = scratch("auto-update-waits");
+    let control = HostControl::new(config(&root));
+    assert!(
+        blocker(&control.activity()).is_some(),
+        "not while the host is stopped"
+    );
+    let status = control.start().unwrap();
+    assert_eq!(
+        blocker(&control.activity()),
+        None,
+        "{:?}",
+        control.activity()
+    );
+
+    let guest = connect_guest(status.http_addr);
+    let end = Instant::now() + Duration::from_secs(30);
+    while control.activity().guests == 0 {
+        assert!(Instant::now() < end, "the guest did not join");
+        sleep(Duration::from_millis(50));
+    }
+    assert_eq!(blocker(&control.activity()), Some("a call is on here"));
+    drop(guest);
+    let end = Instant::now() + Duration::from_secs(30);
+    while blocker(&control.activity()).is_some() {
+        assert!(
+            Instant::now() < end,
+            "still blocked: {:?}",
+            control.activity()
+        );
+        sleep(Duration::from_millis(50));
+    }
+    control.stop();
+}

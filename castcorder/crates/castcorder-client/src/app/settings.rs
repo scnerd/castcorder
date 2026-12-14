@@ -55,6 +55,10 @@ struct SettingsView {
     /// (docs/release.md, "Beta track"), which hides the choice.
     #[serde(default)]
     beta_updates: Option<bool>,
+    /// Updates install by themselves once the app is quiet; `None` where the
+    /// app does not update itself, which hides the choice.
+    #[serde(default)]
+    auto_updates: Option<bool>,
     /// Keep each track's WAV once its FLAC verifies, where a room does not
     /// say (cast-yztg); `None`: an older host without the setting.
     #[serde(default)]
@@ -185,6 +189,22 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                         "Beta updates on. Castcorder looks for one now.".into()
                     } else {
                         "Beta updates off. You get the next stable release.".into()
+                    });
+                }
+                Err(e) => message.set(e),
+            }
+        })
+    };
+    let set_auto = move |on: bool| {
+        spawn_local(async move {
+            let body = serde_json::json!({ "on": on }).to_string();
+            match home_request("POST", "/settings/auto-updates", Some(body)).await {
+                Ok(_) => {
+                    data.update(|d| d.auto_updates = Some(on));
+                    message.set(if on {
+                        "Automatic updates on.".into()
+                    } else {
+                        "Automatic updates off. Use Check for updates in the tray menu.".into()
                     });
                 }
                 Err(e) => message.set(e),
@@ -369,16 +389,27 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                     <span class="small muted">"Every track is also saved as FLAC: lossless, and about half the size. With this off, a track's WAV is deleted once its FLAC copy has been read back and matches it exactly. Each room can choose otherwise. Guests send the same either way."</span>
                 </Show>
             </section>
-            <Show when=move || data.get().beta_updates.is_some()>
+            <Show when=move || data.get().auto_updates.is_some() || data.get().beta_updates.is_some()>
                 <section id="settings-updates" class="settings-card" aria-labelledby="h-updates">
                     <h2 id="h-updates">"Updates"</h2>
-                    <label class="settings-line start">
-                        <input id="beta-updates" type="checkbox" role="switch" class="switch"
-                            prop:checked=move || data.get().beta_updates == Some(true)
-                            on:change=move |ev| set_beta(event_target_checked(&ev))/>
-                        <span class="settings-key">"Beta updates"</span>
-                    </label>
-                    <span class="small muted">"Get the newest changes as soon as they are built, about once a day, before they reach a stable release. A beta can have problems a release would not, so turn this off before an important recording. Turning it off keeps this version until the next stable release passes it."</span>
+                    <Show when=move || data.get().auto_updates.is_some()>
+                        <label class="settings-line start">
+                            <input id="auto-updates" type="checkbox" role="switch" class="switch"
+                                prop:checked=move || data.get().auto_updates != Some(false)
+                                on:change=move |ev| set_auto(event_target_checked(&ev))/>
+                            <span class="settings-key">"Automatic updates"</span>
+                        </label>
+                        <span class="small muted">"Download new versions in the background and install them while Castcorder is quiet in the tray: never during a call, while recordings are still being sent, or while the window is open. Castcorder restarts in the tray on the new version. Off: check from the tray menu; a downloaded update installs when you quit."</span>
+                    </Show>
+                    <Show when=move || data.get().beta_updates.is_some()>
+                        <label class="settings-line start">
+                            <input id="beta-updates" type="checkbox" role="switch" class="switch"
+                                prop:checked=move || data.get().beta_updates == Some(true)
+                                on:change=move |ev| set_beta(event_target_checked(&ev))/>
+                            <span class="settings-key">"Beta updates"</span>
+                        </label>
+                        <span class="small muted">"Get the newest changes as soon as they are built, about once a day, before they reach a stable release. A beta can have problems a release would not, so turn this off before an important recording. Turning it off keeps this version until the next stable release passes it."</span>
+                    </Show>
                 </section>
             </Show>
             <section id="settings-connection" class="settings-card" aria-labelledby="h-connection">

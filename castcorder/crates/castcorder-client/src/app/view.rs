@@ -1313,6 +1313,7 @@ pub(super) fn App() -> impl IntoView {
     // Outside click and Escape close every popup and dialog (cast-3u9, cast-1ft).
     popups::register_flag("devices", "#devices-dialog", ui.devices.open);
     popups::install();
+    super::contact_offer::report_busy(ui);
     // The tab title and icon say "recording" too, for a guest in another tab.
     Effect::new(move |_| {
         let take = ui.take.get();

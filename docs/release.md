@@ -137,6 +137,24 @@ The private key must never enter the repository.
    updates. Installed apps only update once a release containing the updater has been
    installed, so on the first signed release, check that the next release reaches it.
 
+## Updates
+
+Automatic updates are on by default; Settings, Updates turns them off (saved as
+`auto-update` in the app's data folder, beside `update-track`; `castcorder-app` `autoupdate`).
+
+- **On.** The app checks at start and every 6 hours (on its update track: betas only if
+  Beta updates is on) and downloads in the background. A downloaded update installs by
+  itself once the app has been quiet for 10 minutes without a break: the host is running,
+  no guest is in a call hosted here and no take records, the host machine's microphone is
+  not in a call, no guest's recordings are still syncing to this library, the call window
+  is not on screen and does not say it is in a call or still sending recordings (its page
+  reports that through the `call_busy` command), and the app's own window is in the tray
+  or minimized. It checks every 30 seconds, and again with the home's own rule just before
+  installing. The app then restarts into the tray (a `start-hidden-once` marker, honoured
+  for 10 minutes). Until then the home and tray offer Restart to update, and Quit installs.
+- **Off.** No checks in the background; the tray's "Check for updates" still checks and
+  downloads, and that update installs on Restart to update or on Quit.
+
 ## Reference
 
 | Task                            | What it does                                                         |

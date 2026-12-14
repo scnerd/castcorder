@@ -53,6 +53,9 @@ const CALL: &str = "call";
 struct Shell {
     host: Arc<HostControl>,
     smoke: bool,
+    /// The call window says it is in a call or still sending recordings
+    /// ([`call_busy`]): an automatic update waits.
+    call_busy: std::sync::atomic::AtomicBool,
 }
 
 fn main() {
@@ -101,12 +104,14 @@ fn main() {
         .manage(Shell {
             host: host.clone(),
             smoke: args.smoke,
+            call_busy: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
             contact_code,
             contact_add,
             joined_rooms_save,
-            show_home
+            show_home,
+            call_busy
         ])
         .setup(move |app| {
             if !args.smoke {
@@ -277,6 +282,12 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             move || updates::ready(&a),
             move || updates::restart_into_update(&b),
         );
+        // Automatic updates, on unless turned off (docs/release.md).
+        let (a, b) = (app.clone(), app.clone());
+        shell.host.allow_auto_updates(
+            move || updates::auto_on(&a),
+            move |on| updates::set_auto(&b, on),
+        );
         // Beta updates, where this copy can take them (docs/release.md).
         if updates::beta_available(app) {
             let (a, b) = (app.clone(), app.clone());
@@ -304,6 +315,12 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             WebviewUrl::App(format!("index.html?error={}", query_escape(&e)).into())
         }
     };
+    // An automatic update restarts into the tray, where the app was.
+    let hidden = args.hidden
+        || (!args.smoke
+            && data_dir(app).is_some_and(|d| {
+                castcorder_app::autoupdate::start_hidden_once(&d, std::time::SystemTime::now())
+            }));
     let nav = app.clone();
     let window = WebviewWindowBuilder::new(app, MAIN, url)
         // The home's castcorder:// links (Rooms you joined) open here, not in the OS.
@@ -332,7 +349,7 @@ fn setup(app: &AppHandle, args: &AppArgs) {
         })
         .title("Castcorder")
         .inner_size(1100.0, 760.0)
-        .visible(!args.hidden)
+        .visible(!hidden)
         .build();
     if let Err(e) = window {
         eprintln!("castcorder-app: no window: {e}");
@@ -698,7 +715,8 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         .permission("allow-contact-code")
         .permission("allow-contact-add")
         .permission("allow-joined-rooms-save")
-        .permission("allow-show-home");
+        .permission("allow-show-home")
+        .permission("allow-call-busy");
     match app.add_capability(capability) {
         Ok(()) => tracing::info!(%origin, "the call window may reach the contacts"),
         Err(e) => tracing::warn!(error = %e, "the call window cannot reach the contacts"),
@@ -741,6 +759,34 @@ fn joined_rooms_save(
     rooms: String,
 ) -> Result<(), String> {
     bridged(&webview, &shell)?.save_joined_rooms(&rooms)
+}
+
+/// The call window says whether it is in a call or still sending its
+/// recordings: an automatic update waits while it is (docs/release.md).
+#[tauri::command]
+fn call_busy(webview: Webview, shell: State<'_, Shell>, busy: bool) -> Result<(), String> {
+    bridged(&webview, &shell)?;
+    shell
+        .call_busy
+        .store(busy, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// What the app is doing, for an automatic update: the host's calls and
+/// syncs, and its windows.
+fn activity(app: &AppHandle) -> castcorder_app::autoupdate::Activity {
+    let shell = app.state::<Shell>();
+    let shown = |label: &str| {
+        app.get_webview_window(label)
+            .is_some_and(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false))
+    };
+    castcorder_app::autoupdate::Activity {
+        call_window_shown: shown(CALL),
+        call_window_busy: app.get_webview_window(CALL).is_some()
+            && shell.call_busy.load(std::sync::atomic::Ordering::SeqCst),
+        window_shown: shown(MAIN),
+        ..shell.host.activity()
+    }
 }
 
 /// The call window's "Back to your rooms" once its person left the call

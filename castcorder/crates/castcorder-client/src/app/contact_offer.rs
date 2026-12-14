@@ -55,6 +55,28 @@ pub(super) async fn invoke(cmd: &str, args: JsValue) -> Result<JsValue, String> 
         .map_err(|e| e.as_string().unwrap_or_else(|| describe(&e)))
 }
 
+/// In the app's call window on the project's pages, tell the app whether
+/// this page is in a call or still sending recordings (`call_busy`): an
+/// automatic update waits until it is neither (docs/release.md, "Updates").
+pub(super) fn report_busy(ui: Ui) {
+    if bridge().is_none() || super::home::is_local_page() {
+        return;
+    }
+    Effect::new(move |before: Option<bool>| {
+        let busy = ui.joined.get() || ui.sync_left.get() > 0;
+        if before != Some(busy) {
+            spawn_local(async move {
+                let args = object();
+                set(&args, "busy", busy);
+                if let Err(e) = invoke("call_busy", args).await {
+                    tracing::warn!(error = %e, "the app was not told whether this page is busy");
+                }
+            });
+        }
+        busy
+    });
+}
+
 /// A contact code for `person` alone, from this page's install.
 async fn make_code(ui: Ui, person: String) -> Result<String, String> {
     if !ui.role.get_untracked().host_machine {

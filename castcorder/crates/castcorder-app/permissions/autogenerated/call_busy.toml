@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-call-busy"
+description = "Enables the call_busy command without any pre-configured scope."
+commands.allow = ["call_busy"]
+
+[[permission]]
+identifier = "deny-call-busy"
+description = "Denies the call_busy command without any pre-configured scope."
+commands.deny = ["call_busy"]

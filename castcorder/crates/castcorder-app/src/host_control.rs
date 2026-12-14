@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use castcorder_host::appupdate::{AppUpdate, BetaTrack};
+use castcorder_host::appupdate::{AppUpdate, AutoUpdates, BetaTrack};
 use castcorder_host::library::{self, Moved, Relocate};
 use castcorder_host::{Config, LiveStatus, NativeInput, NativeState, Running};
 
@@ -160,6 +160,7 @@ impl HostControl {
                 install()
             }),
             beta: None,
+            auto: None,
         };
         if let Ok(mut c) = self.config.lock() {
             c.update = Some(update);
@@ -181,6 +182,37 @@ impl HostControl {
                 on: Arc::new(on),
                 set: Arc::new(set),
             });
+        }
+    }
+
+    /// Let Settings turn automatic updates off and on (docs/release.md,
+    /// "Updates"), after [`HostControl::allow_updating`].
+    pub fn allow_auto_updates(
+        &self,
+        on: impl Fn() -> bool + Send + Sync + 'static,
+        set: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        if let Ok(mut c) = self.config.lock()
+            && let Some(u) = c.update.as_mut()
+        {
+            u.auto = Some(AutoUpdates {
+                on: Arc::new(on),
+                set: Arc::new(set),
+            });
+        }
+    }
+
+    /// What the host is doing, for an automatic update
+    /// ([`crate::autoupdate::blocker`]); the app adds its windows.
+    pub fn activity(&self) -> crate::autoupdate::Activity {
+        let live = self.live_status();
+        crate::autoupdate::Activity {
+            host_answered: live.is_some(),
+            guests: live.as_ref().map_or(0, |l| l.guests),
+            recording: live.as_ref().is_some_and(|l| l.recording.is_some()),
+            syncing: live.as_ref().map_or(0, |l| l.syncing),
+            native_joined: self.native_state().is_some_and(|n| n.joined.is_some()),
+            ..Default::default()
         }
     }
 
