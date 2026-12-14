@@ -129,7 +129,21 @@ input[type="text"], input[type="password"], input:not([type]), select {
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field label { font-size: 13px; font-weight: 500; }
 .check { display: flex; gap: 8px; align-items: center; font-size: 13px; }
-.check input { width: 18px; height: 18px; }
+.check input:not(.switch) { width: 18px; height: 18px; }
+/* Toggle switches: every on/off choice is a native checkbox with role="switch"
+   (keyboard, forms and screen readers as a checkbox, announced on/off), drawn as
+   a track with a sliding knob. */
+input.switch { appearance: none; -webkit-appearance: none; flex: none; position: relative;
+  width: 36px; height: 20px; margin: 0; border-radius: 999px; cursor: pointer;
+  background: var(--surface2); border: 1px solid var(--border);
+  transition: background-color 0.15s, border-color 0.15s; }
+input.switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 14px;
+  height: 14px; border-radius: 50%; background: var(--muted); transition: transform 0.15s, background-color 0.15s; }
+input.switch:checked { background: var(--accent); border-color: var(--accent); }
+input.switch:checked::before { transform: translateX(16px); background: var(--on-accent); }
+input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input.switch:disabled { opacity: 0.5; cursor: default; }
+@media (prefers-reduced-motion: reduce) { input.switch, input.switch::before { transition: none; } }
 .notice { display: flex; gap: 10px; padding: 12px; border-radius: 10px; background: var(--surface);
   border: 1px solid var(--border); font-size: 13px; line-height: 1.45; }
 .notice.warn { background: var(--warn-bg); border-color: var(--warn-line); }
