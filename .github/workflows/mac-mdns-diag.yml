@@ -1,0 +1,23 @@
+name: mac mdns diag
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-q0vlhd]
+jobs:
+  diag:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup show active-toolchain
+      - run: ifconfig | grep -E "^[a-z0-9]+:|inet " | head -40
+      - name: host lan unit tests
+        working-directory: castcorder
+        run: cargo test -p castcorder-host --lib lan -- --nocapture
+        continue-on-error: true
+      - name: app lan test with logs
+        working-directory: castcorder
+        env:
+          RUST_LOG: castcorder_host=debug,mdns_sd=debug
+        run: cargo test -p castcorder-app --test lan_discovery -- --nocapture 2>&1 | tail -150
+        continue-on-error: true
