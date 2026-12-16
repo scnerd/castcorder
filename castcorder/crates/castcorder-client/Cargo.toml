@@ -55,6 +55,7 @@ web-sys = { version = "0.3", features = [
   "AudioWorkletNodeOptions",
   "Crypto",
   "BaseAudioContext",
+  "BeforeUnloadEvent",
   "ChannelCountMode",
   "ChannelInterpretation",
   "ConstantSourceNode",

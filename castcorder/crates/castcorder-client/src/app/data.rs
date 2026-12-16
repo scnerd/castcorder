@@ -33,12 +33,14 @@ fn now_s() -> f64 {
 
 /// Whether this connection is in a call, whose live media the uploads must
 /// not starve. A sync-only connection (after the call, from the tray) is
-/// not.
+/// not, and neither is the host machine's own page: its uploads go over
+/// loopback and share no link with anyone's media (2026-12-16: paced at
+/// 1 MB/s, the host's own 71-minute track would have taken 27 minutes).
 fn in_live_call() -> bool {
     // `window.__castcorderNoPacing` is the tests' switch for showing what
     // unpaced uploads do to a call on a constrained link (journey.mjs).
     let off = get(&window().into(), "__castcorderNoPacing").as_bool() == Some(true);
-    !off && with_engine(|e| e.participant.is_some() && !e.sync_only)
+    !off && !home::is_local_page() && with_engine(|e| e.participant.is_some() && !e.sync_only)
 }
 
 /// How many more bytes may be sent on "data" now: its room, and while in a

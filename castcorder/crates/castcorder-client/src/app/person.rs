@@ -1443,3 +1443,86 @@ fn link_page(ui: Ui) -> impl IntoView {
         </div>
     }
 }
+
+/// The call's Invite popover on the host machine's page (cast-ogcq): the
+/// contacts, online first, each with Invite (`POST /contacts/invite`), so a
+/// producer can ping someone into the call they are in. The room's trusted
+/// people are invited by themselves when its call starts; this is for
+/// everyone else, or to ping again. Refreshed while `open`.
+#[component]
+pub(super) fn InviteContacts(
+    room: leptos::prelude::Signal<String>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    let data = RwSignal::new(ContactsView::default());
+    let message = RwSignal::new(String::new());
+    let refresh = move || {
+        if !open.get_untracked() {
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(t) = person_request("/contacts", None).await
+                && let Ok(v) = serde_json::from_str::<ContactsView>(&t)
+                && data.get_untracked() != v
+            {
+                data.set(v);
+            }
+        })
+    };
+    Effect::new(move |_| {
+        if open.get() {
+            refresh();
+        }
+    });
+    let timer = every(3000, refresh);
+    on_cleanup(move || {
+        if let Some(t) = timer {
+            window().clear_interval_with_handle(t);
+        }
+    });
+    let invite = move |person: String| {
+        let body =
+            serde_json::json!({ "person": person, "room": room.get_untracked() }).to_string();
+        spawn_local(async move {
+            match person_request("/contacts/invite", Some(body)).await {
+                Ok(_) => flash(message, "Invite sent: they get a notification.".into()),
+                Err(e) => flash(message, e),
+            }
+            refresh();
+        })
+    };
+    let rows = move || {
+        let v = data.get();
+        let r = room.get();
+        let mut list = v.contacts.clone();
+        // Online first, then by name.
+        list.sort_by_key(|c| (c.online.is_empty(), c.label().to_lowercase()));
+        list.into_iter()
+            .map(|c| {
+                let sent = v.invited.iter().find(|s| s.person == c.id && s.room == r);
+                let state = match sent {
+                    Some(s) if s.delivered => "Invited",
+                    Some(_) => "Gets it when online",
+                    None if c.online.is_empty() => "Offline",
+                    None => "Online",
+                };
+                let id = c.id.clone();
+                view! {
+                    <li class="invite-contact-row" data-person=c.id.clone()>
+                        <span class="grow">{c.label()}</span>
+                        <span class="small muted invite-contact-state">{state}</span>
+                        <button class="btn tiny ping-contact" on:click=move |_| invite(id.clone())>
+                            {if sent.is_some() { "Ping again" } else { "Invite" }}</button>
+                    </li>
+                }
+            })
+            .collect_view()
+    };
+    view! {
+        <div class="invite-contacts" hidden=move || data.with(|v| v.contacts.is_empty())>
+            <span class="small"><strong>"Invite a contact"</strong>" (their app shows a notification)"</span>
+            <ul class="list invite-contact-list" id="invite-contacts">{rows}</ul>
+            <span class="small muted" role="status">{move || message.get()}</span>
+        </div>
+    }
+}

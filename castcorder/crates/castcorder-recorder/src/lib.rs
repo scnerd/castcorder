@@ -44,7 +44,8 @@ mod wav;
 pub use driver::{pump, record};
 pub use flac::{
     FlacCheck, FlacError, FlacReport, FlacWriter, Floats, TrackReader, WavToFlac, encode_flac,
-    f32_as_i24, f32_near_i24, flac_name, read_track, track_info, verify_flac_of_wav, wav_to_flac,
+    f32_as_i24, f32_near_i24, flac_beside, flac_name, lossy_flac_name, read_track, track_info,
+    verify_flac_of_wav, verify_lossy_flac_of_wav, wav_to_flac, wav_to_lossy_flac,
 };
 pub use wav::{
     DATA_OFFSET, RecoverReport, WavInfo, WavWriter, WriterOptions, read_data, read_info, recover,

@@ -423,7 +423,7 @@ impl Rec {
                 // 4. The backups' files of this take (main only): the take is
                 // final once theirs are.
                 let mut out: Vec<String> = Vec::new();
-                for f in files.iter().map(|w| castcorder_recorder::flac_name(w)).chain(files.clone()).chain(timing) {
+                for f in files.iter().flat_map(|w| [castcorder_recorder::flac_name(w), castcorder_recorder::lossy_flac_name(w)]).chain(files.clone()).chain(timing) {
                     if dir.exists(&f).unwrap_or(false) && !out.contains(&f) {
                         out.push(f);
                     }

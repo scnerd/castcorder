@@ -11,7 +11,12 @@
 //!   newer one from the same person for the same link replaces it. The room's
 //!   normal join rules apply when it is used: an invite grants nothing.
 //!
-//! [`Invites`] is the I/O-free state (times are passed in).
+//! - **When a call starts** (cast-ogcq). The room's trusted people who are
+//!   not in its call are invited once per call, as soon as someone is in it
+//!   ([`Auto`]): they hear the show has started without anyone remembering
+//!   to invite them.
+//!
+//! [`Invites`] and [`Auto`] are the I/O-free state (times are passed in).
 
 use std::collections::BTreeSet;
 
@@ -252,6 +257,96 @@ pub fn make(
     })
 }
 
+/// How often the live call is looked at for [`Auto`].
+const AUTO_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Invite each live call's trusted people when it starts ([`Auto`]): asks
+/// the host thread every [`AUTO_EVERY`] and queues an invite for each
+/// person due who is a contact (sent like any other invite).
+pub fn spawn_auto(
+    call: std::sync::mpsc::Sender<crate::call::Command>,
+    links: crate::rendezvous::Links,
+    contacts: crate::contact::Contacts,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut auto = Auto::default();
+        while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(AUTO_EVERY);
+            let (reply, rx) = std::sync::mpsc::channel();
+            if call.send(crate::call::Command::LiveCall { reply }).is_err() {
+                return;
+            }
+            let Ok(live) = rx.recv_timeout(std::time::Duration::from_secs(10)) else {
+                continue;
+            };
+            let Some(l) = live.as_ref() else { continue };
+            // No call link yet: try again later (the people stay due).
+            if links.link(&l.room).is_none() {
+                continue;
+            }
+            for person in auto.due(live.as_ref()) {
+                if contacts.get(&person).is_none() {
+                    continue;
+                }
+                let made = make(&links, &l.room, l.title.clone(), l.names.clone());
+                match made.and_then(|i| contacts.invite(&person, i, crate::wall_ms())) {
+                    Ok(()) => {
+                        tracing::info!(room = %l.room, call = %l.call, person = %person, "call started: trusted person invited")
+                    }
+                    Err(e) => {
+                        tracing::warn!(room = %l.room, person = %person, error = %e, "call started: trusted person not invited")
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// The live call as the host thread sees it, for [`Auto`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveCall {
+    /// The room's name.
+    pub room: String,
+    /// The call's id (its folder).
+    pub call: String,
+    /// Who is in it, by display name (empty: nobody, so not started).
+    pub names: Vec<String>,
+    /// The persons (ids) of the devices in it.
+    pub persons: Vec<String>,
+    /// The persons the room trusts (CONTEXT.md, Trusted Person).
+    pub trusted: Vec<String>,
+    /// The name the host machine gave the room, if any.
+    pub title: Option<String>,
+}
+
+/// Inviting a room's trusted people when its call starts (cast-ogcq).
+#[derive(Clone, Debug, Default)]
+pub struct Auto {
+    /// (room, call, person) already invited.
+    done: BTreeSet<(String, String, String)>,
+}
+
+impl Auto {
+    /// The persons to invite now, given the live call (if any): each
+    /// trusted person not in the call, once per call, once someone is in it.
+    /// Someone who joins counts as invited, so leaving and the call carrying
+    /// on does not invite them again.
+    pub fn due(&mut self, live: Option<&LiveCall>) -> Vec<String> {
+        let Some(l) = live.filter(|l| !l.names.is_empty() && !l.call.is_empty()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for p in &l.trusted {
+            let key = (l.room.clone(), l.call.clone(), p.clone());
+            if self.done.insert(key) && !l.persons.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +358,35 @@ mod tests {
             in_call: vec!["Ann".into()],
             title: None,
         }
+    }
+
+    #[test]
+    fn trusted_people_are_invited_once_when_a_call_starts() {
+        let mut auto = Auto::default();
+        let mut live = LiveCall {
+            room: "show".into(),
+            call: "c1".into(),
+            names: vec![],
+            persons: vec!["greg".into()],
+            trusted: vec!["greg".into(), "rachel".into(), "sam".into()],
+            title: None,
+        };
+        // Nobody in it yet (a sync-only delivery, the app idle): nothing.
+        assert!(auto.due(Some(&live)).is_empty());
+        assert!(auto.due(None).is_empty());
+        // Someone joins: those trusted and not there, once.
+        live.names = vec!["David".into(), "Greg".into()];
+        assert_eq!(auto.due(Some(&live)), vec!["rachel", "sam"]);
+        assert!(auto.due(Some(&live)).is_empty());
+        // Greg leaves and the call goes on: he was there, not invited again.
+        live.persons.clear();
+        assert!(auto.due(Some(&live)).is_empty());
+        // A person trusted mid-call is invited then.
+        live.trusted.push("eli".into());
+        assert_eq!(auto.due(Some(&live)), vec!["eli"]);
+        // The next call invites again.
+        live.call = "c2".into();
+        assert_eq!(auto.due(Some(&live)), vec!["greg", "rachel", "sam", "eli"]);
     }
 
     #[test]

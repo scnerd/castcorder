@@ -1325,6 +1325,12 @@ pub fn start(
             call_links.health.clone(),
             stop.clone(),
         ));
+        threads.push(invite::spawn_auto(
+            finisher.tx.clone(),
+            call_links.clone(),
+            contacts.clone(),
+            stop.clone(),
+        ));
         let registered = call_links.registered.clone();
         threads.push(rendezvous::spawn(
             cfg,
