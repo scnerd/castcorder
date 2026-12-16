@@ -827,6 +827,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "tracing",
+ "url",
 ]
 
 [[package]]

@@ -36,7 +36,7 @@ pub(super) const PHONE_WIDTH: f64 = 760.0;
 
 /// From this width the Transcript panel and People or Recordings fit side by
 /// side beside the stage (two 360 px panels).
-const TWO_PANELS_WIDTH: f64 = 1240.0;
+pub(super) const TWO_PANELS_WIDTH: f64 = 1240.0;
 
 pub(super) fn page_width() -> f64 {
     web_sys::window()
@@ -47,7 +47,7 @@ pub(super) fn page_width() -> f64 {
 
 /// Whether the Transcript panel is wanted: the person's choice, else open
 /// unless the page is a phone's (cast-2wqp).
-fn transcript_wanted(choice: Option<bool>, width: f64) -> bool {
+pub(super) fn transcript_wanted(choice: Option<bool>, width: f64) -> bool {
     choice.unwrap_or(width > PHONE_WIDTH)
 }
 

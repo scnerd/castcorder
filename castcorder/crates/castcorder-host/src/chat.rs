@@ -8,9 +8,11 @@
 //! when it rejoins; the message's nonce, per device, stops a resend of a
 //! message that did arrive from being said twice.
 //!
-//! The text is plain: the host drops control characters (newlines and tabs
-//! become spaces, bidirectional overrides go), trims it and keeps at most
-//! [`CHAT_MAX_CHARS`] characters. Pages show it as text, never as markup.
+//! The text is plain: the host drops control characters other than line
+//! breaks (tabs become spaces, bidirectional overrides go, at most one blank
+//! line in a row), trims it and keeps at most [`CHAT_MAX_CHARS`] characters.
+//! Pages never read it as HTML; they show the formatting people expect in a
+//! chat (links, `**bold**`; castcorder-client `chatfmt`) as elements.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
@@ -131,14 +133,17 @@ impl Chat {
     }
 }
 
-/// `raw` as a chat message: control characters dropped (line breaks and
-/// tabs become spaces), bidirectional overrides and isolates dropped, runs
-/// of spaces kept as typed, trimmed, at most [`CHAT_MAX_CHARS`] characters.
+/// `raw` as a chat message: control characters dropped except line breaks
+/// (tabs become spaces, `\r` goes, trailing spaces on a line go, at most
+/// one blank line in a row), bidirectional overrides and isolates dropped,
+/// runs of spaces kept as typed, trimmed, at most [`CHAT_MAX_CHARS`]
+/// characters.
 pub fn clean(raw: &str) -> String {
     let text: String = raw
         .chars()
         .filter_map(|c| match c {
-            '\n' | '\r' | '\t' => Some(' '),
+            '\n' => Some('\n'),
+            '\t' => Some(' '),
             c if c.is_control() => None,
             // Bidi embeddings, overrides and isolates: they can make a line
             // read as if someone else wrote part of it.
@@ -146,7 +151,16 @@ pub fn clean(raw: &str) -> String {
             c => Some(c),
         })
         .collect();
-    text.trim()
+    let mut lines: Vec<&str> = Vec::new();
+    for l in text.split('\n').map(str::trim_end) {
+        if l.is_empty() && lines.last().is_some_and(|p| p.is_empty()) {
+            continue;
+        }
+        lines.push(l);
+    }
+    lines
+        .join("\n")
+        .trim()
         .chars()
         .take(CHAT_MAX_CHARS)
         .collect::<String>()
@@ -225,8 +239,9 @@ mod tests {
     }
 
     #[test]
-    fn text_is_cleaned_to_one_plain_line() {
-        assert_eq!(clean("  hi\nthere\t!  "), "hi there !");
+    fn text_is_cleaned_to_plain_lines() {
+        assert_eq!(clean("  hi\r\nthere\t!  "), "hi\nthere !");
+        assert_eq!(clean("a  \n\n\n\n  b\n"), "a\n\n  b");
         assert_eq!(clean("a\u{0}b\u{7}c\u{1b}[31m"), "abc[31m");
         assert_eq!(clean("x\u{202e}gnp.exe\u{2066}y\u{2069}"), "xgnp.exey");
         assert_eq!(

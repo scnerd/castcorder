@@ -51,6 +51,8 @@ castcorder-link.workspace = true
 tracing.workspace = true
 # Beta versions (0.1.4-beta.N) against releases: the update track.
 semver = "1"
+# Which links a page may open in the system browser.
+url = "2"
 serde_json = { workspace = true, optional = true }
 tauri = { version = "2", optional = true, features = ["tray-icon"] }
 tauri-plugin-autostart = { version = "2", optional = true }
