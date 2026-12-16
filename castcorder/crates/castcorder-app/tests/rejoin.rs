@@ -433,3 +433,58 @@ fn a_room_is_renamed_and_archived_without_moving_anything() {
     host.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Deleting a call removes its whole folder and nothing else; nonsense is
+/// refused.
+#[test]
+fn a_deleted_call_is_gone_from_disk_and_the_list_and_the_others_stay() {
+    let root = std::env::temp_dir().join(format!("castcorder-app-delete-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
+    let mut c = Config::new(dist);
+    c.library = root.join("library");
+    c.room = "show".into();
+    c.open = true;
+    c.bind = std::net::Ipv4Addr::LOCALHOST.into();
+    c.https_port = 0;
+    c.http_port = 0;
+    c.udp_port = 0;
+    c.align = None;
+    let host = castcorder_host::start(c, |_| {}).unwrap();
+    let ids = || -> Vec<String> {
+        host.rooms()
+            .into_iter()
+            .find(|r| r.name == "show")
+            .map(|r| r.calls.into_iter().map(|c| c.id).collect())
+            .unwrap_or_default()
+    };
+    let first = host.choose_call("show", None).unwrap();
+    let second = host.choose_call("show", None).unwrap();
+    let take = root.join("library/show").join(&first).join("take01");
+    std::fs::create_dir_all(&take).unwrap();
+    std::fs::write(take.join("take01_a_mic.wav"), vec![0u8; 4096]).unwrap();
+    assert_eq!(ids().len(), 2);
+
+    assert!(host.delete_call("show", "2001-01-01").is_err());
+    assert!(host.delete_call("nowhere", &first).is_err());
+    assert!(host.delete_call("show", "../x").is_err());
+    assert!(take.exists(), "refusals delete nothing");
+
+    host.delete_call("show", &first).unwrap();
+    assert!(!root.join("library/show").join(&first).exists());
+    assert!(
+        root.join("library/show")
+            .join(&second)
+            .join("call.json")
+            .exists()
+    );
+    assert_eq!(ids(), [second]);
+    assert!(
+        root.join("library/show/room.json").exists(),
+        "the room stays"
+    );
+    host.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

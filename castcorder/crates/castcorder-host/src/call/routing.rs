@@ -515,6 +515,35 @@ impl<C: Clock + Clone> Call<C> {
         Ok(())
     }
 
+    /// The home's Delete of one call of `room`: its whole folder (takes,
+    /// aligned tracks, logs, chat, transcript), for good. Refused for the
+    /// call that is open (live, or the last one until another starts): its
+    /// libraries are in use. A device that still holds files of a deleted
+    /// call is refused them from then on and keeps them.
+    pub(super) fn delete_call(&mut self, room: &str, call: &str) -> Result<(), String> {
+        if !self.rooms.exists(room) {
+            return Err(format!("no room named {room}"));
+        }
+        let dir = self.rooms.room_dir(room).join(call);
+        if !rooms::is_call_id(call) || rooms::read_meta(&dir).is_none() {
+            return Err(format!("no call {call} in room {room}"));
+        }
+        if room == self.room_name && self.call_id.as_deref() == Some(call) {
+            return Err(if self.is_live() {
+                "this call is live: it cannot be deleted while someone is in it".into()
+            } else {
+                "this is the current call: it can be deleted once another call has started".into()
+            });
+        }
+        // Drop any library kept open for it (a sync-only connection's).
+        self.elsewhere.remove(&format!("{room}/{call}"));
+        let bytes = rooms::dir_size(&dir);
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("not deleted: {e}"))?;
+        info!(room = %room, call = %call, bytes, "call deleted by the host");
+        self.calls_dirty = true;
+        Ok(())
+    }
+
     /// Mark the open call active now.
     pub(super) fn touch_call(&mut self) {
         if let Some(dir) = &self.call_dir
