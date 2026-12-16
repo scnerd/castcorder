@@ -40,13 +40,21 @@ pub fn summary(total: usize, offline: usize) -> Option<String> {
             "{t} {} not here yet: {} until {} back online",
             plural(t),
             if t == 1 { "it waits" } else { "they wait" },
-            if o == 1 { "its device is" } else { "their devices are" },
+            if o == 1 {
+                "its device is"
+            } else {
+                "their devices are"
+            },
         )),
         (t, o) => Some(format!(
             "{t} {} not here yet: {o} {} until {} back online",
             plural(t),
             if o == 1 { "waits" } else { "wait" },
-            if o == 1 { "its device is" } else { "their devices are" },
+            if o == 1 {
+                "its device is"
+            } else {
+                "their devices are"
+            },
         )),
     }
 }
@@ -59,8 +67,14 @@ mod tests {
     fn each_recording_says_where_it_stands() {
         assert_eq!(label("receiving", 42), "receiving, 42% here");
         assert_eq!(label("queued", 0), "device connected, next in line");
-        assert_eq!(label("queued", 14), "14% here; device connected, next in line");
-        assert_eq!(label("offline", 0), "paused until their device is back online");
+        assert_eq!(
+            label("queued", 14),
+            "14% here; device connected, next in line"
+        );
+        assert_eq!(
+            label("offline", 0),
+            "paused until their device is back online"
+        );
         assert_eq!(
             label("offline", 13),
             "13% here; paused until their device is back online"
