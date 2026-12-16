@@ -142,6 +142,70 @@ pub fn flac_name(wav_name: &str) -> String {
     format!("{}.flac", wav_name.trim_end_matches(".wav"))
 }
 
+/// The name of the lossy FLAC beside a WAV track (`x.wav` -> `x.lossy.flac`):
+/// a float track whose samples are not all exact 24-bit values, held as the
+/// nearest 24-bit ones (within half a 24-bit step, about -144 dBFS). Never
+/// stands in for its WAV: only a lossless [`flac_name`] FLAC may.
+pub fn lossy_flac_name(wav_name: &str) -> String {
+    format!("{}.lossy.flac", wav_name.trim_end_matches(".wav"))
+}
+
+/// The FLAC that stands in for the WAV `wav_name` when the WAV is gone: its
+/// lossless one, else its lossy one (when only that exists).
+pub fn flac_beside<S: Storage>(storage: &S, wav_name: &str) -> String {
+    let lossless = flac_name(wav_name);
+    let lossy = lossy_flac_name(wav_name);
+    if !storage.exists(&lossless).unwrap_or(false) && storage.exists(&lossy).unwrap_or(false) {
+        lossy
+    } else {
+        lossless
+    }
+}
+
+/// Read the lossy FLAC back and check it holds the nearest 24-bit value of
+/// every sample of the WAV track (what [`wav_to_lossy_flac`] writes).
+pub fn verify_lossy_flac_of_wav<S: Storage>(
+    storage: &S,
+    wav_name: &str,
+    flac_name: &str,
+) -> Result<(), FlacError> {
+    let mut check = FlacCheck::start(
+        storage.open(wav_name)?,
+        storage.open(flac_name)?,
+        Floats::Nearest24,
+    )?;
+    while !check.step()? {}
+    Ok(())
+}
+
+/// Convert the float WAV track `wav_name` to the lossy FLAC `flac_name`
+/// ([`Floats::Nearest24`]), streaming, then read it back and check it holds
+/// the nearest 24-bit value of every sample. On failure no FLAC is left.
+pub fn wav_to_lossy_flac<S: Storage>(
+    storage: &S,
+    wav_name: &str,
+    flac_name: &str,
+) -> Result<FlacReport, FlacError> {
+    let run = || -> Result<FlacReport, FlacError> {
+        let mut conv = WavToFlac::start(
+            storage.open(wav_name)?,
+            storage.open(flac_name)?,
+            Floats::Nearest24,
+        )?;
+        let report = loop {
+            if let Some(r) = conv.step()? {
+                break r;
+            }
+        };
+        drop(conv);
+        verify_lossy_flac_of_wav(storage, wav_name, flac_name)?;
+        Ok(report)
+    };
+    run().inspect_err(|_| {
+        let _ = storage.remove(flac_name);
+    })
+}
+
 fn read_file<S: Storage>(storage: &S, name: &str) -> io::Result<Vec<u8>> {
     let mut f = storage.open(name)?;
     let mut buf = vec![0u8; f.len()? as usize];
@@ -183,7 +247,7 @@ pub fn track_info<S: Storage>(storage: &S, wav_name: &str) -> io::Result<(AudioF
             info.data_len_header.min(info.data_len_on_disk()) / info.format.frame_bytes() as u64;
         return Ok((info.format, frames));
     }
-    flac_info(&read_file(storage, &flac_name(wav_name))?)
+    flac_info(&read_file(storage, &flac_beside(storage, wav_name))?)
 }
 
 /// The format and little-endian sample bytes of the track `wav_name` (the WAV,
@@ -193,7 +257,7 @@ pub fn read_track<S: Storage>(storage: &S, wav_name: &str) -> io::Result<(AudioF
         let (info, data) = read_data(&mut storage.open(wav_name)?)?;
         return Ok((info.format, data));
     }
-    let bytes = read_file(storage, &flac_name(wav_name))?;
+    let bytes = read_file(storage, &flac_beside(storage, wav_name))?;
     let (format, _) = flac_info(&bytes)?;
     let mut reader = claxon::FlacReader::new(io::Cursor::new(&bytes[..]))
         .map_err(|e| invalid(format!("flac: {e}")))?;
@@ -670,7 +734,7 @@ impl<'a, S: Storage> TrackReader<'a, S> {
             let data_offset = info.data_offset;
             return Ok((info.format, frames, TrackSource::Wav { file, data_offset }));
         }
-        let reader = open_flac(storage.open(&flac_name(wav_name))?)?;
+        let reader = open_flac(storage.open(&flac_beside(storage, wav_name))?)?;
         let si = reader.streaminfo();
         Ok((
             flac_format(&si)?,

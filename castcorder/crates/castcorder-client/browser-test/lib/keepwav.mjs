@@ -91,7 +91,9 @@ export async function keepWavChecks() {
   check((await card.locator('.room-keep-wav').inputValue()) === 'drop', 'the room\x27s choice survives a reload');
   await home.close();
 
-  // A take in that room: P's float WAV cannot be FLAC exactly, so it stays.
+  // A take in that room: P's float WAV cannot be FLAC exactly, so it gets a
+  // lossy FLAC (cast-fnl) and, the room deleting WAVs, the WAV goes once it
+  // matches; the take still aligns.
   await P.click('#join');
   await waitFor(async () => P.isEnabled('#take-start'), 'P can start a take', 30000);
   await P.click('#take-start');
@@ -99,10 +101,9 @@ export async function keepWavChecks() {
   await P.click('#take-stop');
   const take = () => join(callDir(LIB, ROOM), 'take01');
   const files = () => (existsSync(take()) ? readdirSync(take()) : []);
-  await waitFor(async () => /kept as WAV wav=take01_P_mic\.wav/.test(ctx.host17Log) && ['wav', 'flac'].some((x) => existsSync(join(take(), 'aligned', 'take01_P_mic.' + x))),
-    'the host tried P\x27s track as FLAC and aligned the take', 90000);
+  await waitFor(async () => /WAV deleted/.test(ctx.host17Log) && ['wav', 'flac'].some((x) => existsSync(join(take(), 'aligned', 'take01_P_mic.' + x))),
+    'the host made P\x27s lossy FLAC, dropped the WAV and aligned the take', 90000);
   await sleep(1000);
-  check(files().includes('take01_P_mic.wav') && !files().includes('take01_P_mic.flac'),
-    'a WAV with no exact FLAC stays, even in a room that deletes WAVs: ' + files().join(' '));
-  check(!/WAV deleted/.test(ctx.host17Log), 'nothing was deleted');
+  check(files().includes('take01_P_mic.lossy.flac') && !files().includes('take01_P_mic.wav') && !files().includes('take01_P_mic.flac'),
+    'a float WAV with no exact FLAC becomes a lossy FLAC, and in a room that deletes WAVs the WAV goes: ' + files().join(' '));
 }

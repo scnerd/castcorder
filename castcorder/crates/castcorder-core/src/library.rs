@@ -49,6 +49,7 @@
 //! ([`Library::was_in`], [`Puller::offer_into`]). The check reads only that
 //! call's folder, never which call the device is in now.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 
@@ -60,7 +61,7 @@ use castcorder_transfer::wire::Msg;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
-use crate::sync::{SyncConfig, hex, is_original, sync_order};
+use crate::sync::{SyncConfig, hex, sync_order};
 
 /// The manifest file in each take directory.
 pub const MANIFEST: &str = "manifest.jsonl";
@@ -866,8 +867,15 @@ fn library_of<'a, S: Storage, L: Libraries<S>>(
     }
 }
 
-/// Calls sort oldest first: `2026-11-15` < `2026-11-15-2` < `2026-11-15-10`.
-fn call_order(call: &str) -> (String, u32) {
+/// Calls sort newest first, so the call people just recorded is usable before
+/// leftovers of older ones: `2026-11-15-10` < `2026-11-15-2` < `2026-11-15`
+/// (cast-fnl, David 2026-12-16: tonight's files waited behind a 12-09 take).
+fn call_order(call: &str) -> (Reverse<String>, Reverse<u32>) {
+    let (d, n) = call_date_n(call);
+    (Reverse(d), Reverse(n))
+}
+
+fn call_date_n(call: &str) -> (String, u32) {
     if let Some((date, n)) = call.rsplit_once('-')
         && date.len() == 10
         && !n.is_empty()
@@ -879,9 +887,16 @@ fn call_order(call: &str) -> (String, u32) {
 }
 
 /// The queue order: audio, video, logs; within each, originals whose FLAC
-/// copy is offered too last, then oldest call, then oldest take, then name
+/// copy is offered too last, then newest call, then oldest take, then name
 /// (see [`sync_order`]).
-type QueueKey = (u8, bool, (String, u32), u32, String, Option<String>);
+type QueueKey = (
+    u8,
+    bool,
+    (Reverse<String>, Reverse<u32>),
+    u32,
+    String,
+    Option<String>,
+);
 
 fn queue_key(call_id: &str, key: Option<&str>, offer: &TrackOffer) -> QueueKey {
     let (kind, original, take, name) = sync_order(offer);
@@ -896,6 +911,8 @@ fn queue_key(call_id: &str, key: Option<&str>, offer: &TrackOffer) -> QueueKey {
 }
 
 struct Pull<F: StorageFile> {
+    /// Where it stood in the queue: a better-ranked offer pauses it.
+    key: QueueKey,
     /// The call it files into (`None`: the open call).
     call: Option<String>,
     entry: ManifestEntry,
@@ -1108,6 +1125,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             let Some(offer) = self.queue.remove(&next) else {
                 break;
             };
+            let key = next.clone();
             let call = next.5;
             let take = offer.take;
             let Ok(lib) = library_of(libs, call.as_deref()) else {
@@ -1134,6 +1152,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
                     units = total, size = entry.offer.size, "sync start");
             }
             self.current = Some(Pull {
+                key,
                 call,
                 entry,
                 receiver,
@@ -1172,17 +1191,16 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
         {
             self.park_current(libs)?;
         }
-        // An original (the guest's WAV) gives way to a track that is not one,
-        // such as the FLAC copy that just arrived: it keeps what it received and
-        // resumes from there once it is back on top of the queue.
-        if self
-            .current
-            .as_ref()
-            .is_some_and(|c| is_original(&c.entry.offer))
+        // A transfer gives way to any offer that ranks before it: an original
+        // (the guest's WAV) to the FLAC copy that just arrived, an older
+        // call's leftovers to the call just recorded. It keeps what it
+        // received and resumes from there once it is back on top.
+        if let Some(c) = &self.current
             && self
                 .queue
                 .iter()
-                .any(|(_, o)| !self.held(o) && !is_original(o) && o.kind == SourceKind::Audio)
+                .find(|(_, o)| !self.held(o))
+                .is_some_and(|(k, _)| *k < c.key)
         {
             self.park_current(libs)?;
         }
