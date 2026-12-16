@@ -772,15 +772,6 @@ fn Call(ui: Ui) -> impl IntoView {
             ui.devices.open.set(false);
         }
     });
-    // This device's tracks not yet confirmed by the host.
-    let unsent = move || {
-        let delivered = ui.delivered.get();
-        ui.tracks
-            .get()
-            .iter()
-            .filter(|t| !delivered.contains(&t.name))
-            .count()
-    };
     // This device's video waits on a relayed connection (cast-btf): the host
     // does not pull video that way, and the track list holds audio only.
     let video_waiting = move || {
@@ -896,9 +887,6 @@ fn Call(ui: Ui) -> impl IntoView {
                         <button id="track-rollup" class="chip" class:warn=short title="Whose machines are recording this take"
                             on:click=move |_| ui.panel.set(Panel::People)>{text}</button>
                     })}
-                    <button class="chip" hidden=move || producer() || unsent() == 0
-                        on:click=move |_| ui.panel.set(Panel::Recordings)>
-                        {move || format!("Your recordings: {} not yet with the host", unsent())}</button>
                     <button id="video-waiting-chip" class="chip warn" hidden=move || producer() || !video_waiting()
                         title="Your video uploads once your connection is direct; audio uploads as usual"
                         on:click=move |_| ui.panel.set(Panel::Recordings)>
@@ -969,6 +957,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     {move || connection_note().map(|(head, more)| view! {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
+                    <recordings::SyncBanner ui=ui/>
                     <recordings::TakeToast ui=ui/>
                     <div class="stage">
                         <div class="tile" class:self-off=move || ui.camera_state.get() != "on"
@@ -1018,11 +1007,9 @@ fn Call(ui: Ui) -> impl IntoView {
                             <Show when=producer>
                                 <recordings::Recordings ui=ui/>
                             </Show>
-                            // The host machine's own page saves straight into the
-                            // call's folder: nothing of a guest's outbox to explain.
-                            <Show when=move || !ui.role.get().host_machine>
-                                <recordings::YourRecordings ui=ui/>
-                            </Show>
+                            // Every page's own tracks, the host machine's too: they
+                            // reach the host from this page's outbox like anyone's.
+                            <recordings::YourRecordings ui=ui/>
                         </div>
                         <details class="diag" hidden=move || panel() == Panel::Chat>
                             <summary>"Connection details"</summary>

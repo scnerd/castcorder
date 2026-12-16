@@ -269,3 +269,45 @@ pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
         </ul>
     }
 }
+
+/// The call view's banner while files are not yet with the host (David,
+/// 2026-12-16): this device's own, and for a producer everyone else's,
+/// in the main view rather than only in the Recordings panel.
+#[component]
+pub(super) fn SyncBanner(ui: Ui) -> impl IntoView {
+    let mine = move || {
+        let listed: Vec<(String, bool)> = ui
+            .tracks
+            .get()
+            .into_iter()
+            .map(|t| (t.name, t.recording))
+            .collect();
+        crate::syncbanner::mine(&rows(&listed, &ui.progress.get(), &ui.delivered.get()))
+    };
+    let others = move || {
+        if !ui.role.get().producer {
+            return Vec::new();
+        }
+        let me = ui.name.get();
+        ui.takes
+            .get()
+            .map(|s| crate::syncbanner::others(&s, me.trim()))
+            .unwrap_or_default()
+    };
+    let shown = move || mine().is_some() || !others().is_empty();
+    view! {
+        <div id="sync-banner" class="banner sync-banner" role="status" hidden=move || !shown()
+            data-mine=move || mine().map(|(n, _)| n.to_string()).unwrap_or_default()
+            data-others=move || others().len().to_string()>
+            <Icon name="alert" small=true/>
+            <span>
+                <span id="sync-banner-mine" hidden=move || mine().is_none()>
+                    {move || mine().map(|(n, p)| crate::syncbanner::mine_text(n, p)).unwrap_or_default()}</span>
+                " "
+                <span id="sync-banner-others" hidden=move || others().is_empty()>
+                    {move || crate::syncbanner::others_text(&others())}</span>
+            </span>
+            <button id="sync-banner-show" class="btn" on:click=move |_| ui.panel.set(Panel::Recordings)>"Show files"</button>
+        </div>
+    }
+}

@@ -43,9 +43,18 @@ fn in_live_call() -> bool {
     !off && !home::is_local_page() && with_engine(|e| e.participant.is_some() && !e.sync_only)
 }
 
+/// `window.__castcorderHoldUpload` is the tests' switch for holding this
+/// page's uploads: pulls are retried meanwhile, so clearing it lets them go on.
+fn upload_held() -> bool {
+    get(&window().into(), "__castcorderHoldUpload").as_bool() == Some(true)
+}
+
 /// How many more bytes may be sent on "data" now: its room, and while in a
 /// call, the pacer's.
 pub(super) fn send_room() -> f64 {
+    if upload_held() {
+        return 0.0;
+    }
     let room = data_room();
     if room > 0.0 && in_live_call() {
         // Less than a frame's worth is no room: the worker would send nothing
@@ -87,7 +96,7 @@ pub(super) fn reset_pacer() {
 
 /// Paced out of room while "data" itself has some: look again shortly.
 fn pull_again_soon() {
-    if data_room() > 0.0 && in_live_call() {
+    if data_room() > 0.0 && (in_live_call() || upload_held()) {
         let cb = wasm_bindgen::closure::Closure::once_into_js(pull_frames);
         let _ =
             window().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 100);
