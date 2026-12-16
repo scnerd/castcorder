@@ -341,13 +341,9 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             }
             ok
         })
-        // The home's "Report a bug" link opens GitHub in the system browser.
-        .on_new_window(|u, _| {
-            if !external::open_bug_report(u.as_str()) {
-                tracing::warn!(url = %u, "a page asked for a new window; refused");
-            }
-            tauri::webview::NewWindowResponse::Deny
-        })
+        // The home's "Report a bug" link and links in a call's chat open in
+        // the system browser, never in this window.
+        .on_new_window(|u, _| new_window(u))
         .title("Castcorder")
         .inner_size(1100.0, 760.0)
         .visible(!hidden)
@@ -708,6 +704,8 @@ fn call_window(app: &AppHandle, url: &str, visible: bool) {
             // another site either.
             nav.state::<Shell>().host.page_allowed(u.as_str())
         })
+        // Links in the call's chat open in the system browser.
+        .on_new_window(|u, _| new_window(u))
         .title("Castcorder call")
         .inner_size(1100.0, 760.0)
         .visible(visible)
@@ -715,6 +713,16 @@ fn call_window(app: &AppHandle, url: &str, visible: bool) {
     {
         tracing::warn!(error = %e, "no call window");
     }
+}
+
+/// A page asked for a new window (a link with `target="_blank"`): a web
+/// page or mail address opens in the system browser; the app opens no
+/// window of its own for it.
+fn new_window(u: tauri::Url) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    if !external::open_link(u.as_str()) {
+        tracing::warn!(url = %u, "a page asked for a new window; refused");
+    }
+    tauri::webview::NewWindowResponse::Deny
 }
 
 /// Let the call window reach this install's contacts from the project's own

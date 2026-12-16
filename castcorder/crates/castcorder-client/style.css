@@ -711,7 +711,16 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .chat-error { color: var(--warn); margin: 0; }
 .chat-error[hidden] { display: none; }
 .chat-form { display: flex; gap: 8px; }
-.chat-form input { flex: 1; min-width: 0; }
+.chat-form textarea { flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 8em; font: inherit; }
+.chat-line .said .b { font-weight: 700; }
+.chat-line .said .i { font-style: italic; }
+.chat-line .said .s { text-decoration: line-through; }
+.chat-line .said code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em;
+  background: var(--surface); padding: 0 3px; border-radius: 4px; }
+.chat-line .said pre { margin: 4px 0; padding: 6px 8px; background: var(--surface); border-radius: 6px; overflow-x: auto; white-space: pre; }
+.chat-line .said pre code { padding: 0; background: none; }
+.chat-line .said blockquote { margin: 2px 0; padding-left: 8px; border-left: 3px solid var(--muted); color: var(--muted); }
+.chat-line .said a.chat-link { color: var(--accent); text-decoration: underline; }
 .chat-toast span { flex: 1; overflow-wrap: anywhere; }
 
 /* Recordings still arriving after everyone left the call (the home's room card). */

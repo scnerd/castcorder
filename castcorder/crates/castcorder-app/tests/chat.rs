@@ -88,7 +88,10 @@ fn participants_chat_without_any_audio_and_latecomers_see_it() {
         (!l.is_empty()).then_some(l)
     });
     assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].text, "<img src=x onerror=alert(1)> lost your audio?");
+    assert_eq!(
+        got[0].text,
+        "<img src=x onerror=alert(1)>\nlost your audio?"
+    );
     assert_eq!((got[0].participant, got[0].name.as_str()), (bea.id, "Bea"));
     assert_eq!(got[0].seq, 0);
     // The sender is sent it too: that is how her page knows it is said.

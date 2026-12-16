@@ -24,6 +24,23 @@ pub fn merge(lines: &mut Vec<ChatLine>, new: Vec<ChatLine>, me: Option<u64>) -> 
     others
 }
 
+/// How long the banner for a new message stays, unless the pointer rests
+/// on it (the Chat button's badge keeps counting until the panel opens).
+pub const TOAST_MS: u64 = 8_000;
+
+/// How soon after joining the chat so far arrives (the host sends it right
+/// after the join): lines heard by then were said before this page joined.
+pub const BACKLOG_MS: f64 = 3_000.0;
+
+/// Whether the chat so far, arriving as this page joins, opens the Chat
+/// panel by itself: when someone else said something, the person has not
+/// picked a panel and none opens by itself for them (producers get People),
+/// and there is room beside the stage (not a phone, and the Transcript panel
+/// does not take the only place there is).
+pub fn open_on_join(from_others: usize, unpicked: bool, producer: bool, room_beside: bool) -> bool {
+    from_others > 0 && unpicked && !producer && room_beside
+}
+
 /// A message typed here, until the host answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
@@ -82,6 +99,17 @@ mod tests {
         assert_eq!(seqs, vec![0, 1, 2, 3]);
         // Not joined yet: everything is someone else's.
         assert_eq!(merge(&mut Vec::new(), vec![line(0, 1)], None), 1);
+    }
+
+    #[test]
+    fn the_chat_so_far_opens_the_panel_only_when_nothing_else_is_there() {
+        assert!(open_on_join(2, true, false, true));
+        // Nothing from anyone else, a panel picked, People open for a
+        // producer, or no room beside the stage: the badge and banner do.
+        assert!(!open_on_join(0, true, false, true));
+        assert!(!open_on_join(2, false, false, true));
+        assert!(!open_on_join(2, true, true, true));
+        assert!(!open_on_join(2, true, false, false));
     }
 
     #[test]
