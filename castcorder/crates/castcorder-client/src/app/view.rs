@@ -1277,6 +1277,7 @@ pub(super) fn App() -> impl IntoView {
     if let Err(e) = start_worker(ui) {
         ui.error("worker", &e);
     }
+    super::background::warn_before_unload(ui);
     devices::bind(ui);
     // Load the device key early: a key that cannot load is said before Join.
     spawn_local(async move {
