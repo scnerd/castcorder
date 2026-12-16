@@ -704,7 +704,7 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
                 warn!(track = %f.base, segment = s.segment, file = %s.file, "segment has no raw file here; left out");
                 continue;
             };
-            if !dir.exists(&file)? && !dir.exists(&castcorder_recorder::flac_name(&file))? {
+            if !dir.exists(&file)? && !dir.exists(&castcorder_recorder::flac_beside(dir, &file))? {
                 warn!(track = %f.base, file = %file, "raw file missing; segment left out");
                 continue;
             }

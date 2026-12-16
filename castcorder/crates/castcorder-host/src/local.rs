@@ -25,8 +25,8 @@ use castcorder_core::timing::{self, SUFFIX, TimingLine};
 use castcorder_port_disk::{Storage, StorageFile};
 use castcorder_protocol::TakeId;
 use castcorder_recorder::{
-    FlacError, flac_name, lossy_flac_name, recover, verify_flac_of_wav, wav_to_flac,
-    wav_to_lossy_flac,
+    FlacError, flac_beside, flac_name, lossy_flac_name, recover, verify_flac_of_wav,
+    verify_lossy_flac_of_wav, wav_to_flac, wav_to_lossy_flac,
 };
 use tracing::{error, info, warn};
 
@@ -104,8 +104,9 @@ fn who_of(wav: &str) -> (String, String) {
 }
 
 /// Convert each WAV to FLAC beside it and read the FLAC back from disk to
-/// verify it. Returns the WAVs whose FLAC is verified (float tracks that are
-/// not all 24-bit values, and failures, stay WAV-only, logged).
+/// verify it. Returns the WAVs whose FLAC is verified, lossless or lossy (a
+/// float track that is not all 24-bit values gets a lossy one; failures stay
+/// WAV-only, logged). The WAV policy decides whether those WAVs go.
 pub fn convert_verified<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
     let mut verified = Vec::new();
     for wav in wavs {
@@ -122,12 +123,13 @@ pub fn convert_verified<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
             },
             Err(FlacError::NotApplicable(m)) => {
                 // A float track that is not exact 24-bit: still saves disk
-                // as a lossy FLAC beside it (David, 2026-12-16). It never
-                // stands in for the WAV, so the WAV policy leaves the WAV.
+                // as a lossy FLAC beside it (David, 2026-12-16). With
+                // WAV copies off, that is enough for the WAV to go.
                 let lossy = lossy_flac_name(wav);
                 match wav_to_lossy_flac(dir, wav, &lossy) {
                     Ok(r) => {
-                        info!(wav = %wav, flac = %lossy, reason = %m, frames = r.frames, bytes = r.flac_bytes, "track converted to a lossy FLAC; the WAV is kept")
+                        info!(wav = %wav, flac = %lossy, reason = %m, frames = r.frames, bytes = r.flac_bytes, "track converted to a lossy FLAC");
+                        verified.push(wav.clone());
                     }
                     Err(e) => {
                         error!(wav = %wav, error = %e, "lossy FLAC conversion failed; the WAV is kept")
@@ -189,7 +191,7 @@ pub fn delete_wavs<S: Storage>(dir: &S, verified: &[String]) {
     for wav in verified {
         match dir.remove(wav).and_then(|()| dir.sync_dir()) {
             Ok(()) => {
-                info!(wav = %wav, flac = %flac_name(wav), "WAV deleted: its FLAC is verified and this room does not keep WAVs")
+                info!(wav = %wav, flac = %flac_beside(dir, wav), "WAV deleted: its FLAC is verified and this room does not keep WAVs")
             }
             Err(e) => warn!(wav = %wav, error = %e, "WAV not deleted"),
         }
@@ -253,18 +255,28 @@ fn drop_verified_wavs<S: Storage>(dir: &S) -> Vec<String> {
     };
     let mut gone = Vec::new();
     for wav in verified {
-        let flac = flac_name(&wav);
         let present = |f: &str| dir.exists(f).unwrap_or(true);
         if !dir.exists(&wav).unwrap_or(false)
             || present(&format!("{wav}.journal"))
             || present(&format!("{wav}.obao"))
-            || !dir.exists(&flac).unwrap_or(false)
         {
             continue;
         }
-        match verify_flac_of_wav(dir, &wav, &flac) {
+        // A lossless FLAC, else a lossy one (a float capture that is not
+        // exact 24-bit): the room asked for no WAVs, and the lossy FLAC is
+        // within half a 24-bit step of every sample.
+        let flac = flac_name(&wav);
+        let lossy = lossy_flac_name(&wav);
+        let checked = if dir.exists(&flac).unwrap_or(false) {
+            verify_flac_of_wav(dir, &wav, &flac).map_err(|e| (flac.clone(), e))
+        } else if dir.exists(&lossy).unwrap_or(false) {
+            verify_lossy_flac_of_wav(dir, &wav, &lossy).map_err(|e| (lossy.clone(), e))
+        } else {
+            continue;
+        };
+        match checked {
             Ok(()) => gone.push(wav),
-            Err(e) => {
+            Err((flac, e)) => {
                 warn!(wav = %wav, flac = %flac, error = %e, "FLAC does not match its WAV; the WAV is kept")
             }
         }
@@ -910,7 +922,7 @@ mod tests {
         // Float tracks (cast-4yhj): one of 16-bit values (a float device
         // fed by a 16-bit microphone) becomes a 24-bit FLAC, its WAV deleted,
         // and still aligns; one with a sample between 24-bit steps cannot be
-        // FLAC exactly, so its WAV must stay.
+        // FLAC exactly: it gets a lossy FLAC, and with WAVs off the WAV goes too.
         for flac in [true, false] {
             let root = temp(&format!("keep-f32-{flac}"));
             let mut lib = library(&root);
@@ -942,10 +954,9 @@ mod tests {
                 flac,
                 "a FLAC only of exact values"
             );
-            assert_eq!(
-                dir.exists("take01_host_mic.wav").unwrap(),
-                !flac,
-                "the WAV goes only after a verified FLAC"
+            assert!(
+                !dir.exists("take01_host_mic.wav").unwrap(),
+                "the WAV goes after a verified FLAC, lossy or not"
             );
             // Not exact: a lossy FLAC still saves disk, beside the WAV that
             // stays (David, 2026-12-16).
@@ -954,10 +965,8 @@ mod tests {
                 !flac,
                 "a lossy FLAC exactly when no lossless one is possible"
             );
-            if flac {
-                castcorder_align::align_take(&dir, &castcorder_align::AlignConfig::default())
-                    .expect("aligned from the FLAC");
-            }
+            castcorder_align::align_take(&dir, &castcorder_align::AlignConfig::default())
+                .expect("aligned from the FLAC");
             let _ = std::fs::remove_dir_all(root.root());
         }
 
