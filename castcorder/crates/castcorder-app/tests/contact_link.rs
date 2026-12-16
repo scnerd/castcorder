@@ -15,9 +15,15 @@
 //!   waits until he is back online.
 //! - The rendezvous is redeployed while Ann asks what they share: she still
 //!   hears once it is back within seconds (asked again, not "not reachable").
+//! - Ann's room trusts Bob's person: when someone joins her call, Bob is
+//!   invited by itself (cast-ogcq), once.
+
+mod part;
 
 use std::net::SocketAddr;
 use std::path::Path;
+
+use part::Part;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -82,6 +88,11 @@ fn rendezvous() -> Rv {
 }
 
 fn start(root: &Path, name: &str, rv: SocketAddr) -> Running {
+    start_with(root, name, rv, false)
+}
+
+/// [`start`], its rooms open (`--open`: guests need no producer present).
+fn start_with(root: &Path, name: &str, rv: SocketAddr, open: bool) -> Running {
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
@@ -93,6 +104,7 @@ fn start(root: &Path, name: &str, rv: SocketAddr) -> Running {
     c.http_port = 0;
     c.udp_port = 0;
     c.align = None;
+    c.open = open;
     c.rendezvous = Some(format!("http://{rv}"));
     c.presence = Timing {
         // Slow enough to stay inside the rendezvous's per-IP rate limit,
@@ -271,5 +283,64 @@ fn a_contact_install_back_within_seconds_still_answers() {
     a.stop();
     b.stop();
     rv.kill();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_rooms_trusted_people_are_invited_when_its_call_starts() {
+    let root = std::env::temp_dir().join(format!(
+        "castcorder-app-contact-link-auto-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let rv = rendezvous();
+    // Ann's room open, so Cy can start its call without her there.
+    let a = start_with(&root, "a", rv.addr, true);
+    let b = start(&root, "b", rv.addr);
+    a.set_person_names(Some("Ann"), Some("Desk")).unwrap();
+    b.set_person_names(Some("Bob"), Some("Laptop")).unwrap();
+    let bob = b.person().id;
+    wait("Ann's rendezvous link", || {
+        a.contact_code().unwrap().len() == 2
+    });
+    let links = a.contact_code().unwrap();
+    let lan = links.iter().find(|l| !l.contains("/v/")).unwrap();
+    b.add_contact(lan).unwrap();
+    wait("Bob to be added", || b.contacts().contacts.len() == 1);
+    wait("Ann to see Bob", || online(&a) == ["Laptop"]);
+    a.trust_person("show", &bob, true).unwrap();
+    wait("Ann's call link", || a.room_link("show").is_some());
+
+    // Nobody in Ann's call: nobody invited.
+    sleep(Duration::from_secs(3));
+    assert!(b.contacts().invites.is_empty(), "no call, no invite");
+
+    // Cy joins it: Bob hears, with who is in it, without Ann inviting him.
+    let mut cy = Part::join(&a, &[8; 32], None, "Cy");
+    let end = Instant::now() + Duration::from_secs(30);
+    while b.contacts().invites.is_empty() {
+        assert!(
+            Instant::now() < end,
+            "Bob was not invited when the call started"
+        );
+        cy.step();
+        sleep(Duration::from_millis(20));
+    }
+    let got = b.contacts().invites[0].clone();
+    assert_eq!((got.from.as_str(), got.room.as_str()), ("Ann", "show"));
+    assert_eq!(got.in_call, ["Cy"]);
+    assert_eq!(Some(got.link.clone()), a.room_link("show"));
+    // Once per call: dismissed, it does not come back while the call goes on.
+    b.dismiss_invite(got.id).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        cy.step();
+        sleep(Duration::from_millis(20));
+    }
+    assert!(b.contacts().invites.is_empty(), "invited once per call");
+
+    drop(cy);
+    a.stop();
+    b.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
