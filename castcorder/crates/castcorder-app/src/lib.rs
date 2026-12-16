@@ -8,7 +8,7 @@
 //! [`deeplink`] (map `castcorder://` to the https call link), [`remembered`]
 //! (the last call link, reopened hidden at start so its page syncs), [`track`]
 //! (stable or beta updates), [`autoupdate`] (when an update installs by
-//! itself) and the
+//! itself), [`notify`] (desktop notifications for invites) and the
 //! app's flags ([`AppArgs`]). The Tauri shell is the `castcorder-app` binary
 //! (feature `desktop`).
 
@@ -16,6 +16,7 @@ pub mod autoupdate;
 pub mod deeplink;
 pub mod external;
 pub mod host_control;
+pub mod notify;
 pub mod remembered;
 pub mod track;
 

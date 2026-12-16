@@ -198,10 +198,11 @@ fn an_old_calls_tracks_land_in_that_call_and_a_foreign_one_stays_on_the_device()
             (OLD.to_string(), "t-old-1-cam".to_string()),
         ]
     );
-    // Audio before video, oldest call and take first.
+    // Audio before video, newest call first (the call just recorded is
+    // usable before an older call's leftovers), oldest take first.
     assert_eq!(
         confirmed,
-        ["t-old-1-mic", "t-old-2-mic", "t-now-1-mic", "t-old-1-cam"]
+        ["t-now-1-mic", "t-old-1-mic", "t-old-2-mic", "t-old-1-cam"]
     );
 
     // A fresh host (as after a restart) finds each track verified, bit-exact,
@@ -375,4 +376,66 @@ fn take_times_survive_a_crash_and_a_torn_line() {
         lib.take_times(TakeId(2)).unwrap().length_us(),
         Some(10_000_000)
     );
+}
+
+/// An older call's track under way gives way to the call just recorded
+/// (cast-fnl: tonight's files sat behind a leftover of an earlier call), then
+/// resumes where it stopped.
+#[test]
+fn an_older_calls_transfer_yields_to_the_current_calls_track_and_resumes() {
+    let root = SimDisk::new(21).subdir("room").unwrap();
+    Library::open(&root, OLD, cfg())
+        .unwrap()
+        .admit(DEVICE)
+        .unwrap();
+    let mut open = Library::open(&root, NOW, cfg()).unwrap();
+    open.admit(DEVICE).unwrap();
+    let guest = SimDisk::new(22);
+    let mut outbox: GuestOutbox<SimFile> = GuestOutbox::new("host", cfg());
+    let mut add = |name: &str, take: u32, size: usize, seed: usize| {
+        let file = format!("{name}.wav");
+        let mut f = guest.open(&file).unwrap();
+        f.write_at(0, &data(seed, size)).unwrap();
+        f.sync().unwrap();
+        outbox
+            .add(
+                offer(name, take, SourceKind::Audio),
+                guest.open(&file).unwrap(),
+            )
+            .unwrap();
+    };
+    add("t-old-1-mic", 1, 900 * 1024, 1);
+    add("t-now-1-mic", 1, 100 * 1024, 2);
+    let (mut g, h) = mem_link(None, None);
+    let mut host = Host {
+        root: root.clone(),
+        open,
+        others: BTreeMap::new(),
+        puller: Puller::new(NOW, "Alice", h),
+    };
+    let pending = outbox.pending();
+    let old = pending.iter().find(|o| o.name == "t-old-1-mic").unwrap();
+    host.offer(OLD, old).unwrap();
+
+    // The old call's track is under way before tonight's is offered.
+    let mut confirmed: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        for c in outbox.pump(&mut g, MAX_BUFFERED).unwrap() {
+            confirmed.push(c.name);
+        }
+        host.poll();
+    }
+    assert!(confirmed.is_empty(), "the old track is still under way");
+    let now = pending.iter().find(|o| o.name == "t-now-1-mic").unwrap();
+    host.offer(NOW, now).unwrap();
+    for _ in 0..40_000 {
+        for c in outbox.pump(&mut g, MAX_BUFFERED).unwrap() {
+            confirmed.push(c.name);
+        }
+        host.poll();
+        if confirmed.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(confirmed, ["t-now-1-mic", "t-old-1-mic"]);
 }

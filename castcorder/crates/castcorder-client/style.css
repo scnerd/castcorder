@@ -732,3 +732,10 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .tile:hover .tile-pin, .tile-pin:focus-visible, .tile.pinned .tile-pin { opacity: 1; }
 .tile .tile-relay { right: 70px; }
 @media (max-width: 760px) { .tile-pin { display: none; } .tile .tile-relay { right: 10px; } }
+
+/* The call's Invite popover: contacts to ping (cast-ogcq). */
+.invite-contacts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.invite-contacts[hidden] { display: none; }
+.invite-contact-list { max-height: 240px; overflow-y: auto; }
+.invite-contact-row { display: flex; gap: 8px; align-items: center; }
+.invite-contact-row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }

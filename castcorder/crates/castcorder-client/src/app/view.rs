@@ -930,6 +930,10 @@ fn Call(ui: Ui) -> impl IntoView {
                             <div class="popover invite-pop" hidden=move || !invite_open.get()>
                                 <LinkBar ui=ui id="call-link-top"/>
                                 <span class="small muted">"Anyone with this link can ask to join."</span>
+                                <Show when=move || ui.role.get().host_machine>
+                                    <super::person::InviteContacts open=invite_open
+                                        room=leptos::prelude::Signal::derive(move || ui.call_ref.get().map(|c| c.room).unwrap_or_else(|| ui.room_name.get()))/>
+                                </Show>
                             </div>
                         </div>
                         <button class="btn" id="open-people" aria-pressed=move || pressed(Panel::People) on:click=move |_| toggle(Panel::People)>
@@ -1277,6 +1281,7 @@ pub(super) fn App() -> impl IntoView {
     if let Err(e) = start_worker(ui) {
         ui.error("worker", &e);
     }
+    super::background::warn_before_unload(ui);
     devices::bind(ui);
     // Load the device key early: a key that cannot load is said before Join.
     spawn_local(async move {

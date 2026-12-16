@@ -97,6 +97,7 @@ fn main() {
     let app = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -496,7 +497,8 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
     // Poll the host once a second; touch the OS only when something changed.
     std::thread::spawn(move || {
         let mut last = None;
-        let mut invites = (0, None);
+        let mut invites: Vec<castcorder_host::invite::Incoming> = Vec::new();
+        let mut notified: Vec<u64> = Vec::new();
         let mut listed: Vec<TrayRoom> = Vec::new();
         let mut tick = 0u32;
         loop {
@@ -513,11 +515,20 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
                     listed = rooms;
                 }
             }
-            // An invite from a contact brings the home (which shows it with
-            // Join and Dismiss) to the front, and the tray says so.
+            // An invite from a contact shows as a desktop notification
+            // (cast-ogcq) and brings the home (which shows it with Join and
+            // Dismiss) to the front, and the tray says so.
             let now = app.state::<Shell>().host.invites().unwrap_or_default();
             let changed = now != invites;
-            if now.0 > invites.0 {
+            let fresh = castcorder_app::notify::fresh(&now, &mut notified);
+            for i in &fresh {
+                let (title, body) = castcorder_app::notify::invite(i);
+                use tauri_plugin_notification::NotificationExt;
+                if let Err(e) = app.notification().builder().title(title).body(body).show() {
+                    tracing::warn!(error = %e, "invite notification not shown");
+                }
+            }
+            if !fresh.is_empty() {
                 show(&app, MAIN);
             }
             invites = now;
@@ -528,8 +539,13 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
                 continue;
             }
             last = Some(live);
-            let text = match &invites.1 {
-                Some(invite) => format!("{}; {invite}", tray_text(&live)),
+            let newest = invites.iter().max_by_key(|i| i.at_ms);
+            let text = match newest {
+                Some(invite) => format!(
+                    "{}; {}",
+                    tray_text(&live),
+                    castcorder_app::notify::tray_line(invite)
+                ),
                 None => tray_text(&live),
             };
             let _ = status_item.set_text(&text);

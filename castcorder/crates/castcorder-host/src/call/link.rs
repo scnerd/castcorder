@@ -140,6 +140,31 @@ impl<C: Clock + Clone> Call<C> {
         names
     }
 
+    /// The live call: who is in it (names and persons) and whom its room
+    /// trusts; `None` when no call is live.
+    pub(super) fn live_call(&self) -> Option<crate::invite::LiveCall> {
+        if !self.is_live() {
+            return None;
+        }
+        let room = self.room_name.clone();
+        let persons = self
+            .rpc
+            .keys()
+            .filter_map(|g| self.room.joined_person(g.0)?.0.map(str::to_string))
+            .collect();
+        let (trusted, title) = self.judge(&room, |r| {
+            (r.trusted_persons(), r.title().map(str::to_string))
+        });
+        Some(crate::invite::LiveCall {
+            names: self.in_call(&room),
+            call: self.call_id.clone().unwrap_or_default(),
+            room,
+            persons,
+            trusted,
+            title,
+        })
+    }
+
     /// The rooms the contact install `device` of `person` shares with this
     /// install: those the install was in (and not kicked from), and those
     /// that trust its whole person. The room's call link only where it is
