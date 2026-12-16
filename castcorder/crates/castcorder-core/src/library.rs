@@ -8,14 +8,20 @@
 //!                                                  take 0; manifest.jsonl beside it)
 //! <library>/<call>/takeNN/manifest.jsonl          the take's manifest
 //! <library>/<call>/takeNN/times.jsonl             when the take started and stopped
-//! <library>/<call>/takeNN/takeNN_<who>_<src>.wav  a track, received in place
-//!                         ... .wav.obao, .wav.journal   while it is incomplete
+//! <library>/<call>/takeNN/takeNN_<who>_<src>.wav  a track, once every byte is verified
+//!                         ... .wav.partial, .wav.obao, .wav.journal
+//!                                                 while it is still arriving
 //! <library>/<call>/takeNN/aligned/                aligned tracks and marker exports
 //!                                                 (castcorder-align; never in the manifest)
 //! ```
 //!
-//! The manifest is an append-only log of JSON lines (the disk port has no
-//! rename, so nothing is ever replaced): `Offered` when a guest first offers a
+//! A track still arriving is never under its final name (2026-12-16:
+//! a host WAV pre-sized to the whole take and mostly zeros opened in an
+//! editor as a finished recording with the audio missing). Its bytes go to
+//! `<file>.partial`, which is renamed to `<file>` only after `Verified`.
+//!
+//! The manifest is an append-only log of JSON lines (nothing in it is ever
+//! replaced): `Offered` when a guest first offers a
 //! track (its final file name is chosen once, here), `Verified` when every
 //! byte is on disk and matches the offered root. An item is identified by
 //! (device, name) within its take (logs: within `logs`); the root is its
@@ -32,8 +38,14 @@
 //!    the guest can be told anything.
 //! 3. When the receiver verified the whole file, `Verified` is appended and
 //!    synced, and only then is the DONE sent that lets the guest delete.
-//! 4. The receiver is dropped, the outboard and journal removed, the directory
-//!    synced. A crash between 3 and 4 leaves them behind; loading removes them.
+//! 4. The receiver is dropped, `<file>.partial` renamed to `<file>`, the
+//!    outboard and journal removed, the directory synced. A crash between 3
+//!    and 4 leaves them behind; loading renames and removes them.
+//!
+//! Loading also moves a track that an older version received in place (an
+//! unverified entry whose bytes are under its final name) to its
+//! `.partial` name, so the transfer resumes there and nothing unfinished
+//! keeps the final name.
 //!
 //! A track is never reopened for receiving once `Verified`: a re-offer is
 //! answered with DONE straight away (opening a receiver over a file without
@@ -296,6 +308,15 @@ fn sidecars(file: &str) -> [String; 2] {
     [format!("{file}.obao"), format!("{file}.journal")]
 }
 
+/// Where a track's bytes are while it is still arriving: never its final
+/// name, so no player, editor or folder view takes it for a finished file.
+pub fn partial_name(file: &str) -> String {
+    format!("{file}.{PARTIAL_EXT}")
+}
+
+/// The extension of a track still arriving ([`partial_name`]).
+pub const PARTIAL_EXT: &str = "partial";
+
 /// The largest track a device may offer (bytes). Four hours of 4K video is
 /// well under it; it keeps a made-up size from sizing allocations.
 pub const MAX_TRACK_BYTES: u64 = 256 << 30;
@@ -481,17 +502,37 @@ impl<S: Storage> Library<S> {
             log.set_len(valid as u64)?;
             log.sync()?;
         }
-        // A crash after Verified but before the cleanup leaves sidecars behind.
-        let mut removed = false;
-        for e in entries.values().filter(|e| e.verified) {
-            for s in sidecars(&e.file) {
-                if dir.exists(&s)? {
-                    dir.remove(&s)?;
-                    removed = true;
+        let mut changed = false;
+        for e in entries.values() {
+            let partial = partial_name(&e.file);
+            if e.verified {
+                // A crash after Verified but before the cleanup leaves the
+                // partial name and the sidecars behind.
+                if dir.exists(&partial)? {
+                    if dir.exists(&e.file)? {
+                        warn!(call = %self.call, take = take.0, track = %e.file,
+                            "verified track has both its final and its partial file; the partial one is left alone");
+                    } else {
+                        dir.rename(&partial, &e.file)?;
+                        changed = true;
+                    }
                 }
+                for s in sidecars(&e.file) {
+                    if dir.exists(&s)? {
+                        dir.remove(&s)?;
+                        changed = true;
+                    }
+                }
+            } else if dir.exists(&e.file)? && !dir.exists(&partial)? {
+                // Received in place by an older version: unfinished bytes
+                // under the final name. Resume under the partial name.
+                dir.rename(&e.file, &partial)?;
+                changed = true;
+                info!(call = %self.call, take = take.0, track = %e.file,
+                    "track still arriving moved to its .partial name");
             }
         }
-        if removed {
+        if changed {
             dir.sync_dir()?;
         }
         let times = if dir.exists(TIMES)? {
@@ -582,6 +623,7 @@ impl<S: Storage> Library<S> {
             };
             let taken = t.entries.values().any(|e| e.file == f)
                 || t.dir.exists(&f)?
+                || t.dir.exists(&partial_name(&f)).unwrap_or(true)
                 || sidecars(&f).iter().any(|s| t.dir.exists(s).unwrap_or(true));
             if !taken {
                 break f;
@@ -733,7 +775,9 @@ impl<S: Storage> Library<S> {
         Ok(v)
     }
 
-    /// Open (or resume) receiving an offered, unverified track into its final name.
+    /// Open (or resume) receiving an offered, unverified track into its
+    /// partial name ([`partial_name`]); [`Library::finish`] gives it its
+    /// final name once verified.
     pub fn open_receiver(
         &mut self,
         take: TakeId,
@@ -754,7 +798,7 @@ impl<S: Storage> Library<S> {
         }
         let [ob, journal] = sidecars(&e.file);
         let stores = ReceiverStores {
-            data: t.dir.open(&e.file)?,
+            data: t.dir.open(&partial_name(&e.file))?,
             outboard: t.dir.open(&ob)?,
             journal: t.dir.open(&journal)?,
         };
@@ -788,12 +832,23 @@ impl<S: Storage> Library<S> {
         t.append(&rec)
     }
 
-    /// Remove a verified track's transfer state (drop its receiver first).
+    /// Give a verified track its final name and remove its transfer state
+    /// (drop its receiver first).
     pub fn finish(&mut self, take: TakeId, device: &str, name: &str) -> io::Result<()> {
         let t = self.take(take)?;
         let Some(e) = t.entries.get(&(device.to_string(), name.to_string())) else {
             return Err(io::ErrorKind::NotFound.into());
         };
+        if !e.verified {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "track is not verified; it keeps its partial name",
+            ));
+        }
+        let partial = partial_name(&e.file);
+        if t.dir.exists(&partial)? {
+            t.dir.rename(&partial, &e.file)?;
+        }
         for s in sidecars(&e.file) {
             if t.dir.exists(&s)? {
                 t.dir.remove(&s)?;
