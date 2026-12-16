@@ -7,6 +7,11 @@
 //!   this host (`outbox {call, legacy}` with the host's scope, so every item
 //!   recorded in a call names it). Items from before rooms name no call and
 //!   wait for a join.
+//! - On the host machine that includes the home (2026-12-16): its scope is
+//!   the host's own `/offer`, the same as its room pages'. Going back to the
+//!   rooms after Leave (or the app restarting onto its home) used to stop
+//!   the host machine's own upload until a room page was opened again; now
+//!   it goes on as long as the app runs.
 //! - With something to deliver, it connects with the call connection's code
 //!   ([`connect`]) in sync-only mode: data channels only, no microphone or
 //!   camera, no Join; the offer says `sync_only` and the host admits it by
@@ -30,10 +35,9 @@ thread_local! {
 }
 
 /// The storage worker is ready: a page opened without joining delivers what
-/// its outbox holds for this host (the home page has no host scope of its
-/// own, so not there).
+/// its outbox holds for this host, the host machine's home included.
 pub(super) fn worker_ready(ui: Ui) {
-    if home::is_home_page() || ui.joined.get_untracked() {
+    if ui.joined.get_untracked() {
         return;
     }
     // A join started meanwhile wins: never start under a join in flight.
@@ -249,3 +253,33 @@ fn tick(ui: Ui, epoch: u32) {
 
 /// How often an idle background sync lists the outbox again.
 const RELIST_SECONDS: u32 = 10;
+
+/// A browser page still sending recordings asks before it closes or goes
+/// elsewhere (2026-12-16): in a plain browser nothing else of this device
+/// is left running to finish them. Not the host machine's own pages (its
+/// home goes on sending) nor the app's call window (closing it hides it;
+/// it goes on sending from the tray).
+pub(super) fn warn_before_unload(ui: Ui) {
+    if home::is_local_page() || super::contact_offer::bridge().is_some() {
+        return;
+    }
+    let cb = Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(
+        move |ev: web_sys::BeforeUnloadEvent| {
+            let left = ui.sync_left.get_untracked();
+            if left > 0 {
+                info!(
+                    left,
+                    "page closing with recordings still to send; asked first"
+                );
+                ev.prevent_default();
+                ev.set_return_value(UNLOAD_WARNING);
+            }
+        },
+    );
+    let _ = window().add_event_listener_with_callback("beforeunload", cb.as_ref().unchecked_ref());
+    cb.forget();
+}
+
+/// What a browser may show when a page with recordings still to send closes
+/// (most show their own words instead).
+const UNLOAD_WARNING: &str = "Your recordings are still being sent to the host. Closing this page pauses them until you open it again in this browser.";
