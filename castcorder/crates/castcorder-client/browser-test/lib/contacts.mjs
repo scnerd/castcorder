@@ -185,7 +185,9 @@ export async function contactsChecks({ HTTP, rendezvous }) {
   await waitFor(async () => (await card.locator('.invite-contact[data-person="' + bob.id + '"] .invite-state').textContent()) === 'Invited',
     'contacts: the room card says Bob is invited', 15000);
   await call(HTTP2, '/contacts/invite/dismiss', { id: invited.id });
-  check((await call(HTTP2, '/contacts')).invites.length === 0, 'contacts: Bob dismissed the invite');
+  // By id: the room trusts Bob, so its call starting can also invite him
+  // on its own (cast-ogcq) and that invite may land just after this one.
+  check(!(await call(HTTP2, '/contacts')).invites.some(i => i.id === invited.id), 'contacts: Bob dismissed the invite');
   // And from Contacts: Bob's row's Invite, then the room in his pane.
   await page.click('#nav-contacts');
   await page.click('#contact-list li .invite-contact');

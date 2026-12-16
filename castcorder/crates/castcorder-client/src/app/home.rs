@@ -28,16 +28,22 @@ struct HomeCall {
     archived: bool,
 }
 
-/// One recording still arriving from a guest's device, as `GET /rooms` says.
+/// One recording the host still expects (offered, not yet whole), in any
+/// call of the room, as `GET /rooms` says.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 struct HomeIncoming {
+    #[serde(default)]
+    call: String,
     take: u32,
     participant: String,
     #[serde(default)]
     file: String,
-    /// 0 to 99 while it arrives; none while it is only offered.
+    /// How much is on the host, 0 to 99.
     #[serde(default)]
-    percent: Option<u8>,
+    percent: u8,
+    /// `receiving`, `queued` (device connected) or `offline`.
+    #[serde(default)]
+    state: String,
 }
 
 /// One room, as `GET /rooms` says.
@@ -677,6 +683,20 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                                 on:click=move |_| save_first_name()>"Save"</button>
                         </div>
                     </div>
+                    {move || {
+                        // Every recording the host still expects, in any room
+                        // or call: obvious on arrival, not only on its room's card.
+                        let all: Vec<HomeIncoming> = data.with(|d| d.rooms.iter().flat_map(|r| r.incoming.clone()).collect());
+                        let offline = all.iter().filter(|t| crate::incoming::key(&t.state) == "offline").count();
+                        crate::incoming::summary(all.len(), offline).map(|line| view! {
+                            <div id="still-to-arrive" class="room-card still-to-arrive" role="status" hidden=move || place.get() != Place::Rooms>
+                                <div class="room-head">
+                                    <div class="room-title"><h2>{line}</h2></div>
+                                    <span class="small muted room-line">"Each room below lists them, with how much is here."</span>
+                                </div>
+                            </div>
+                        })
+                    }}
                     <ul id="invites" class="list" hidden=move || invites.get().invites.is_empty()>
                         <For each=move || invites.get().invites key=|i| i.id let:i>
                             {
@@ -955,18 +975,16 @@ fn room_card(
                     let rows = r.incoming.clone();
                     view! {
                         <div class="room-incoming" role="status">
-                            <h3>"Recordings arriving"</h3>
+                            <h3>"Still to arrive"</h3>
+                            <p class="small muted">"These recordings are safe on each person's device. Each finishes by itself while Castcorder (or the call page) is open on both ends."</p>
                             <ul>
                                 {rows.into_iter().map(|t| {
-                                    let pct = t.percent.unwrap_or(0);
-                                    let label = match t.percent {
-                                        Some(p) => format!("{p}%"),
-                                        None => "waiting for their device".to_string(),
-                                    };
+                                    let label = crate::incoming::label(&t.state, t.percent);
+                                    let key = crate::incoming::key(&t.state);
                                     view! {
-                                        <li class="incoming-track" data-take=t.take title=t.file.clone()>
-                                            <span class="incoming-who">{format!("Take {} - {}", t.take, t.participant)}</span>
-                                            <progress max="100" value=pct></progress>
+                                        <li class="incoming-track" data-take=t.take data-call=t.call.clone() data-state=key title=t.file.clone()>
+                                            <span class="incoming-who">{format!("{} - take {} - {}", t.call, t.take, t.participant)}</span>
+                                            <progress max="100" value=t.percent></progress>
                                             <span class="incoming-pct">{label}</span>
                                         </li>
                                     }

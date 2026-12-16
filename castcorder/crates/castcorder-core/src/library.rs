@@ -271,6 +271,61 @@ pub fn hash_local_item<S: Storage>(
 }
 
 /// The directory of a take; take 0 (logs) is `logs`.
+/// A track of a take that is offered but not yet whole on the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    /// Its manifest entry.
+    pub entry: ManifestEntry,
+    /// Transfer units the host holds, verified (from its journal).
+    pub have: u64,
+    /// Transfer units in the whole track.
+    pub total: u64,
+}
+
+/// Every media track of the take folder `dir` that its manifest offers and
+/// does not hold verified, with how much of it is on disk: what the host
+/// still expects (2026-12-16: the host's home showed nothing of three
+/// half-received tracks once the call had closed). Reads only; a torn
+/// manifest tail is ignored, not truncated. Logs are left out.
+pub fn unfinished<S: Storage>(dir: &S, cfg: SyncConfig) -> io::Result<Vec<Unfinished>> {
+    if !dir.exists(MANIFEST)? {
+        return Ok(Vec::new());
+    }
+    let mut f = dir.open(MANIFEST)?;
+    let mut buf = vec![0u8; f.len()? as usize];
+    castcorder_transfer::io::read_exact_at(&mut f, 0, &mut buf)?;
+    let (entries, _) = parse_manifest(&buf);
+    let mut out = Vec::new();
+    for e in entries.into_values() {
+        if e.verified || e.offer.kind == SourceKind::Log {
+            continue;
+        }
+        let geo = cfg.geometry(e.offer.size);
+        let total = geo.n_units();
+        let [_, journal] = sidecars(&e.file);
+        let have = if dir.exists(&journal)? {
+            let header = castcorder_transfer::journal::JournalHeader {
+                root: e.offer.root,
+                size: geo.size,
+                block_log: geo.block_log,
+                unit_log: geo.unit_log,
+            };
+            let mut j = dir.open(&journal)?;
+            castcorder_transfer::journal::load(&mut j, &header, total)?
+                .map_or(0, |l| l.have.iter().filter(|h| **h).count() as u64)
+        } else {
+            0
+        };
+        out.push(Unfinished {
+            entry: e,
+            have,
+            total,
+        });
+    }
+    out.sort_by(|a, b| a.entry.file.cmp(&b.entry.file));
+    Ok(out)
+}
+
 fn take_dir_name(take: TakeId) -> String {
     if take.0 == 0 {
         "logs".into()

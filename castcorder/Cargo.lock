@@ -898,6 +898,7 @@ dependencies = [
  "castcorder-protocol",
  "castcorder-recorder",
  "castcorder-transcribe",
+ "castcorder-transfer",
  "castcorder-transport",
  "ctrlc",
  "getrandom 0.4.3",

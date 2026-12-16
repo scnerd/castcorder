@@ -5,7 +5,7 @@
 //! A track an older version received in place moves to `.partial` when the
 //! library loads, and resumes there.
 
-use castcorder_core::library::{Library, Puller, partial_name};
+use castcorder_core::library::{Library, Puller, partial_name, unfinished};
 use castcorder_core::outbox::GuestOutbox;
 use castcorder_core::sync::SyncConfig;
 use castcorder_port_disk::{SimDisk, Storage, StorageFile};
@@ -102,6 +102,13 @@ fn a_track_cut_off_midway_has_no_final_name_until_it_is_whole() {
         e.file
     };
     let dir = root.subdir(CALL).unwrap().subdir("take01").unwrap();
+    // What the host's home shows as still to arrive: this track, part held.
+    let left = unfinished(&dir, cfg()).unwrap();
+    assert_eq!(left.len(), 1, "one track still expected: {left:?}");
+    assert!(
+        left[0].entry.file == file && left[0].have >= 8 && left[0].have < left[0].total,
+        "with how much of it is here: {left:?}"
+    );
     assert!(
         !dir.exists(&file).unwrap(),
         "a track still arriving must not be under its final name {file}"
@@ -135,6 +142,10 @@ fn a_track_cut_off_midway_has_no_final_name_until_it_is_whole() {
     );
     assert!(!dir.exists(&format!("{file}.journal")).unwrap());
     assert!(!dir.exists(&format!("{file}.obao")).unwrap());
+    assert!(
+        unfinished(&dir, cfg()).unwrap().is_empty(),
+        "nothing still expected"
+    );
 }
 
 #[test]
