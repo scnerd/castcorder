@@ -1110,6 +1110,8 @@ fn room_card(
                     <ul class="list calls">
                         {calls.clone().into_iter().map(|c| {
                             let (room_a, room_b, room_c, id_a, id_b, id_c) = (r.name.clone(), r.name.clone(), r.name.clone(), c.id.clone(), c.id.clone(), c.id.clone());
+                            let (room_d, id_d) = (r.name.clone(), c.id.clone());
+                            let asking = RwSignal::new(false);
                             let next = current.as_deref() == Some(c.id.as_str());
                             let clive = c.live;
                             let is_archived = c.archived;
@@ -1133,6 +1135,18 @@ fn room_card(
                                                 if is_archived { "Call restored to the list." } else { "Call archived: its recordings stay on disk." })>
                                             {if is_archived { "Unarchive" } else { "Archive" }}
                                         </button>
+                                        <button class="btn tiny outline delete-call" disabled=clive hidden=move || asking.get()
+                                            title="Delete this call's recordings from this computer for good"
+                                            on:click=move |_| asking.set(true)>"Delete..."</button>
+                                        <span class="delete-call-confirm" role="alertdialog" hidden=move || !asking.get()>
+                                            <span class="small">"Delete every recording of this call from this computer? This cannot be undone."</span>
+                                            <button class="btn tiny cancel-delete-call" on:click=move |_| asking.set(false)>"Cancel"</button>
+                                            <button class="btn tiny danger confirm-delete-call"
+                                                on:click=move |_| {
+                                                    asking.set(false);
+                                                    act("/rooms/delete", serde_json::json!({ "room": room_d.clone(), "call": id_d.clone() }), "Call deleted.");
+                                                }>"Delete forever"</button>
+                                        </span>
                                     </span>
                                 </li>
                             }

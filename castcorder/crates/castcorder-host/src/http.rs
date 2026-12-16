@@ -1149,7 +1149,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             "POST",
             "/native/join" | "/native/leave" | "/native/mute" | "/native/switch" | "/native/backup"
             | "/rooms" | "/rooms/link" | "/rooms/call" | "/rooms/archive" | "/rooms/rename"
-            | "/rooms/keep-wav"
+            | "/rooms/delete" | "/rooms/keep-wav"
             | "/person" | "/person/code" | "/person/decide" | "/person/join" | "/person/revoke"
             | "/person/leave",
         ) if !native_allowed(req, producer) => text(
@@ -1291,7 +1291,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
         (
             "POST",
             "/rooms" | "/rooms/link" | "/rooms/call" | "/rooms/archive" | "/rooms/rename"
-            | "/rooms/keep-wav",
+            | "/rooms/delete" | "/rooms/keep-wav",
         ) => {
             let r = match serde_json::from_slice::<HomeRequest>(&req.body) {
                 Ok(r) => r,
@@ -1329,6 +1329,12 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     title: None,
                     archived: None,
                     keep_wav: Some(r.keep_wav),
+                    reply,
+                })
+                .map(|a| a.map(|()| serde_json::json!({}))),
+                "/rooms/delete" => ask(app, |reply| Command::DeleteCall {
+                    room: r.room.unwrap_or_default(),
+                    call: r.call.unwrap_or_default(),
                     reply,
                 })
                 .map(|a| a.map(|()| serde_json::json!({}))),

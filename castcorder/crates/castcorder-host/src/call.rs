@@ -182,6 +182,15 @@ pub enum Command {
         /// Whether it was done, or why not.
         reply: mpsc::Sender<Result<(), String>>,
     },
+    /// Delete a past call's recordings for good (the host machine's home).
+    DeleteCall {
+        /// The room.
+        room: String,
+        /// The call.
+        call: String,
+        /// Whether it was done, or why not.
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     /// Rename a room or hide it from the Rooms list (the host machine's
     /// home; cast-66n).
     EditRoom {
@@ -2535,6 +2544,9 @@ impl<C: Clock + Clone> Call<C> {
                 reply,
             } => {
                 let _ = reply.send(self.archive_call(&room, &call, archived));
+            }
+            Command::DeleteCall { room, call, reply } => {
+                let _ = reply.send(self.delete_call(&room, &call));
             }
             Command::EditRoom {
                 room,

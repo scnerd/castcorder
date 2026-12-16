@@ -922,6 +922,22 @@ impl Running {
             .map_err(|_| "the host did not answer")?
     }
 
+    /// Delete one call of `room` and all its recordings for good. Refused for
+    /// the call that is open.
+    pub fn delete_call(&self, room: &str, call: &str) -> Result<(), String> {
+        let (reply, rx) = mpsc::channel();
+        self.finisher
+            .tx
+            .send(call::Command::DeleteCall {
+                room: room.to_string(),
+                call: call.to_string(),
+                reply,
+            })
+            .map_err(|_| "the host is stopping")?;
+        rx.recv_timeout(Duration::from_secs(60))
+            .map_err(|_| "the host did not answer")?
+    }
+
     /// Rename `room` (`title`; blank: its folder name) and/or hide it from
     /// the home's Rooms list or bring it back (cast-66n). Its folder, link
     /// and recordings stay. A room someone is in cannot be hidden.

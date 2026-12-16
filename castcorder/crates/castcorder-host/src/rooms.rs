@@ -227,6 +227,20 @@ pub fn set_archived(call_dir: &Path, archived: bool) -> io::Result<()> {
     write_meta(call_dir, &meta)
 }
 
+/// The bytes of every file under `dir`.
+pub fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
 /// Mark a call active at `now_ms` (never earlier than it was).
 pub fn touch(call_dir: &Path, now_ms: u64) -> io::Result<()> {
     let mut meta = read_meta(call_dir).unwrap_or(CallMeta {
