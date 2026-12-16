@@ -48,6 +48,13 @@ pub struct Syncer {
     pub(super) puller: Puller<FsStorage, GuestChannel>,
 }
 
+impl Syncer {
+    /// Its verified device.
+    pub(super) fn device(&self) -> &str {
+        &self.device
+    }
+}
+
 /// Move every sync-only connection's transfer along; `hold`: ask for nothing
 /// new (live media first). The connections whose disk work failed.
 pub(super) fn poll_syncers(

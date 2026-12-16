@@ -72,6 +72,8 @@ castcorder-transport = { workspace = true, features = ["sim"] }
 turn-client-proto.workspace = true
 turn-server-proto.workspace = true
 stun-types.workspace = true
+# Journals a cut-off transfer as the receiver does (the home's still-to-arrive list).
+castcorder-transfer.workspace = true
 
 [features]
 native-capture = ["dep:castcorder-capture-gst"]

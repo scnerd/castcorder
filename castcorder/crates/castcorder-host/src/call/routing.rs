@@ -23,17 +23,18 @@
 //!   empties, so the idle gap counts from the last person leaving and
 //!   survives a restart.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use castcorder_core::library::{Library, Puller};
+use castcorder_core::library::{Library, Puller, unfinished};
 use castcorder_core::safety::{self, SafetyRecorder, SafetyWriter};
 use castcorder_core::sync::SyncConfig;
 use castcorder_port_clock::Clock;
 use castcorder_port_disk::{FsStorage, Storage};
 use castcorder_protocol::{
-    CallRef, CallSummary, ErrorKind, Event, Response, TakeId, TakeStatus, TrackOffer, TrackState,
+    CallRef, CallSummary, ErrorKind, Event, Response, TakeId, TakeStatus, TrackOffer,
 };
 use castcorder_transport::GuestId;
 use serde::Serialize;
@@ -224,8 +225,9 @@ pub struct RoomView {
     pub devices: Vec<JoinedDevice>,
     /// Who waits for a producer to join it now, by name (cast-n56.9).
     pub waiting: Vec<String>,
-    /// Tracks of its current call still on their way to the host, so the
-    /// home shows them after everyone has left the call.
+    /// Tracks of any of its calls still on their way to the host (offered,
+    /// not yet verified), newest call first, so the home shows what it still
+    /// expects whether or not anyone is connected (2026-12-16).
     pub incoming: Vec<Incoming>,
     /// Keep WAVs after a verified FLAC; `None`: the host's default
     /// (cast-yztg).
@@ -233,17 +235,88 @@ pub struct RoomView {
 }
 
 /// One track still on its way to the host's library, for the home.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Incoming {
+    /// The call (its folder name).
+    pub call: String,
     /// The take.
     pub take: u32,
     /// Whose it is.
     pub participant: String,
     /// Its file name.
     pub file: String,
-    /// How much is on the host (0 to 99); `None` while it is only offered
-    /// and waits its turn or its device.
-    pub percent: Option<u8>,
+    /// Its size in bytes.
+    pub size: u64,
+    /// How much is on the host now (0 to 99): from the transfer under way,
+    /// else from its journal on disk.
+    pub percent: u8,
+    /// Where it stands: [`Incoming::RECEIVING`], [`Incoming::QUEUED`] or
+    /// [`Incoming::OFFLINE`].
+    pub state: &'static str,
+}
+
+impl Incoming {
+    /// Arriving now.
+    pub const RECEIVING: &'static str = "receiving";
+    /// Its device is connected; it waits behind another of its tracks.
+    pub const QUEUED: &'static str = "queued";
+    /// Its device is not connected to this host.
+    pub const OFFLINE: &'static str = "offline";
+}
+
+/// What the call thread knows of transfers now, for the home: each track
+/// being received (by device and offered name) and how far, and every
+/// device connected (in a call or sync-only).
+#[derive(Clone, Debug, Default)]
+pub struct LiveSync {
+    /// (device, offered name) -> percent on the host.
+    pub receiving: BTreeMap<(String, String), u8>,
+    /// Devices with a connection to this host.
+    pub connected: BTreeSet<String>,
+}
+
+/// Every track a call folder still expects (offered, not verified), with
+/// where each stands, given what is live now. Oldest take first.
+pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Incoming> {
+    let mut out = Vec::new();
+    for take in rooms::take_numbers(call_dir) {
+        let dir = match FsStorage::new(call_dir.join(format!("take{take:02}"))) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let left = match unfinished(&dir, SyncConfig::default()) {
+            Ok(l) => l,
+            Err(e) => {
+                warn!(call = %call, take, error = %e, "take manifest not read for the home");
+                continue;
+            }
+        };
+        for u in left {
+            let o = &u.entry.offer;
+            let key = (o.device.clone(), o.name.clone());
+            let (percent, state) = match live.receiving.get(&key) {
+                Some(p) => (*p, Incoming::RECEIVING),
+                None => {
+                    let p = (u.have * 100 / u.total.max(1)).min(99) as u8;
+                    if live.connected.contains(&o.device) {
+                        (p, Incoming::QUEUED)
+                    } else {
+                        (p, Incoming::OFFLINE)
+                    }
+                }
+            };
+            out.push(Incoming {
+                call: call.to_string(),
+                take,
+                participant: u.entry.participant.clone(),
+                file: u.entry.file.clone(),
+                size: o.size,
+                percent,
+                state,
+            });
+        }
+    }
+    out
 }
 
 /// How long after its last ask a waiting guest still counts as waiting
@@ -737,29 +810,27 @@ impl<C: Clock + Clone> Call<C> {
         Ok(())
     }
 
-    /// The current call's tracks that are offered or being received, oldest
-    /// take first (what the home shows after everyone has left).
-    fn incoming_tracks(&mut self) -> Vec<Incoming> {
-        if self.call_dir.is_none() || self.last_take == 0 {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        for take in self.tracks_state().takes {
-            for t in take.tracks {
-                let percent = match t.state {
-                    TrackState::Pending => None,
-                    TrackState::Receiving { percent } => Some(percent),
-                    _ => continue,
-                };
-                out.push(Incoming {
-                    take: take.take.0,
-                    participant: t.participant,
-                    file: t.file,
-                    percent,
-                });
+    /// Transfers under way and devices connected now, for the home.
+    fn live_sync(&self) -> LiveSync {
+        let mut live = LiveSync::default();
+        let mut note = |device: Option<&str>, p: &Puller<FsStorage, _>| {
+            if let Some(d) = device {
+                live.connected.insert(d.to_string());
             }
+            if let Some((e, have, total)) = p.receiving() {
+                let pct = (have * 100 / total.max(1)).min(99) as u8;
+                live.receiving
+                    .insert((e.offer.device.clone(), e.offer.name.clone()), pct);
+                live.connected.insert(e.offer.device.clone());
+            }
+        };
+        for (id, p) in &self.pullers {
+            note(self.room.device_of(id.0), p);
         }
-        out
+        for s in self.syncers.values() {
+            note(Some(s.device()), &s.puller);
+        }
+        live
     }
 
     /// Every room, for the host machine's home.
@@ -773,7 +844,7 @@ impl<C: Clock + Clone> Call<C> {
         let live = self.is_live();
         let default = self.rooms.default_room();
         let live_call = if live { self.call_id.clone() } else { None };
-        let mut incoming = self.incoming_tracks();
+        let sync = self.live_sync();
         let views = rooms::list_rooms(&self.rooms.library)
             .into_iter()
             .filter(|r| self.rooms.exists(r))
@@ -842,11 +913,7 @@ impl<C: Clock + Clone> Call<C> {
                         w.dedup();
                         w
                     },
-                    incoming: if name == self.room_name {
-                        std::mem::take(&mut incoming)
-                    } else {
-                        Vec::new()
-                    },
+                    incoming: Vec::new(),
                     name,
                 };
                 (view, dir)
@@ -857,6 +924,7 @@ impl<C: Clock + Clone> Call<C> {
             live_call,
             now,
             gap: self.rooms.gap,
+            sync,
         }
     }
 }
@@ -870,6 +938,8 @@ pub struct RoomsPlan {
     live_call: Option<String>,
     now: u64,
     gap: Duration,
+    /// Transfers under way and devices connected, when it was made.
+    sync: LiveSync,
 }
 
 impl RoomsPlan {
@@ -880,11 +950,19 @@ impl RoomsPlan {
             live_call,
             now,
             gap,
+            sync,
         } = self;
         views
             .into_iter()
             .map(|(mut view, dir)| {
                 let calls = rooms::list_calls(&dir);
+                // Newest call first: what was just recorded leads.
+                let mut newest: Vec<&rooms::CallInfo> = calls.iter().collect();
+                newest.sort_by_key(|c| std::cmp::Reverse(c.meta.started_ms));
+                view.incoming = newest
+                    .into_iter()
+                    .flat_map(|c| incoming_in_call(&dir.join(&c.id), &c.id, &sync))
+                    .collect();
                 if !view.live {
                     view.current = rooms::route(&calls, now, gap).map(|c| c.id.clone());
                 }
@@ -952,4 +1030,110 @@ pub(super) fn read_room(dir: &Path) -> Room {
         .ok()
         .and_then(|t| Room::from_json(&t).ok())
         .unwrap_or_else(|| Room::new(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use castcorder_core::library::partial_name;
+    use castcorder_port_disk::StorageFile;
+    use castcorder_protocol::{SourceId, SourceKind};
+    use castcorder_transfer::fill_pseudo_random;
+
+    use super::*;
+
+    /// A call folder whose take 1 was offered two tracks: one cut off part
+    /// way (its journal holds some units), one never started, and a log.
+    fn call_dir(name: &str) -> (PathBuf, String) {
+        let room =
+            std::env::temp_dir().join(format!("castcorder-incoming-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&room);
+        let root = FsStorage::new(&room).unwrap();
+        let mut lib = Library::open(&root, "2026-12-16", SyncConfig::default()).unwrap();
+        let offer = |device: &str, name: &str, kind, take, size| TrackOffer {
+            device: device.into(),
+            take: TakeId(take),
+            source: SourceId("mic".into()),
+            kind,
+            name: name.into(),
+            size,
+            root: [7; 32],
+            format: if kind == SourceKind::Log {
+                "jsonl".into()
+            } else {
+                "wav".into()
+            },
+        };
+        let cut = lib
+            .offer(
+                "David",
+                &offer("dev-david", "take0001-mic", SourceKind::Audio, 1, 64 << 20),
+            )
+            .unwrap();
+        lib.offer(
+            "greg",
+            &offer("dev-greg", "take0001-mic", SourceKind::Audio, 1, 64 << 20),
+        )
+        .unwrap();
+        lib.offer("greg", &offer("dev-greg", "log-1", SourceKind::Log, 0, 100))
+            .unwrap();
+        // Units 0..4 of David's track, as a receiver journals them.
+        let cfg = SyncConfig::default();
+        let geo = cfg.geometry(64 << 20);
+        let header = castcorder_transfer::journal::JournalHeader {
+            root: [7; 32],
+            size: geo.size,
+            block_log: geo.block_log,
+            unit_log: geo.unit_log,
+        };
+        let take = root.subdir("2026-12-16").unwrap().subdir("take01").unwrap();
+        let mut j = take.open(&format!("{}.journal", cut.file)).unwrap();
+        let mut at = castcorder_transfer::journal::write_header(&mut j, &header).unwrap();
+        for u in 0..4u64 {
+            let rec = castcorder_transfer::journal::record(&[7; 32], u);
+            j.write_at(at, &rec).unwrap();
+            at += rec.len() as u64;
+        }
+        let mut data = take.open(&partial_name(&cut.file)).unwrap();
+        let mut buf = vec![0u8; 16];
+        fill_pseudo_random(1, 0, &mut buf);
+        data.write_at(0, &buf).unwrap();
+        (room.join("2026-12-16"), cut.file)
+    }
+
+    #[test]
+    fn the_home_lists_every_track_still_expected_with_where_it_stands() {
+        let (dir, cut) = call_dir("states");
+        let total = SyncConfig::default().geometry(64 << 20).n_units();
+        let pct = (4 * 100 / total) as u8;
+
+        // Nobody connected (the host restarted after the call): both still
+        // expected, how much of each is here, no log.
+        let none = incoming_in_call(&dir, "2026-12-16", &LiveSync::default());
+        assert_eq!(none.len(), 2, "two media tracks expected: {none:?}");
+        let david = none.iter().find(|t| t.participant == "David").unwrap();
+        assert_eq!(
+            (david.file.as_str(), david.percent, david.state),
+            (cut.as_str(), pct, Incoming::OFFLINE)
+        );
+        assert!(pct > 0, "some of it is here");
+        let greg = none.iter().find(|t| t.participant == "greg").unwrap();
+        assert_eq!(
+            (greg.percent, greg.state, greg.take),
+            (0, Incoming::OFFLINE, 1)
+        );
+
+        // Greg connected, David's track under way.
+        let mut live = LiveSync::default();
+        live.connected.insert("dev-greg".into());
+        live.receiving
+            .insert(("dev-david".into(), "take0001-mic".into()), 40);
+        let now = incoming_in_call(&dir, "2026-12-16", &live);
+        let state = |who: &str| {
+            let t = now.iter().find(|t| t.participant == who).unwrap();
+            (t.percent, t.state)
+        };
+        assert_eq!(state("David"), (40, Incoming::RECEIVING));
+        assert_eq!(state("greg"), (0, Incoming::QUEUED));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 }
