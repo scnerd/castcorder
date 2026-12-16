@@ -367,17 +367,11 @@ impl HostControl {
         self.running.lock().ok()?.as_ref()?.live_status()
     }
 
-    /// The newest invite to a call from a contact ("Ann invites you to
-    /// show"), and how many are shown, if the host is running.
-    pub fn invites(&self) -> Option<(usize, Option<String>)> {
+    /// The invites to a call from contacts shown now ("Ann invites you to
+    /// show"), if the host is running.
+    pub fn invites(&self) -> Option<Vec<castcorder_host::invite::Incoming>> {
         let running = self.running.lock().ok()?;
-        let v = running.as_ref()?.contacts();
-        let newest = v
-            .invites
-            .iter()
-            .max_by_key(|i| i.at_ms)
-            .map(|i| format!("{} invites you to {}", i.from, i.room));
-        Some((v.invites.len(), newest))
+        Some(running.as_ref()?.contacts().invites)
     }
 
     /// The script the call window runs on every page (cast-40e.7): on the

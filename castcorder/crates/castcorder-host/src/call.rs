@@ -98,6 +98,11 @@ pub enum Command {
         room: String,
         reply: mpsc::Sender<(Vec<String>, Option<String>)>,
     },
+    /// The live call, for inviting its room's trusted people when it starts
+    /// (cast-ogcq); `None` when no call is live.
+    LiveCall {
+        reply: mpsc::Sender<Option<crate::invite::LiveCall>>,
+    },
     /// A contact link (castcorder-host `contact_link`): an admitted offer
     /// from a contact's app install, accepted as a sync-only connection.
     /// The answer SDP.
@@ -2450,6 +2455,9 @@ impl<C: Clock + Clone> Call<C> {
             Command::InCall { room, reply } => {
                 let title = self.judge(&room, |r| r.title().map(str::to_string));
                 let _ = reply.send((self.in_call(&room), title));
+            }
+            Command::LiveCall { reply } => {
+                let _ = reply.send(self.live_call());
             }
             Command::ContactLink {
                 peer,
