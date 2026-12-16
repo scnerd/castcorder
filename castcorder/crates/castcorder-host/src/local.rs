@@ -24,7 +24,10 @@ use castcorder_core::library::{Library, LocalItem, MANIFEST, hash_local_item, pa
 use castcorder_core::timing::{self, SUFFIX, TimingLine};
 use castcorder_port_disk::{Storage, StorageFile};
 use castcorder_protocol::TakeId;
-use castcorder_recorder::{FlacError, flac_name, recover, verify_flac_of_wav, wav_to_flac};
+use castcorder_recorder::{
+    FlacError, flac_name, lossy_flac_name, recover, verify_flac_of_wav, wav_to_flac,
+    wav_to_lossy_flac,
+};
 use tracing::{error, info, warn};
 
 /// The source id of the host's microphone items (a backup's is `mic-N`).
@@ -117,11 +120,30 @@ pub fn convert_verified<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
                     error!(wav = %wav, flac = %flac, error = %e, "FLAC did not verify; the WAV is kept")
                 }
             },
-            Err(FlacError::NotApplicable(m)) => info!(wav = %wav, reason = %m, "kept as WAV"),
+            Err(FlacError::NotApplicable(m)) => {
+                // A float track that is not exact 24-bit: still saves disk
+                // as a lossy FLAC beside it (David, 2026-12-16). It never
+                // stands in for the WAV, so the WAV policy leaves the WAV.
+                let lossy = lossy_flac_name(wav);
+                match wav_to_lossy_flac(dir, wav, &lossy) {
+                    Ok(r) => {
+                        info!(wav = %wav, flac = %lossy, reason = %m, frames = r.frames, bytes = r.flac_bytes, "track converted to a lossy FLAC; the WAV is kept")
+                    }
+                    Err(e) => {
+                        error!(wav = %wav, error = %e, "lossy FLAC conversion failed; the WAV is kept")
+                    }
+                }
+            }
             Err(e) => error!(wav = %wav, error = %e, "FLAC conversion failed; the WAV is kept"),
         }
     }
     verified
+}
+
+/// Whether `wav` has a FLAC beside it, lossless or lossy (or the check failed,
+/// which counts as yes so nothing is converted blind).
+fn has_flac<S: Storage>(dir: &S, wav: &str) -> bool {
+    dir.exists(&flac_name(wav)).unwrap_or(true) || dir.exists(&lossy_flac_name(wav)).unwrap_or(true)
 }
 
 /// One conversion at a time in the process, so a track the arrival thread
@@ -135,7 +157,7 @@ pub fn convert_arrived<S: Storage>(dir: &S, wavs: &[String]) -> Vec<String> {
     let _one = CONVERTING.lock().unwrap_or_else(|e| e.into_inner());
     let todo: Vec<String> = wavs
         .iter()
-        .filter(|w| w.ends_with(".wav") && !dir.exists(&flac_name(w)).unwrap_or(true))
+        .filter(|w| w.ends_with(".wav") && !has_flac(dir, w))
         .cloned()
         .collect();
     convert_verified(dir, &todo)
@@ -152,7 +174,7 @@ pub fn convert_take<S: Storage>(dir: &S) -> Vec<String> {
         Ok(names) => names
             .into_iter()
             .filter(|n| n.ends_with(".wav"))
-            .filter(|n| !dir.exists(&flac_name(n)).unwrap_or(true))
+            .filter(|n| !has_flac(dir, n))
             .collect(),
         Err(e) => {
             warn!(error = %e, "take folder not listed; nothing converted to FLAC");
@@ -924,6 +946,13 @@ mod tests {
                 dir.exists("take01_host_mic.wav").unwrap(),
                 !flac,
                 "the WAV goes only after a verified FLAC"
+            );
+            // Not exact: a lossy FLAC still saves disk, beside the WAV that
+            // stays (David, 2026-12-16).
+            assert_eq!(
+                dir.exists("take01_host_mic.lossy.flac").unwrap(),
+                !flac,
+                "a lossy FLAC exactly when no lossless one is possible"
             );
             if flac {
                 castcorder_align::align_take(&dir, &castcorder_align::AlignConfig::default())
