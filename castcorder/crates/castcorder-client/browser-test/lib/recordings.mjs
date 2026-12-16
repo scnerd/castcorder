@@ -84,7 +84,9 @@ export async function recordingsAfterSync(A, B, seg1Name) {
   check(!!panel && /^Take 2 \u00b7 \d+:\d\d \u00b7 saved$/.test(panel.line) && Number(panel.length) > 0 && panel.state === 'saved'
     && panel.people.join(',') === 'A:saved,B:saved' && panel.folded && panel.first === '2',
     'host page: Recordings lists take 2 newest first as length and saved, a row per person, files folded: ' + JSON.stringify(panel));
-  check((await A.locator('#your-recordings').count()) === 0, 'host page: no "Your recordings" (guest-only text)');
+  // The host machine's page uploads its own tracks from its outbox like any
+  // guest (2026-12-16), so it lists them too.
+  check((await A.locator('#your-recordings').count()) === 1, 'host page: "Your recordings" lists its own tracks too');
   for (const [p, n] of [[A, 'A'], [B, 'B']]) {
     const seen = await waitFor(async () => { const t = await toasts(p); return t.includes('2|saved|Take 2 saved') && t[t.length - 1] === 'gone' ? t : null; },
       n + ' told take 2 saved, then the note goes', 20000).catch(() => null);
