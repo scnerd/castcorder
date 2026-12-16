@@ -291,7 +291,12 @@ pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Inc
                 continue;
             }
         };
-        for u in left {
+        // Media only: a track's sidecar and timing file follow it and are
+        // tiny; listing them buried the track itself.
+        for u in left
+            .into_iter()
+            .filter(|u| crate::tracks::is_media(&u.entry))
+        {
             let o = &u.entry.offer;
             let key = (o.device.clone(), o.name.clone());
             let (percent, state) = match live.receiving.get(&key) {
@@ -1074,6 +1079,15 @@ mod tests {
             &offer("dev-greg", "take0001-mic", SourceKind::Audio, 1, 64 << 20),
         )
         .unwrap();
+        let mut sidecar = offer(
+            "dev-greg",
+            "take0001-mic-sidecar",
+            SourceKind::Audio,
+            1,
+            1400,
+        );
+        sidecar.format = "json".into();
+        lib.offer("greg", &sidecar).unwrap();
         lib.offer("greg", &offer("dev-greg", "log-1", SourceKind::Log, 0, 100))
             .unwrap();
         // Units 0..4 of David's track, as a receiver journals them.
@@ -1109,7 +1123,11 @@ mod tests {
         // Nobody connected (the host restarted after the call): both still
         // expected, how much of each is here, no log.
         let none = incoming_in_call(&dir, "2026-12-16", &LiveSync::default());
-        assert_eq!(none.len(), 2, "two media tracks expected: {none:?}");
+        assert_eq!(
+            none.len(),
+            2,
+            "two media tracks expected, no sidecar or log: {none:?}"
+        );
         let david = none.iter().find(|t| t.participant == "David").unwrap();
         assert_eq!(
             (david.file.as_str(), david.percent, david.state),
