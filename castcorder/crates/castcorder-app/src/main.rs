@@ -126,6 +126,7 @@ fn main() {
             outbox_write,
             outbox_finish,
             outbox_delivered,
+            outbox_ready,
             install_key,
             delegation_save
         ])
@@ -757,8 +758,9 @@ fn call_window(app: &AppHandle, url: &str, visible: bool) {
         tracing::warn!(url = %url, "not opening a page that is neither this host nor its rendezvous");
         return;
     }
-    // The page there delivers to its own host; the service leaves that
-    // host to it (cast-5vyz).
+    // A page that does not hand its host over (an older client) delivers
+    // there itself; the service leaves that host to it until the page asks
+    // `outbox_ready` (cast-5vyz, cast-5udb.6).
     if let Some(owed) = app.state::<Shell>().owed.get() {
         owed.set_window_url(Some(url));
     }
@@ -826,6 +828,7 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         .permission("allow-outbox-write")
         .permission("allow-outbox-finish")
         .permission("allow-outbox-delivered")
+        .permission("allow-outbox-ready")
         .permission("allow-install-key")
         .permission("allow-delegation-save");
     match app.add_capability(capability) {
@@ -989,6 +992,19 @@ fn outbox_delivered(
     offer: String,
 ) -> Result<(), String> {
     handoff(&webview, &shell)?.delivered(&scope, &offer)
+}
+
+/// Whether the install delivers what it holds (cast-5udb.6): its outbox on
+/// disk is open and its delivery service runs. The call window then sends
+/// nothing outside a call; it copies each item over and drops its own copy.
+#[tauri::command]
+fn outbox_ready(webview: Webview, shell: State<'_, Shell>) -> Result<bool, String> {
+    bridged(&webview, &shell)?;
+    let ready = shell.handoff.get().is_some() && shell.owed.get().is_some();
+    if ready && let Some(owed) = shell.owed.get() {
+        owed.window_hands_over();
+    }
+    Ok(ready)
 }
 
 /// What the app is doing, for an automatic update: the host's calls and

@@ -12,9 +12,16 @@
 //!   copy got to) and closed with `outbox_finish`, which holds it only if
 //!   every byte matches the offer. One item at a time, never while a take
 //!   records here (the worker records too).
-//! - The page keeps its copy and delivers it as before; when that delivery
-//!   is confirmed (`synced {offer}`), `outbox_delivered` drops the app's
-//!   copy. Nothing regresses if the app has no outbox: each step only logs.
+//! - Once the app says it delivers what it holds (`outbox_ready`, asked once
+//!   per load; cast-5udb.6), an item it holds is dropped from this page's
+//!   outbox (`handoff-drop`: no longer pending, its local copy deleted)
+//!   whenever the page is not in a call, and background sync never connects:
+//!   the install's delivery service sends it, to every host it owes, with
+//!   no page. In a call the page keeps its copies and its call connection
+//!   delivers as before (the service sends nothing then); a confirmed
+//!   delivery (`synced {offer}`) drops the app's copy (`outbox_delivered`).
+//! - An app without an outbox (or an older one) answers no: the page keeps
+//!   its copies and delivers them itself, as in a browser.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -46,6 +53,33 @@ thread_local! {
     /// Worker reads waiting for their `handoff-data`, by id.
     static WAITING: RefCell<BTreeMap<u32, js_sys::Function>> = const { RefCell::new(BTreeMap::new()) };
     static NEXT: Cell<u32> = const { Cell::new(0) };
+    /// What the app answered `outbox_ready` (`None`: not yet).
+    static READY: Cell<Option<bool>> = const { Cell::new(None) };
+    static ASKED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the install delivers this page's items: `Some(false)` outside the
+/// app (or an app without an outbox), `None` while the app has not
+/// answered yet.
+pub(super) fn app_delivers() -> Option<bool> {
+    if !enabled() {
+        return Some(false);
+    }
+    if !ASKED.replace(true) {
+        spawn_local(async {
+            let ready = match invoke("outbox_ready", object()).await {
+                Ok(v) => v.as_bool().unwrap_or(false),
+                Err(e) => {
+                    // An app from before cast-5udb.6 has no such command.
+                    info!(error = %e, "the app does not deliver this page's items; the page does");
+                    false
+                }
+            };
+            info!(ready, "the app delivers this page's items");
+            READY.set(Some(ready));
+        });
+    }
+    READY.get()
 }
 
 /// Whether this page copies its outbox to the app: the app's call window.
@@ -117,20 +151,31 @@ pub(super) fn delivered(ui: Ui, msg: &JsValue) {
 async fn run(ui: Ui) {
     let scope = host_scope(&ui.signal_url.get_untracked());
     loop {
-        if ui.take.get_untracked().starts_with("recording") {
+        // A take that went on after this page left records nothing here.
+        if ui.joined.get_untracked() && ui.take.get_untracked().starts_with("recording") {
             sleep(RECORDING_WAIT_MS).await;
             continue;
         }
         let Some(item) = QUEUE.with(|q| q.borrow_mut().pop_front()) else {
             return;
         };
-        if let Err(e) = copy(&scope, &item).await {
-            warn!(item = %item.offer.name, error = %e, "not copied to the app's outbox; tried again at the next listing");
+        match copy(&scope, &item).await {
+            Ok(()) => {
+                if !ui.joined.get_untracked() && app_delivers() == Some(true) {
+                    let msg = worker_cmd("handoff-drop");
+                    set(&msg, "offer", item.hex.as_str());
+                    post_worker(&msg, None);
+                }
+            }
+            Err(e) => {
+                warn!(item = %item.offer.name, error = %e, "not copied to the app's outbox; tried again at the next listing")
+            }
         }
     }
 }
 
-/// Copy one item, unless the app holds it already.
+/// Copy one item, unless the app holds it already: `Ok` once the app holds
+/// it.
 async fn copy(scope: &str, item: &Item) -> Result<(), String> {
     let args = object();
     set(&args, "scope", scope);

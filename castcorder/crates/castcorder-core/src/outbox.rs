@@ -94,6 +94,25 @@ impl<F: StorageFile> GuestOutbox<F> {
         self.sender.blobs[i].data.read_at(offset, buf)
     }
 
+    /// The item `name` (with this `root`) was handed over to the install's
+    /// own outbox, which delivers it now (cast-5udb.6): it is no longer
+    /// pending here, as if the host had confirmed it. Whether it was
+    /// pending.
+    pub fn handed_over(&mut self, name: &str, root: &[u8; 32]) -> bool {
+        match self
+            .offers
+            .iter()
+            .position(|o| o.name == name && &o.root == root)
+        {
+            Some(i) if !self.reported[i] => {
+                self.reported[i] = true;
+                info!(call = %self.call, track = %name, "handed over to the install's outbox");
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether a track with this name was added (confirmed or not).
     pub fn contains(&self, name: &str) -> bool {
         self.offers.iter().any(|o| o.name == name)

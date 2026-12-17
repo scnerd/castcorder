@@ -390,3 +390,40 @@ fn progress_rises_on_both_ends_until_the_track_is_confirmed() {
         );
     }
 }
+
+/// cast-5udb.6: an item the app's call window handed over to the install's
+/// own outbox is no longer pending in the window's outbox, so the page
+/// neither offers nor lists it again; only that exact item (name and root)
+/// counts.
+// transfers: T1
+#[test]
+fn a_handed_over_item_is_no_longer_pending() {
+    let disk = SimDisk::new(3);
+    let mut f = disk.open("a.wav").unwrap();
+    f.write_at(0, &[7u8; 5000]).unwrap();
+    let mut f = disk.open("b.wav").unwrap();
+    f.write_at(0, &[8u8; 5000]).unwrap();
+    let mut outbox = GuestOutbox::new(CALL, cfg());
+    let a = outbox
+        .add(
+            offer_meta("a", 1, "mic", SourceKind::Audio),
+            disk.open("a.wav").unwrap(),
+        )
+        .unwrap();
+    outbox
+        .add(
+            offer_meta("b", 1, "cam", SourceKind::Audio),
+            disk.open("b.wav").unwrap(),
+        )
+        .unwrap();
+    assert_eq!(outbox.pending().len(), 2);
+    assert!(
+        !outbox.handed_over("a", &[0; 32]),
+        "another root is another item"
+    );
+    assert!(!outbox.handed_over("c", &a.root), "no such item");
+    assert!(outbox.handed_over("a", &a.root));
+    assert!(!outbox.handed_over("a", &a.root), "once");
+    let names: Vec<String> = outbox.pending().into_iter().map(|o| o.name).collect();
+    assert_eq!(names, vec!["b".to_string()]);
+}
