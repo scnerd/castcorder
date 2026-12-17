@@ -84,7 +84,7 @@ fn device_of(host: &Running, key: u8) -> String {
 /// Offer to `room` from the device of `key` (sync-only or a call
 /// connection); the guest once its channels are open, or the refusal.
 fn connect(host: &Running, room: &str, key: u8, sync: bool) -> Result<Shared, (u16, String)> {
-    connect_via(host, room, key, sync, false)
+    connect_via(host, room, key, sync, false, None)
 }
 
 /// The LAN listener's address (`https://ip:port/`).
@@ -103,6 +103,7 @@ fn connect_via(
     key: u8,
     sync: bool,
     lan: bool,
+    delegation: Option<&identity::Delegation>,
 ) -> Result<Shared, (u16, String)> {
     let socket = UdpDatagramSocket::bind_loopback().unwrap();
     let (mut guest, offer) = if sync {
@@ -110,7 +111,8 @@ fn connect_via(
     } else {
         TestGuest::new(socket, SystemClock::new())
     };
-    let proof = identity::sign_offer(&[key; 32], host.host_id(), None, now_ms(), &offer);
+    let mut proof = identity::sign_offer(&[key; 32], host.host_id(), None, now_ms(), &offer);
+    proof.delegation = delegation.cloned();
     let body = serde_json::json!({
         "type": "offer",
         "sdp": offer,
@@ -559,7 +561,7 @@ fn a_kick_also_closes_the_kicked_devices_sync_only_connection_and_its_pull() {
     let b = connect(&host, "show", 2, false).unwrap();
     let mut b_rpc = rpc(&b);
     join(&b, &mut b_rpc, "Bob");
-    let a = connect_via(&host, "show", 1, false, true).unwrap();
+    let a = connect_via(&host, "show", 1, false, true, None).unwrap();
     let mut a_rpc = rpc(&a);
     let (alice_id, call) = join(&a, &mut a_rpc, "Alice");
     let call = call.unwrap();
@@ -569,7 +571,7 @@ fn a_kick_also_closes_the_kicked_devices_sync_only_connection_and_its_pull() {
     assert_eq!(code, 200, "{body}");
 
     // Alice's device also holds a sync-only connection, pulling a big track.
-    let s = connect_via(&host, "show", 1, true, true).expect("sync-only admitted");
+    let s = connect_via(&host, "show", 1, true, true, None).expect("sync-only admitted");
     assert_eq!(status(&host)["sync_only"].as_array().unwrap().len(), 1);
     let disk = SimDisk::new(5);
     let track = data(4 * 1024 * 1024 + 11);
@@ -654,6 +656,146 @@ fn a_kick_also_closes_the_kicked_devices_sync_only_connection_and_its_pull() {
         "{manifest}"
     );
     drop((s_rpc, data_end, s, a_rpc, a, b_rpc, b));
+    host.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// cast-5udb.2 (docs/transfers.md, slice SVC-KEY): an app's call window
+/// records under its own WebCrypto key, which the app process cannot use.
+/// With the window's signed delegation, the install's key connects
+/// sync-only as that device and delivers its take; without it, the same key
+/// is a stranger to the call and its item is refused.
+// transfers: T1
+#[test]
+fn the_install_key_delivers_its_call_window_s_take_with_the_window_s_delegation() {
+    let root = std::env::temp_dir().join(format!("castcorder-app-svckey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
+    let mut c = Config::new(dist);
+    c.library = root.join("library");
+    c.room = "show".into();
+    c.open = true;
+    c.bind = std::net::Ipv4Addr::LOCALHOST.into();
+    c.https_port = 0;
+    c.http_port = 0;
+    c.udp_port = 0;
+    c.align = None;
+    let host = castcorder_host::start(c, |_| {}).unwrap();
+    // The call window (key 1) joins the show; a take records; it leaves.
+    let window = device_of(&host, 1);
+    let w = connect(&host, "show", 1, false).unwrap();
+    let mut w_rpc = rpc(&w);
+    let (_, call) = join(&w, &mut w_rpc, "Window");
+    let call = call.expect("told its call");
+    let (code, body) = request(host.http_addr(), "POST", "/take/start", "");
+    assert_eq!(code, 200, "{body}");
+    let (code, body) = request(host.http_addr(), "POST", "/take/stop", "");
+    assert_eq!(code, 200, "{body}");
+    drop(w_rpc);
+    drop(w);
+    wait("the show empties", || live_room(&host).is_none());
+
+    // Its track, now held by the install (cast-5udb.1).
+    let disk = SimDisk::new(7);
+    let track = data(200 * 1024 + 3);
+    let mut f = disk.open("t1.wav").unwrap();
+    f.write_at(0, &track).unwrap();
+    f.sync().unwrap();
+    let mut outbox: GuestOutbox<SimFile> = GuestOutbox::new("host", SyncConfig::default());
+    let offer = outbox
+        .add(
+            TrackOffer {
+                device: window.clone(),
+                take: TakeId(1),
+                source: SourceId("mic".into()),
+                kind: SourceKind::Audio,
+                name: "t1".into(),
+                size: 0,
+                root: [0; 32],
+                format: "wav".into(),
+            },
+            disk.open("t1.wav").unwrap(),
+        )
+        .unwrap();
+    let offer_it = |s: &Shared| {
+        let mut r = rpc(s);
+        let id = r
+            .send(Request::OfferCallTrack {
+                call: call.clone(),
+                offer: offer.clone(),
+            })
+            .unwrap();
+        (answer(s, &mut r, id), r)
+    };
+
+    // The install's key (8) alone: a device that was never in that call.
+    let stranger = connect(&host, "show", 8, true).expect("sync-only admitted by key");
+    let (r, _) = offer_it(&stranger);
+    assert!(
+        matches!(
+            r,
+            Response::Error {
+                kind: ErrorKind::NotAllowed,
+                ..
+            }
+        ),
+        "without the delegation the window's take is refused: {r:?}"
+    );
+    drop(stranger);
+    wait("the stranger's connection goes", || {
+        status(&host)["sync_only"].as_array().unwrap().is_empty()
+    });
+
+    // A delegation for another key does not carry over to key 8.
+    let install = |k: u8| -> [u8; 32] {
+        let key = identity::sign_offer(&[k; 32], "x", None, 0, "").key;
+        castcorder_link::wire::unb64(&key)
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let wrong = identity::sign_delegation(&[1; 32], &install(9), now_ms());
+    let (code, body) = connect_via(&host, "show", 8, true, false, Some(&wrong))
+        .err()
+        .expect("refused");
+    assert_ne!(code, 200);
+    assert!(body.contains("bad_device"), "{body}");
+
+    // With the window's delegation: admitted as the window's device.
+    let d = identity::sign_delegation(&[1; 32], &install(8), now_ms());
+    let s = connect_via(&host, "show", 8, true, false, Some(&d)).expect("admitted");
+    let st = status(&host);
+    assert_eq!(st["sync_only"][0]["device"], window.as_str(), "{st}");
+    let (r, _rpc) = offer_it(&s);
+    assert!(matches!(r, Response::TrackAccepted { .. }), "{r:?}");
+    let mut data_end = End {
+        guest: s.clone(),
+        data: true,
+    };
+    let mut confirmed = Vec::new();
+    let end = Instant::now() + Duration::from_secs(30);
+    while confirmed.is_empty() {
+        assert!(Instant::now() < end, "the take did not sync");
+        s.borrow_mut().step();
+        confirmed.extend(outbox.pump(&mut data_end, 256 * 1024).unwrap());
+        sleep(Duration::from_millis(1));
+    }
+    let take = root
+        .join("library")
+        .join("show")
+        .join(&call.call)
+        .join("take01");
+    let manifest = std::fs::read_to_string(take.join("manifest.jsonl")).unwrap();
+    assert!(
+        manifest
+            .lines()
+            .any(|l| l.starts_with("{\"Verified\"") && l.contains(&window)),
+        "filed under the window's device: {manifest}"
+    );
+    drop(data_end);
+    drop(s);
     host.stop();
     let _ = std::fs::remove_dir_all(&root);
 }

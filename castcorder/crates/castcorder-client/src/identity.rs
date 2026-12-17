@@ -80,6 +80,22 @@ pub async fn prove(d: &Device, audience: &str, sdp: &str) -> Result<DeviceProof,
         ts,
         alias: d.alias.clone(),
         sig: b64(&Uint8Array::new(&sig).to_vec()),
+        delegation: None,
+    })
+}
+
+/// Let `delegate` (the app's install key) deliver this profile's recordings
+/// as this device (cast-5udb.2): a [`identity::Delegation`] signed with this
+/// profile's key.
+pub async fn delegate(d: &Device, delegate: &[u8; 32]) -> Result<identity::Delegation, JsValue> {
+    let ts = js_sys::Date::now() as u64;
+    let msg = identity::delegation_message(&d.key, delegate, ts);
+    let bytes = Uint8Array::from(msg.as_slice());
+    let sig = promise(call(&api()?, "sign", &[&bytes.into()])?).await?;
+    Ok(identity::Delegation {
+        principal: b64(&d.key),
+        ts,
+        sig: b64(&Uint8Array::new(&sig).to_vec()),
     })
 }
 

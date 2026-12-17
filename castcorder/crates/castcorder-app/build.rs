@@ -28,6 +28,8 @@ fn main() {
             "outbox_write",
             "outbox_finish",
             "outbox_delivered",
+            "install_key",
+            "delegation_save",
         ]),
     ))
     .expect("tauri build step");

@@ -122,7 +122,9 @@ fn main() {
             outbox_status,
             outbox_write,
             outbox_finish,
-            outbox_delivered
+            outbox_delivered,
+            install_key,
+            delegation_save
         ])
         .setup(move |app| {
             if !args.smoke {
@@ -794,7 +796,9 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         .permission("allow-outbox-status")
         .permission("allow-outbox-write")
         .permission("allow-outbox-finish")
-        .permission("allow-outbox-delivered");
+        .permission("allow-outbox-delivered")
+        .permission("allow-install-key")
+        .permission("allow-delegation-save");
     match app.add_capability(capability) {
         Ok(()) => tracing::info!(%origin, "the call window may reach the contacts"),
         Err(e) => tracing::warn!(error = %e, "the call window cannot reach the contacts"),
@@ -847,6 +851,30 @@ fn call_busy(webview: Webview, shell: State<'_, Shell>, busy: bool) -> Result<()
     shell
         .call_busy
         .store(busy, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// The install's own device key, base64url, for the call window to vouch
+/// for (cast-5udb.2).
+#[tauri::command]
+fn install_key(webview: Webview, shell: State<'_, Shell>) -> Result<String, String> {
+    bridged(&webview, &shell)?;
+    let dir = data_dir(webview.app_handle()).ok_or("no data folder")?;
+    castcorder_app::install_key::public(&dir).map_err(|e| e.to_string())
+}
+
+/// The call window's delegation for the install's key: kept if it is for
+/// that key.
+#[tauri::command]
+fn delegation_save(
+    webview: Webview,
+    shell: State<'_, Shell>,
+    delegation: castcorder_link::identity::Delegation,
+) -> Result<(), String> {
+    bridged(&webview, &shell)?;
+    let dir = data_dir(webview.app_handle()).ok_or("no data folder")?;
+    let device = castcorder_app::install_key::save(&dir, &delegation)?;
+    tracing::info!(%device, "the call window's device vouched for the install's key");
     Ok(())
 }
 

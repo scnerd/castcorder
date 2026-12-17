@@ -97,11 +97,33 @@ impl<C: Clock + Clone> Call<C> {
         if !self.rooms.exists(&room) {
             return Err(format!("unknown_room: no room named {room} on this host"));
         }
-        let device = self
+        let signer = self
             .room
             .verify(device, proof, audience, sdp, self.rooms.now_ms())
             .map_err(|r| r.message().to_string())?;
-        let alias = proof.and_then(|p| p.alias.as_deref());
+        // An install's key delivering what its call window recorded
+        // (cast-5udb.2): with the window's delegation it is that device, for
+        // admission, each call's device list and the manifest alike.
+        let (device, alias) = match proof.and_then(|p| p.delegation.as_ref().map(|d| (p, d))) {
+            Some((p, d)) => match castcorder_link::identity::verify_delegation(d, &p.key) {
+                Ok(principal) => {
+                    crate::room::decision(
+                        &signer,
+                        "guest",
+                        "speak for device",
+                        true,
+                        "delegation signed by that device for this key",
+                    );
+                    info!(signer = %signer, device = %principal, "sync-only: the install's key speaks for its call window's device");
+                    (principal, None)
+                }
+                Err(e) => {
+                    crate::room::decision(&signer, "guest", "speak for device", false, e.reason());
+                    return Err(format!("bad_device: {}", e.reason()));
+                }
+            },
+            None => (signer, proof.and_then(|p| p.alias.as_deref())),
+        };
         self.judge(&room, |r| r.admit_sync(&device, alias, seat))
             .map_err(|r| r.message().to_string())?;
         let (id, answer) = host
