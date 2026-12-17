@@ -485,7 +485,7 @@ fn dial(
 
 /// This socket's server-reflexive address, asked of `server` (a STUN Binding
 /// request, three tries 400 ms apart); `None` when it does not answer.
-fn reflexive(socket: &UdpDatagramSocket, server: SocketAddr) -> Option<SocketAddr> {
+pub(crate) fn reflexive(socket: &UdpDatagramSocket, server: SocketAddr) -> Option<SocketAddr> {
     use castcorder_link::stun::{binding_request, parse_binding_success};
     use castcorder_port_net::DatagramSocket;
     for attempt in 0u8..3 {

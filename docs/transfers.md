@@ -45,12 +45,12 @@ Castcorder delivers recordings the way Syncthing syncs folders.
 
 ### The service, per kind of device
 
-| Device                                        | Where its outbox lives                                               | Who delivers it                                                                         |
-| --------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Host machine, native microphone               | written straight into the library                                    | nothing to deliver                                                                      |
-| Host machine, a page's microphone             | the page's OPFS                                                      | the host's pages (the home included) over loopback, unpaced (target: as for an install) |
-| App guest (an install joining another's call) | today: the call window's OPFS. Target: the app's data folder on disk | today: the call window's page, for the last call link only. Target: the app's service   |
-| Browser guest                                 | the browser profile's OPFS                                           | the page, while one of that host's pages is open (the only option a browser leaves)     |
+| Device                                        | Where its outbox lives                                          | Who delivers it                                                                         |
+| --------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Host machine, native microphone               | written straight into the library                               | nothing to deliver                                                                      |
+| Host machine, a page's microphone             | the page's OPFS                                                 | the host's pages (the home included) over loopback, unpaced (target: as for an install) |
+| App guest (an install joining another's call) | the call window's OPFS, copied to the app's data folder on disk | the app's service for every other host; the call window's page for its own host         |
+| Browser guest                                 | the browser profile's OPFS                                      | the page, while one of that host's pages is open (the only option a browser leaves)     |
 
 ## Invariants
 
@@ -71,9 +71,11 @@ delivers from its background process; only a browser guest depends on an open pa
   `castcorder-client/browser-test/lib/ownsync.mjs`, `castcorder-client/browser-test/lib/rooms.mjs`,
   `castcorder-app/tests/sync_only.rs::the_install_key_delivers_its_call_window_s_take_with_the_window_s_delegation`,
   `castcorder-link/src/identity.rs::a_delegation_names_its_principal_for_exactly_the_delegate_key`,
-  `castcorder-app/src/install_key.rs::only_a_delegation_for_this_install_s_key_is_kept`
-- Gaps: cast-5vyz (app guests deliver from the call window's page today, and
-  only to the last call link's host), cast-5udb.4 (a host cannot ask an online device for what it
+  `castcorder-app/src/install_key.rs::only_a_delegation_for_this_install_s_key_is_kept`,
+  `castcorder-app/tests/sync_only.rs::the_install_delivers_what_its_call_window_owes_two_hosts_with_no_window`,
+  `castcorder-app/src/remembered.rs::every_hosts_latest_link_is_kept`
+- Gaps: cast-5vyz follow-up (the host the call window is on is still delivered by its page,
+  and the service sends nothing while the window is in a call until cast-5udb.3), cast-5udb.4 (a host cannot ask an online device for what it
   owes).
 
 ### T2. Nothing is deleted before the host holds it durably
@@ -249,14 +251,15 @@ update installs only once the app has been quiet, including no transfers either 
 - Checked by: `castcorder-app/src/autoupdate.rs::only_a_quiet_app_in_the_tray_updates_by_itself`,
   `castcorder-app/src/quitting.rs::quitting_with_uploads_pending_asks_first`,
   `castcorder-app/src/quitting.rs::a_quiet_app_quits_without_asking`
-- Gaps: cast-5vyz (the update's quiet check does not see the
-  host machine's own page outbox, nor, later, the service's).
+- Gaps: the update's quiet check does not see the host machine's own page outbox. (The
+  service's delivery under way holds an update, and Quit names what the disk outbox owes:
+  cast-5vyz.)
 
 ## Current behaviour against the target
 
 | Area                              | Today                                                                                               | Target                                                                               | Bead              |
 | --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------- |
-| Who delivers an app guest's files | its call window's page; reopened hidden at start for the last call link only                        | the app's background process, for every owed host, no windows                        | cast-5vyz         |
+| Who delivers an app guest's files | the app's background process for every host but the call window's own (its page delivers there)     | the app's background process, for every owed host, no windows                        | cast-5vyz (rest)  |
 | Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | done (#296, #298) |
 | Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4       |
 | Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3       |
@@ -307,10 +310,12 @@ Epic cast-5udb. Each is one bead and one PR, in this order; the first two do not
 2. **cast-5udb.2 (done, #298).** The install's key speaks for the call window's device: a statement signed once by
    the WebCrypto key, and the host's alias for it (admission, membership, each call's device
    list).
-3. **cast-5vyz.** The delivery service: the Rust outbox and uploader dialling every owed host
-   sync-only, retrying with backoff and at once on presence; the call window stops delivering
-   what the process holds, and its OPFS copy goes once the disk copy is verified; the update's
-   quiet check counts it. This closes "only the last call link".
+3. **cast-5vyz (first half done, #299).** The delivery service: the Rust outbox and uploader
+   dialling every owed host sync-only, retrying with backoff; every host's latest call link is
+   kept; the update's quiet check counts it. This closes "only the last call link". For now the
+   call window's own host is left to its page and nothing is sent while the window is in a
+   call. Still to do: the call window stops delivering what the process holds, and its OPFS
+   copy goes once the disk copy is verified; dial at once on presence.
 4. **cast-5udb.3.** Device-wide holds and pacing in the service (T5.1, T6).
 5. **cast-5udb.4.** The host asks an online install that owes it (T1).
 6. **cast-5udb.5.** App guests keep delivered items 7 days (T2).

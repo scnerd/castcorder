@@ -118,6 +118,14 @@ impl HostControl {
         }
     }
 
+    /// Run the install's delivery service with the host from now on (before
+    /// [`HostControl::start`]; cast-5vyz).
+    pub fn use_delivery(&self, delivery: castcorder_host::delivery::Delivery) {
+        if let Ok(mut c) = self.config.lock() {
+            c.delivery = Some(delivery);
+        }
+    }
+
     /// Let Settings move the library (cast-hs4): the host's
     /// `POST /settings/library` checks the folder and that no call is on,
     /// then the move runs on a thread of its own and `done` hears where the
