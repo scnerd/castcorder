@@ -98,6 +98,7 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
@@ -457,7 +458,7 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
                 }
             }
             updates::ID => updates::clicked(app),
-            "quit" => quit(app),
+            "quit" => ask_quit(app),
             id => {
                 if let Some(room) = tray_room_of(id) {
                     copy_room_link(app, room);
@@ -634,6 +635,34 @@ fn show(app: &AppHandle, label: &str) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+
+/// The tray's Quit: when quitting would stop a call or a transfer, ask
+/// first, naming what (cast-4su3); else quit at once.
+fn ask_quit(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let Some(text) = castcorder_app::quitting::warning(&activity(app)) else {
+        quit(app);
+        return;
+    };
+    tracing::info!("Quit asks first: a call or a transfer is under way");
+    let handle = app.clone();
+    app.dialog()
+        .message(text)
+        .title("Quit Castcorder anyway?")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Quit anyway".into(),
+            "Keep running".into(),
+        ))
+        .show(move |yes| {
+            if yes {
+                tracing::info!("quitting anyway");
+                quit(&handle);
+            } else {
+                tracing::info!("kept running");
+            }
+        });
 }
 
 /// Finish the host's open files and stop it, then exit.

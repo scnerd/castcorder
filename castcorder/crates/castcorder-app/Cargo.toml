@@ -27,6 +27,7 @@ desktop = [
   "dep:tauri-plugin-clipboard-manager",
   "dep:tauri-plugin-deep-link",
   "dep:tauri-plugin-notification",
+  "dep:tauri-plugin-dialog",
   "dep:tauri-plugin-single-instance",
   "dep:tauri-plugin-updater",
   # generate_context! expands to serde_json paths.
@@ -61,6 +62,8 @@ tauri-plugin-clipboard-manager = { version = "2", optional = true }
 tauri-plugin-deep-link = { version = "2", optional = true }
 # Desktop notifications: a contact's invite to their call (cast-ogcq).
 tauri-plugin-notification = { version = "2", optional = true }
+# "Quit anyway?" when Quit would stop a call or a transfer (cast-4su3).
+tauri-plugin-dialog = { version = "2", optional = true }
 # Windows and Linux deliver a deep link by starting a second process; this
 # hands it to the running app instead of starting a second host.
 tauri-plugin-updater = { version = "2", optional = true }
