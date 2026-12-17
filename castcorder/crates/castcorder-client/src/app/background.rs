@@ -153,6 +153,7 @@ pub(super) fn on_outbox(ui: Ui, msg: &JsValue) {
     }
     LISTED.with(|l| *l.borrow_mut() = items);
     recount(ui);
+    ui.sync_listed.set(true);
 }
 
 /// The host confirmed an item (its local copy is deleted): list again.

@@ -6,7 +6,8 @@
 //! This library is the part without a webview, so it is tested in
 //! `task check`: [`host_control`] (start and stop the in-process host),
 //! [`deeplink`] (map `castcorder://` to the https call link), [`remembered`]
-//! (the last call link, reopened hidden at start so its page syncs), [`track`]
+//! (every host's call link, reopened hidden at start so its page syncs),
+//! [`sync_windows`] (a hidden window per host still owed files), [`track`]
 //! (stable or beta updates), [`autoupdate`] (when an update installs by
 //! itself), [`notify`] (desktop notifications for invites) and the
 //! app's flags ([`AppArgs`]). The Tauri shell is the `castcorder-app` binary
@@ -18,6 +19,7 @@ pub mod external;
 pub mod host_control;
 pub mod notify;
 pub mod remembered;
+pub mod sync_windows;
 pub mod track;
 
 use std::path::{Path, PathBuf};

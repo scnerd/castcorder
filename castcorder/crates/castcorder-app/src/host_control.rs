@@ -690,9 +690,35 @@ pub fn bridge_allows(label: &str, page_url: &str, origin: Option<&str>) -> bool 
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
 }
 
+/// Whether a page may tell the app it is busy (`call_busy`): the call
+/// window, or a hidden sync window (cast-5vyz, [`crate::sync_windows`]),
+/// showing the project's own pages. Sync windows may use nothing else.
+pub fn busy_report_allows(label: &str, page_url: &str, origin: Option<&str>) -> bool {
+    let label = if crate::sync_windows::is_sync_label(label) {
+        "call"
+    } else {
+        label
+    };
+    bridge_allows(label, page_url, origin)
+}
+
 #[cfg(test)]
 mod bridge_tests {
-    use super::bridge_allows;
+    use super::{bridge_allows, busy_report_allows};
+
+    #[test]
+    fn sync_windows_may_only_report_busy() {
+        let o = Some("https://cast.example");
+        assert!(busy_report_allows("sync-abc", "https://cast.example/#x", o));
+        assert!(busy_report_allows("call", "https://cast.example/#x", o));
+        assert!(!busy_report_allows(
+            "sync-abc",
+            "https://evil.example/#x",
+            o
+        ));
+        assert!(!busy_report_allows("main", "https://cast.example/#x", o));
+        assert!(!bridge_allows("sync-abc", "https://cast.example/#x", o));
+    }
 
     #[test]
     fn only_the_call_window_on_the_project_s_pages_may_use_the_bridge() {

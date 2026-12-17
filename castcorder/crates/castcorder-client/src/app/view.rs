@@ -1246,6 +1246,7 @@ pub(super) fn App() -> impl IntoView {
         video_pending: RwSignal::new(0),
         sync: RwSignal::new(String::new()),
         sync_left: RwSignal::new(0),
+        sync_listed: RwSignal::new(false),
         sync_done: RwSignal::new(String::new()),
         muted: RwSignal::new(false),
         mute_tip: RwSignal::new(false),

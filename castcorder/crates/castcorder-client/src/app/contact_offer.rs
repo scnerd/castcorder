@@ -55,25 +55,32 @@ pub(super) async fn invoke(cmd: &str, args: JsValue) -> Result<JsValue, String> 
         .map_err(|e| e.as_string().unwrap_or_else(|| describe(&e)))
 }
 
-/// In the app's call window on the project's pages, tell the app whether
-/// this page is in a call or still sending recordings (`call_busy`): an
-/// automatic update waits until it is neither (docs/release.md, "Updates").
+/// In the app's call window (or a hidden sync window) on the project's
+/// pages, tell the app whether this page is in a call or still sending
+/// recordings (`call_busy`): an automatic update waits until it is neither
+/// (docs/release.md, "Updates"). `checked` says the outbox was listed, so a
+/// sync window with nothing to send can close (cast-5vyz).
 pub(super) fn report_busy(ui: Ui) {
     if bridge().is_none() || super::home::is_local_page() {
         return;
     }
-    Effect::new(move |before: Option<bool>| {
-        let busy = ui.joined.get() || ui.sync_left.get() > 0;
-        if before != Some(busy) {
+    Effect::new(move |before: Option<(bool, bool)>| {
+        let now = (
+            ui.joined.get() || ui.sync_left.get() > 0,
+            ui.sync_listed.get(),
+        );
+        if before != Some(now) {
+            let (busy, checked) = now;
             spawn_local(async move {
                 let args = object();
                 set(&args, "busy", busy);
+                set(&args, "checked", checked);
                 if let Err(e) = invoke("call_busy", args).await {
                     tracing::warn!(error = %e, "the app was not told whether this page is busy");
                 }
             });
         }
-        busy
+        now
     });
 }
 

@@ -549,6 +549,10 @@ struct Ui {
     sync: RwSignal<String>,
     /// Background sync: items of this host still to deliver.
     sync_left: RwSignal<usize>,
+    /// Background sync: the outbox was listed at least once, so
+    /// `sync_left` is known (an app sync window with nothing to send
+    /// closes on it; cast-5vyz).
+    sync_listed: RwSignal<bool>,
     /// Background sync: how it ended (empty while it runs or never did).
     sync_done: RwSignal<String>,
     /// Muted in the call: the live stream's microphone is off. The raw

@@ -9,8 +9,9 @@
 //! `castcorder://` links (at startup, or handed over by a second launch) open
 //! the https call link in a call window. Closing that window leaves the call
 //! and hides it, so its page goes on delivering the recordings over a
-//! sync-only connection; the last link opened is remembered and reopened
-//! hidden at the next start (at login too) to finish that sync.
+//! sync-only connection; every host's link is remembered, the last reopens
+//! hidden at the next start (at login too) and every other host gets a
+//! hidden sync window, so each host's files go (cast-5vyz).
 //!
 //! Usage: `castcorder-app [host flags] [--hidden] [--smoke] [--no-register]
 //! [castcorder://LINK]`; the host flags are `castcorder-host`'s. `--smoke`
@@ -29,9 +30,10 @@ mod updates;
 
 use castcorder_app::AppArgs;
 use castcorder_app::host_control::{
-    Badge, HostControl, TrayRoom, bridge_allows, tray_badge, tray_room_label, tray_room_of,
-    tray_text,
+    Badge, HostControl, TrayRoom, bridge_allows, busy_report_allows, tray_badge, tray_room_label,
+    tray_room_of, tray_text,
 };
+use castcorder_app::sync_windows::{self, Act, SyncWindows};
 use castcorder_app::{deeplink, external, remembered};
 use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -53,9 +55,10 @@ const CALL: &str = "call";
 struct Shell {
     host: Arc<HostControl>,
     smoke: bool,
-    /// The call window says it is in a call or still sending recordings
-    /// ([`call_busy`]): an automatic update waits.
-    call_busy: std::sync::atomic::AtomicBool,
+    /// The host the call window shows, the hidden sync windows of the hosts
+    /// it left (cast-5vyz), and whether their pages are busy ([`call_busy`]):
+    /// an automatic update waits while any is.
+    sync: std::sync::Mutex<SyncWindows>,
 }
 
 fn main() {
@@ -105,7 +108,7 @@ fn main() {
         .manage(Shell {
             host: host.clone(),
             smoke: args.smoke,
-            call_busy: Default::default(),
+            sync: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
             contact_code,
@@ -140,8 +143,18 @@ fn main() {
                 let _ = w.eval("document.getElementById('leave')?.click()");
                 let _ = w.hide();
             }
+            if let WindowEvent::Destroyed = event
+                && sync_windows::is_sync_label(window.label())
+            {
+                sync_state(window.app_handle()).gone(window.label());
+            }
         })
         .on_page_load(|webview, payload| {
+            // The call window on a host's call page, whichever way it got
+            // there (a link, Rejoin of another host's room, a reload).
+            if webview.label() == CALL && payload.event() == PageLoadEvent::Finished {
+                call_shows(webview.app_handle(), payload.url().as_str());
+            }
             if webview.label() == MAIN
                 && payload.event() == PageLoadEvent::Finished
                 && webview.state::<Shell>().smoke
@@ -368,16 +381,40 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             open_link(&handle, url.as_str());
         }
     });
-    if let Some(link) = &args.link {
+    let all = match data_dir(app) {
+        Some(d) if !args.smoke => remembered::recall_all(&d),
+        _ => Vec::new(),
+    };
+    let call = if let Some(link) = &args.link {
         open_link(app, link);
-    } else if !args.smoke
-        && let Some(url) = data_dir(app).and_then(|d| remembered::recall(&d))
-    {
+        remembered::host_of(link)
+            .zip(deeplink::call_link(link).ok())
+            .map(|(host, url)| remembered::Remembered { host, url })
+    } else if let Some(last) = all.first() {
         // The last call's page, hidden: it delivers what its outbox still
         // holds (at login too), without joining.
         tracing::info!("reopening the last call link hidden, to finish syncing");
-        call_window(app, &url, false);
+        call_window(app, &last.url, false);
+        Some(last.clone())
+    } else {
+        None
+    };
+    // Every other host this app has called: a hidden sync window each, so
+    // files owed to an earlier host go too (cast-5vyz).
+    let acts = sync_state(app).at_start(&all, call.as_ref());
+    if !acts.is_empty() {
+        tracing::info!(
+            hosts = acts.len(),
+            "checking what earlier hosts are still owed"
+        );
     }
+    apply(app, acts);
+}
+
+/// The sync windows' state.
+fn sync_state(app: &AppHandle) -> std::sync::MutexGuard<'_, SyncWindows> {
+    let shell: &Shell = app.state::<Shell>().inner();
+    shell.sync.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The app's data folder (the last call link is kept there).
@@ -675,6 +712,74 @@ fn open_link(app: &AppHandle, link: &str) {
         tracing::warn!(error = %e, "call link not remembered; it will not sync after a restart");
     }
     call_window(app, &url, true);
+    call_shows(app, &url);
+}
+
+/// The call window shows `url`. A host's call page is remembered, and the
+/// host the window showed before gets a hidden sync window, since its page
+/// is gone (cast-5vyz).
+fn call_shows(app: &AppHandle, url: &str) {
+    if !app.state::<Shell>().host.page_allowed(url) {
+        return;
+    }
+    let (Some(host), Some(sync_url)) = (remembered::host_of(url), remembered::sync_url(url)) else {
+        return;
+    };
+    if let Some(dir) = data_dir(app)
+        && let Err(e) = remembered::remember(&dir, url)
+    {
+        tracing::warn!(error = %e, "call link not remembered; it will not sync after a restart");
+    }
+    let acts = sync_state(app).call_moved(remembered::Remembered {
+        host,
+        url: sync_url,
+    });
+    apply(app, acts);
+}
+
+/// Make and close sync windows, off the caller's thread: on Windows, making
+/// a window from a synchronous command or event handler deadlocks.
+fn apply(app: &AppHandle, acts: Vec<Act>) {
+    if acts.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for act in acts {
+            match act {
+                Act::Open { label, url } => sync_window(&app, &label, &url),
+                Act::Close { label } => {
+                    if let Some(w) = app.get_webview_window(&label) {
+                        tracing::info!(window = %label, "sync window done");
+                        let _ = w.destroy();
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A hidden window on a host's call link whose page delivers what the
+/// outbox still holds for that host, without joining; it closes once it
+/// has nothing to send ([`SyncWindows::report`]).
+fn sync_window(app: &AppHandle, label: &str, url: &str) {
+    let Ok(parsed) = url.parse() else { return };
+    if !app.state::<Shell>().host.page_allowed(url) || app.get_webview_window(label).is_some() {
+        sync_state(app).gone(label);
+        return;
+    }
+    tracing::info!(window = %label, "syncing with an earlier host in a hidden window");
+    let nav = app.clone();
+    if let Err(e) = WebviewWindowBuilder::new(app, label, WebviewUrl::External(parsed))
+        .on_navigation(move |u| nav.state::<Shell>().host.page_allowed(u.as_str()))
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .title("Castcorder sync")
+        .visible(false)
+        .build()
+    {
+        tracing::warn!(error = %e, window = %label, "no sync window");
+        sync_state(app).gone(label);
+    }
 }
 
 /// Show `url` in the call window (made if needed), or load it hidden.
@@ -745,6 +850,15 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         Ok(()) => tracing::info!(%origin, "the call window may reach the contacts"),
         Err(e) => tracing::warn!(error = %e, "the call window cannot reach the contacts"),
     }
+    // Sync windows (cast-5vyz) only say whether they still send.
+    let sync = CapabilityBuilder::new("sync-window-busy")
+        .local(false)
+        .window(format!("{}*", sync_windows::PREFIX))
+        .remote(format!("{origin}/*"))
+        .permission("allow-call-busy");
+    if let Err(e) = app.add_capability(sync) {
+        tracing::warn!(error = %e, "sync windows cannot say when they are done");
+    }
 }
 
 /// The host, if `webview` may use the bridge ([`bridge_allows`]).
@@ -785,14 +899,34 @@ fn joined_rooms_save(
     bridged(&webview, &shell)?.save_joined_rooms(&rooms)
 }
 
-/// The call window says whether it is in a call or still sending its
-/// recordings: an automatic update waits while it is (docs/release.md).
+/// The call window or a sync window says whether it is in a call or still
+/// sending its recordings: an automatic update waits while one is
+/// (docs/release.md), and a sync window with nothing to send closes
+/// (cast-5vyz). `checked`: its outbox was listed (pages before cast-5vyz
+/// do not say).
 #[tauri::command]
-fn call_busy(webview: Webview, shell: State<'_, Shell>, busy: bool) -> Result<(), String> {
-    bridged(&webview, &shell)?;
-    shell
-        .call_busy
-        .store(busy, std::sync::atomic::Ordering::SeqCst);
+fn call_busy(
+    webview: Webview,
+    shell: State<'_, Shell>,
+    busy: bool,
+    checked: Option<bool>,
+) -> Result<(), String> {
+    let url = webview.url().map_err(|e| e.to_string())?;
+    let origin = shell.host.project_origin();
+    if !busy_report_allows(webview.label(), url.as_str(), origin.as_deref()) {
+        return Err("only the call window on the project's pages may do that".into());
+    }
+    let label = webview.label();
+    let acts = {
+        let mut sync = shell.sync.lock().unwrap_or_else(|e| e.into_inner());
+        if label == CALL {
+            sync.call_report(busy);
+            Vec::new()
+        } else {
+            sync.report(label, busy, checked)
+        }
+    };
+    apply(webview.app_handle(), acts);
     Ok(())
 }
 
@@ -806,8 +940,7 @@ fn activity(app: &AppHandle) -> castcorder_app::autoupdate::Activity {
     };
     castcorder_app::autoupdate::Activity {
         call_window_shown: shown(CALL),
-        call_window_busy: app.get_webview_window(CALL).is_some()
-            && shell.call_busy.load(std::sync::atomic::Ordering::SeqCst),
+        call_window_busy: shell.sync.lock().unwrap_or_else(|e| e.into_inner()).busy(),
         window_shown: shown(MAIN),
         ..shell.host.activity()
     }
