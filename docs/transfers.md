@@ -76,7 +76,7 @@ delivers from its background process; only a browser guest depends on an open pa
   `castcorder-app/src/remembered.rs::every_hosts_latest_link_is_kept`,
   `castcorder-core/tests/outbox_sim.rs::a_handed_over_item_is_no_longer_pending`,
   `castcorder-client/browser-test/lib/handoff.mjs`
-- Gaps: cast-5udb.3 (the service sends nothing while the call window is in a call), cast-5udb.4 (a host cannot ask an online device for what it
+- Gaps: cast-5udb.4 (a host cannot ask an online device for what it
   owes).
 
 ### T2. Nothing is deleted before the host holds it durably
@@ -143,9 +143,10 @@ Only these stop or delay a transfer. A new one needs a version bump (see above).
   `castcorder-app/tests/sync_only.rs::a_kick_also_closes_the_kicked_devices_sync_only_connection_and_its_pull`,
   `castcorder-core/tests/offer_limits.rs::a_track_that_cannot_fit_the_disk_is_refused`,
   `castcorder-core/tests/offer_limits.rs::one_device_cannot_offer_without_bound`,
-  `castcorder-client/browser-test/lib/flaccopy.mjs`
-- Gaps: cast-5udb.3 (the device-side half of hold 1; today a sync window for host A does
-  not know the same app records for host B).
+  `castcorder-client/browser-test/lib/flaccopy.mjs`,
+  `castcorder-app/tests/sync_only.rs::the_install_holds_while_a_take_records_and_paces_in_a_call`
+  (hold 1 on an install: while its call window records a take, for any host, the delivery
+  service sends nothing to any host; cast-5udb.3)
 
 ### T6. Uploads never starve a live call
 
@@ -156,8 +157,12 @@ live call is paced, whichever host it goes to.
 
 - Source: David, 2026-12-09 (#257).
 - Checked by: `castcorder-client/src/pacer.rs::unpaced_uploads_fill_the_queue_and_paced_ones_do_not`,
-  `castcorder-client/browser-test/journey.mjs`
-- Gaps: cast-5udb.3.
+  `castcorder-client/browser-test/journey.mjs`,
+  `castcorder-client/src/pacer.rs::a_share_of_the_rate_refills_that_share`,
+  `castcorder-app/src/delivery.rs::in_a_call_the_service_sends_at_the_page_s_pace`,
+  `castcorder-app/tests/sync_only.rs::the_install_holds_while_a_take_records_and_paces_in_a_call`
+  (on an install the call window's page measures the link and reports it (upload_pace); it
+  and the delivery service each send at half of it, whichever host each sends to; cast-5udb.3)
 
 ### T7. One order per device, and the better item goes first
 
@@ -258,17 +263,17 @@ update installs only once the app has been quiet, including no transfers either 
 
 ## Current behaviour against the target
 
-| Area                              | Today                                                                                               | Target                                                                               | Bead                     |
-| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------ |
-| Who delivers an app guest's files | the app's background process, for every owed host, no windows (in a call: the call connection)      | the same                                                                             | done (#299, cast-5udb.6) |
-| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | done (#296, #298)        |
-| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4              |
-| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3              |
-| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | cast-5udb.3              |
-| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5              |
-| Quit with items owed              | warns (#296)                                                                                        | warns                                                                                | done                     |
-| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                     |
-| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                     |
+| Area                              | Today                                                                                               | Target                                                                               | Bead                            |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------- |
+| Who delivers an app guest's files | the app's background process, for every owed host, no windows (in a call: the call connection)      | the same                                                                             | done (#299, cast-5udb.6)        |
+| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | done (#296, #298)               |
+| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4                     |
+| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | done for installs (cast-5udb.3) |
+| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | done for installs (cast-5udb.3) |
+| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5                     |
+| Quit with items owed              | warns (#296)                                                                                        | warns                                                                                | done                            |
+| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                            |
+| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                            |
 
 ## Target design for the install's delivery service
 
@@ -317,8 +322,10 @@ Epic cast-5udb. Each is one bead and one PR, in this order; the first two do not
    call window, once the app answers `outbox_ready`, drops each item it handed over (outside a
    call) and never opens a sync-only connection itself; the service leaves the window's host to
    a page that does not hand over (an older client). Nothing is sent by the service while the
-   window is in a call (until cast-5udb.3). Still to do: dial at once on presence (cast-5udb.4).
-4. **cast-5udb.3.** Device-wide holds and pacing in the service (T5.1, T6).
+   window is in a call (until cast-5udb.3, now paced instead). Still to do: dial at once on presence (cast-5udb.4).
+4. **cast-5udb.3 (done).** Device-wide holds and pacing in the service (T5.1, T6): while the call
+   window records a take the service sends nothing; in a call it sends at half the pace the
+   page measures for the link (`upload_pace`), the page's own uploads at the other half.
 5. **cast-5udb.4.** The host asks an online install that owes it (T1).
 6. **cast-5udb.5.** App guests keep delivered items 7 days (T2).
 

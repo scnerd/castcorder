@@ -20,11 +20,15 @@
 //!   item leaves the disk outbox; a refused one stays (T5.3).
 //! - A host that cannot be reached, or a connection that fails, is tried
 //!   again with backoff (5 s doubling to 5 min).
-//! - Holds ([`Owed::hold`]): while the call window is in a call nothing is
-//!   sent (until device-wide pacing, cast-5udb.3), and the host the call
-//!   window is on is left to the window's page, which delivers there as
-//!   before (until slice 3b moves that here too). Either ends a connection
-//!   under way; it resumes where it stopped (T4).
+//! - Holds ([`Owed::hold`]): while a take records on this device (in the
+//!   call window, any host's call) nothing is sent to any host (T5.1); the
+//!   host the call window is on is left to a page that still delivers
+//!   itself. Either ends a connection under way; it resumes where it
+//!   stopped (T4).
+//! - Pacing (T6, cast-5udb.3): while this device is in a live call its
+//!   uploads share the uplink with the call's media, so the service sends
+//!   at the pace the call window's page measures for that link (its share
+//!   of it); out of a call, at full speed.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -68,11 +72,17 @@ const STALL: Duration = Duration::from_secs(60);
 /// How much may wait in the data channel's send queue.
 const MAX_BUFFERED: usize = 256 * 1024;
 
+/// The smallest burst a paced connection may send at once (a frame fits).
+const MIN_BURST: f64 = 20.0 * 1024.0;
+
 /// What a hold asks of the service now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hold {
-    /// Send nothing (the call window is in a call).
+    /// Send nothing (a take records on this device).
     pub all: bool,
+    /// Send at most this many bytes per second (this device is in a live
+    /// call); `None`: as fast as the connection takes it.
+    pub pace: Option<u64>,
     /// The host (short id) the call window's page delivers to itself.
     pub host: Option<String>,
 }
@@ -204,7 +214,10 @@ impl Service {
             };
             let to = link.host;
             let mut exchange = |sealed: &[u8]| route(&to, sealed);
-            let keep_going = || !stop.load(Ordering::Relaxed) && !d.owed.hold().holds(&host);
+            let keep_going = || {
+                let h = d.owed.hold();
+                (!stop.load(Ordering::Relaxed) && !h.holds(&host)).then_some(h.pace)
+            };
             d.owed.delivering(true);
             let r = deliver(
                 &signer,
@@ -307,7 +320,8 @@ pub struct Dialing<'a> {
 
 /// Deliver `items` (all owed to `link`'s host) from `outbox` over one
 /// sync-only connection, its offer carried by `exchange`, while
-/// `keep_going`. Confirmed items leave `outbox`.
+/// `keep_going` answers (with the pace to send at, if any). Confirmed items
+/// leave `outbox`.
 pub fn deliver<S: Storage>(
     signer: &Signer,
     link: &CallLink,
@@ -315,7 +329,7 @@ pub fn deliver<S: Storage>(
     outbox: &DiskOutbox<S>,
     exchange: &mut Exchange<'_>,
     dialing: &Dialing<'_>,
-    keep_going: &dyn Fn() -> bool,
+    keep_going: &dyn Fn() -> Option<Option<u64>>,
 ) -> Result<Report, String> {
     if items.is_empty() {
         return Ok(Report::default());
@@ -388,14 +402,23 @@ pub fn deliver<S: Storage>(
         asked.insert(id, o);
     }
     let mut open = held.len();
+    let mut tokens = MIN_BURST;
+    let mut refilled = Instant::now();
     let mut moved = Instant::now();
     let result = loop {
         if open == 0 {
             break Ok(());
         }
-        if !keep_going() {
+        let Some(pace) = keep_going() else {
             report.held = true;
             break Ok(());
+        };
+        let now = Instant::now();
+        let dt = now.duration_since(refilled).as_secs_f64();
+        refilled = now;
+        if let Some(rate) = pace {
+            let rate = rate as f64;
+            tokens = (tokens + rate * dt).min((rate * 0.1).max(MIN_BURST));
         }
         dialer.poll();
         if let Some(why) = dialer.gone() {
@@ -433,8 +456,11 @@ pub fn deliver<S: Storage>(
                 Err(e) => return finish(&mut dialer, Err(format!("data channel: {e:?}"))),
             }
         }
-        while data.buffered() < MAX_BUFFERED {
+        while data.buffered() < MAX_BUFFERED && (pace.is_none() || tokens > 0.0) {
             let Some(m) = ob.poll_transmit() else { break };
+            if pace.is_some() {
+                tokens -= m.len() as f64;
+            }
             if let Err(e) = data.send(m) {
                 return finish(&mut dialer, Err(format!("data channel: {e:?}")));
             }
@@ -524,13 +550,13 @@ mod tests {
         assert!(
             Hold {
                 all: true,
-                host: None
+                ..Default::default()
             }
             .holds("a")
         );
         let h = Hold {
-            all: false,
             host: Some("a".into()),
+            ..Default::default()
         };
         assert!(h.holds("a") && !h.holds("b"));
     }

@@ -74,11 +74,25 @@ pub(super) fn send_room() -> f64 {
 /// From the connection's stats, once a second: the round trip and the
 /// browser's outgoing estimate, which set how fast uploads may go in a call.
 pub(super) fn observe_link(rtt_s: f64, available_bps: f64) {
+    // In the app, the install's delivery service sends beside this page on
+    // the same uplink (cast-5udb.3): each gets half of what the link was
+    // found to carry, and the app hears the rate once a second.
+    let shared = in_live_call() && super::handoff::app_delivers() == Some(true);
     let (rate, n) = PACER.with(|p| {
         let mut p = p.borrow_mut();
         p.observe(rtt_s, available_bps);
+        p.set_share(if shared { 0.5 } else { 1.0 });
         (p.rate(), p.observations())
     });
+    if shared {
+        spawn_local(async move {
+            let args = object();
+            set(&args, "rate", rate * 0.5);
+            if let Err(e) = super::contact_offer::invoke("upload_pace", args).await {
+                tracing::debug!(error = %e, "the app was not told the upload pace");
+            }
+        });
+    }
     if n % 10 == 0 && in_live_call() {
         info!(
             upload_kb_s = (rate / 1024.0) as u64,

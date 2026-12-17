@@ -929,8 +929,8 @@ fn the_install_delivers_what_its_call_window_owes_two_hosts_with_no_window() {
             now_ms(),
         )],
         hold: std::sync::Mutex::new(Hold {
-            all: false,
             host: Some(HostId::parse(hosts[0].host_id()).unwrap().short()),
+            ..Default::default()
         }),
     });
     let d = Delivery {
@@ -983,5 +983,141 @@ fn the_install_delivers_what_its_call_window_owes_two_hosts_with_no_window() {
     for h in hosts {
         h.stop();
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// cast-5udb.3 (docs/transfers.md T5.1, T6): while a take records on this
+/// device the service sends nothing to any host; while the device is in a
+/// live call it sends at the pace the call window measured for the link,
+/// not as fast as the connection takes it; out of a call, at full speed.
+// transfers: T5
+// transfers: T6
+#[test]
+fn the_install_holds_while_a_take_records_and_paces_in_a_call() {
+    use castcorder_core::disk_outbox::DiskOutbox;
+    use castcorder_host::delivery::{Delivery, Dialing, Hold, Service};
+    use castcorder_link::{CallLink, CallSecret, HostId};
+
+    let root = std::env::temp_dir().join(format!("castcorder-app-pace-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let host = delivery_host(&root.join("a"));
+    let outbox = DiskOutbox::new(
+        castcorder_port_disk::FsStorage::new(root.join("outbox")).unwrap(),
+        SyncConfig::default(),
+    );
+    let window = device_of(&host, 1);
+    let w = connect(&host, "show", 1, false).unwrap();
+    let mut w_rpc = rpc(&w);
+    let (_, call) = join(&w, &mut w_rpc, "Window");
+    let call = call.expect("told its call");
+    for path in ["/take/start", "/take/stop"] {
+        let (code, body) = request(host.http_addr(), "POST", path, "");
+        assert_eq!(code, 200, "{body}");
+    }
+    drop(w_rpc);
+    drop(w);
+    wait("the show empties", || live_room(&host).is_none());
+
+    // Two takes of 256 KiB each, owed to the host.
+    let id = HostId::parse(host.host_id()).unwrap();
+    let scope = format!("link-{}", id.short());
+    let disk = SimDisk::new(9);
+    let owe = |name: &str, seed: usize| {
+        let track = data(256 * 1024 + seed);
+        let file = format!("{name}.wav");
+        let mut f = disk.open(&file).unwrap();
+        f.write_at(0, &track).unwrap();
+        f.sync().unwrap();
+        let mut ob: GuestOutbox<SimFile> = GuestOutbox::new("x", SyncConfig::default());
+        let offer = ob
+            .add(
+                TrackOffer {
+                    device: window.clone(),
+                    take: TakeId(1),
+                    source: SourceId(name.into()),
+                    kind: SourceKind::Audio,
+                    name: name.into(),
+                    size: 0,
+                    root: [0; 32],
+                    format: "wav".into(),
+                },
+                disk.open(&file).unwrap(),
+            )
+            .unwrap();
+        outbox.write(&scope, &offer, 0, &track).unwrap();
+        outbox
+            .finish(&scope, &call.room, &call.call, &offer)
+            .unwrap();
+    };
+    owe("t0", 1);
+    let peers = castcorder_host::lan::Peers::default();
+    peers.found("h", host.host_id(), vec![lan_addr(&host)]);
+    let install: [u8; 32] = [8; 32];
+    let side = Arc::new(AppSide {
+        links: vec![
+            CallLink {
+                host: id,
+                secret: CallSecret::parse(&host.call_secret("show").unwrap()).unwrap(),
+            }
+            .url("https://rendezvous.invalid", "0"),
+        ],
+        delegations: vec![identity::sign_delegation(
+            &[1; 32],
+            &identity::public_key(&install),
+            now_ms(),
+        )],
+        hold: std::sync::Mutex::new(Hold {
+            all: true,
+            ..Default::default()
+        }),
+    });
+    let d = Delivery {
+        outbox: root.join("outbox"),
+        key: install,
+        owed: side.clone(),
+    };
+    let mut service = Service::default();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut route = |to: &HostId, sealed: &[u8]| {
+        castcorder_host::lan::exchange(&peers, None, to, sealed, Duration::from_secs(10))
+    };
+    let dialing = Dialing {
+        bind: std::net::Ipv4Addr::LOCALHOST.into(),
+        advertise: &[std::net::Ipv4Addr::LOCALHOST.into()],
+        stun: None,
+    };
+
+    // A take records here: nothing goes.
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert!(r.is_empty(), "held while a take records: {r:?}");
+    assert_eq!(outbox.list().unwrap().len(), 1);
+
+    // Out of a call: full speed.
+    *side.hold.lock().unwrap() = Hold::default();
+    let t = Instant::now();
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    let fast = t.elapsed();
+    assert_eq!(r[0].1.as_ref().map(|r| r.delivered), Ok(1), "{r:?}");
+
+    // In a call, paced at 64 KiB/s: 256 KiB take about four seconds.
+    owe("t1", 2);
+    *side.hold.lock().unwrap() = Hold {
+        pace: Some(64 * 1024),
+        ..Default::default()
+    };
+    let t = Instant::now();
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    let paced = t.elapsed();
+    assert_eq!(r[0].1.as_ref().map(|r| r.delivered), Ok(1), "{r:?}");
+    assert!(
+        paced >= Duration::from_secs(3),
+        "paced to the call's link: {paced:?} (unpaced {fast:?})"
+    );
+    assert!(
+        fast < paced / 2,
+        "unpaced is much faster: {fast:?} vs {paced:?}"
+    );
+    assert!(outbox.list().unwrap().is_empty());
+    host.stop();
     let _ = std::fs::remove_dir_all(&root);
 }

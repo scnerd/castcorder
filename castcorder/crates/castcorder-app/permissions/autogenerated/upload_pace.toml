@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upload-pace"
+description = "Enables the upload_pace command without any pre-configured scope."
+commands.allow = ["upload_pace"]
+
+[[permission]]
+identifier = "deny-upload-pace"
+description = "Denies the upload_pace command without any pre-configured scope."
+commands.deny = ["upload_pace"]
