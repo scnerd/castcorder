@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delegation-save"
+description = "Enables the delegation_save command without any pre-configured scope."
+commands.allow = ["delegation_save"]
+
+[[permission]]
+identifier = "deny-delegation-save"
+description = "Denies the delegation_save command without any pre-configured scope."
+commands.deny = ["delegation_save"]

@@ -1306,6 +1306,7 @@ pub(super) fn App() -> impl IntoView {
     popups::register_flag("devices", "#devices-dialog", ui.devices.open);
     popups::install();
     super::contact_offer::report_busy(ui);
+    super::delegate::vouch_for_install();
     // The tab title and icon say "recording" too, for a guest in another tab.
     Effect::new(move |_| {
         let take = ui.take.get();

@@ -814,6 +814,7 @@ dependencies = [
  "castcorder-rendezvous",
  "castcorder-transfer",
  "castcorder-transport",
+ "getrandom 0.4.3",
  "opus",
  "semver",
  "serde_json",

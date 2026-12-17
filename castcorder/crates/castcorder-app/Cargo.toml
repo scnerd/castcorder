@@ -30,8 +30,6 @@ desktop = [
   "dep:tauri-plugin-dialog",
   "dep:tauri-plugin-single-instance",
   "dep:tauri-plugin-updater",
-  # generate_context! expands to serde_json paths.
-  "dep:serde_json",
 ]
 # The host participant's microphone through GStreamer (`--participate`, and
 # joining and leaving from the window at runtime).
@@ -50,6 +48,8 @@ metal = ["transcribe", "castcorder-host/whisper-metal"]
 castcorder-core.workspace = true
 castcorder-host = { path = "../castcorder-host" }
 castcorder-link.workspace = true
+# The install's own device key (install_key, cast-5udb.2).
+getrandom = "0.4"
 # The install's own outbox on disk (handoff, cast-5udb.1).
 castcorder-port-disk.workspace = true
 castcorder-protocol.workspace = true
@@ -58,7 +58,8 @@ tracing.workspace = true
 semver = "1"
 # Which links a page may open in the system browser.
 url = "2"
-serde_json = { workspace = true, optional = true }
+# The install key's delegations (install_key); generate_context! uses it too.
+serde_json.workspace = true
 tauri = { version = "2", optional = true, features = ["tray-icon"] }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-clipboard-manager = { version = "2", optional = true }
