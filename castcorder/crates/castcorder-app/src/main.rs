@@ -28,6 +28,7 @@ use std::time::Duration;
 mod updates;
 
 use castcorder_app::AppArgs;
+use castcorder_app::handoff::Handoff;
 use castcorder_app::host_control::{
     Badge, HostControl, TrayRoom, bridge_allows, tray_badge, tray_room_label, tray_room_of,
     tray_text,
@@ -56,6 +57,9 @@ struct Shell {
     /// The call window says it is in a call or still sending recordings
     /// ([`call_busy`]): an automatic update waits.
     call_busy: std::sync::atomic::AtomicBool,
+    /// The install's own outbox, which the call window copies its items
+    /// into (cast-5udb.1); opened at setup.
+    handoff: std::sync::OnceLock<Handoff>,
 }
 
 fn main() {
@@ -107,13 +111,18 @@ fn main() {
             host: host.clone(),
             smoke: args.smoke,
             call_busy: Default::default(),
+            handoff: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
             contact_code,
             contact_add,
             joined_rooms_save,
             show_home,
-            call_busy
+            call_busy,
+            outbox_status,
+            outbox_write,
+            outbox_finish,
+            outbox_delivered
         ])
         .setup(move |app| {
             if !args.smoke {
@@ -259,6 +268,18 @@ fn smoke_dist(args: &mut AppArgs) {
 
 fn setup(app: &AppHandle, args: &AppArgs) {
     let shell = app.state::<Shell>();
+    if !args.smoke
+        && let Some(dir) = data_dir(app)
+    {
+        match Handoff::open(&dir) {
+            Ok(h) => {
+                let _ = shell.handoff.set(h);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "no outbox on disk; the call window keeps its items alone")
+            }
+        }
+    }
     // The recordings folder Settings moved the library to (cast-hs4), unless
     // `--library` names one; and Settings may move it again.
     if !args.smoke
@@ -769,7 +790,11 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         .permission("allow-contact-add")
         .permission("allow-joined-rooms-save")
         .permission("allow-show-home")
-        .permission("allow-call-busy");
+        .permission("allow-call-busy")
+        .permission("allow-outbox-status")
+        .permission("allow-outbox-write")
+        .permission("allow-outbox-finish")
+        .permission("allow-outbox-delivered");
     match app.add_capability(capability) {
         Ok(()) => tracing::info!(%origin, "the call window may reach the contacts"),
         Err(e) => tracing::warn!(error = %e, "the call window cannot reach the contacts"),
@@ -823,6 +848,80 @@ fn call_busy(webview: Webview, shell: State<'_, Shell>, busy: bool) -> Result<()
         .call_busy
         .store(busy, std::sync::atomic::Ordering::SeqCst);
     Ok(())
+}
+
+/// The install's outbox, if the call window may reach it.
+fn handoff<'a>(webview: &Webview, shell: &'a State<'_, Shell>) -> Result<&'a Handoff, String> {
+    bridged(webview, shell)?;
+    shell
+        .handoff
+        .get()
+        .ok_or_else(|| "no outbox on disk".to_string())
+}
+
+/// The call window asks whether the install holds an item of its outbox
+/// (`offer`: hex of its postcard encoding), or how much of it
+/// (cast-5udb.1): `{held, have}`.
+#[tauri::command]
+fn outbox_status(
+    webview: Webview,
+    shell: State<'_, Shell>,
+    scope: String,
+    offer: String,
+) -> Result<(bool, u64), String> {
+    let s = handoff(&webview, &shell)?.status(&scope, &offer)?;
+    Ok((s.held, s.have))
+}
+
+/// A piece of an item: the raw body, with `x-scope`, `x-offer` and
+/// `x-offset` headers.
+#[tauri::command]
+fn outbox_write(
+    webview: Webview,
+    shell: State<'_, Shell>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let h = handoff(&webview, &shell)?;
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+            .ok_or_else(|| format!("no {name} header"))
+    };
+    let (scope, offer) = (header("x-scope")?, header("x-offer")?);
+    let offset: u64 = header("x-offset")?
+        .parse()
+        .map_err(|_| "x-offset is not a number".to_string())?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("the piece must be raw bytes".into());
+    };
+    h.write(&scope, &offer, offset, bytes)
+}
+
+/// Every piece of an item was sent: the install holds it if it matches.
+#[tauri::command]
+fn outbox_finish(
+    webview: Webview,
+    shell: State<'_, Shell>,
+    scope: String,
+    room: String,
+    call: String,
+    offer: String,
+) -> Result<(), String> {
+    handoff(&webview, &shell)?.finish(&scope, &room, &call, &offer)
+}
+
+/// The page's delivery confirmed an item: the install drops its copy.
+#[tauri::command]
+fn outbox_delivered(
+    webview: Webview,
+    shell: State<'_, Shell>,
+    scope: String,
+    offer: String,
+) -> Result<(), String> {
+    handoff(&webview, &shell)?.delivered(&scope, &offer)
 }
 
 /// What the app is doing, for an automatic update: the host's calls and

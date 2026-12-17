@@ -5,7 +5,8 @@
 //!
 //! This library is the part without a webview, so it is tested in
 //! `task check`: [`host_control`] (start and stop the in-process host),
-//! [`deeplink`] (map `castcorder://` to the https call link), [`remembered`]
+//! [`deeplink`] (map `castcorder://` to the https call link), [`handoff`]
+//! (the call window's items copied into the install's own outbox), [`remembered`]
 //! (the last call link, reopened hidden at start so its page syncs), [`track`]
 //! (stable or beta updates), [`autoupdate`] (when an update installs by
 //! itself), [`quitting`] (what Quit would stop, asked first; cast-4su3),
@@ -16,6 +17,7 @@
 pub mod autoupdate;
 pub mod deeplink;
 pub mod external;
+pub mod handoff;
 pub mod host_control;
 pub mod notify;
 pub mod quitting;

@@ -50,6 +50,9 @@ metal = ["transcribe", "castcorder-host/whisper-metal"]
 castcorder-core.workspace = true
 castcorder-host = { path = "../castcorder-host" }
 castcorder-link.workspace = true
+# The install's own outbox on disk (handoff, cast-5udb.1).
+castcorder-port-disk.workspace = true
+castcorder-protocol.workspace = true
 tracing.workspace = true
 # Beta versions (0.1.4-beta.N) against releases: the update track.
 semver = "1"
