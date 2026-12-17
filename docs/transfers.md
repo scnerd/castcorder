@@ -289,17 +289,18 @@ The parts already exist as libraries; the change is where they run.
 
 Each is one bead and one PR, in this order; the first two do not depend on each other.
 
-1. **SVC-DISK.** An app-owned outbox on disk: the call window hands each finished track (FLAC
-   copy, WAV, sidecar, timing) to the app process over the bridge, verified by hash, and removes
-   it from OPFS once the process holds it. Nothing delivers from it yet; the page keeps
-   delivering what it still holds, so nothing regresses meanwhile.
+1. **SVC-DISK.** An app-owned outbox on disk: the call window copies each finished item (FLAC
+   copy, WAV, sidecar, timing) to the app process over the bridge, written as `.partial` and
+   renamed only once it matches the offer's size and root (T3). OPFS is left alone and the page
+   keeps delivering as today; when the page's delivery confirms an item, the app drops its disk
+   copy. Nothing delivers from disk yet, so nothing regresses and nothing is stranded.
 2. **SVC-KEY.** The install's key speaks for the call window's device: a statement signed once by
    the WebCrypto key, and the host's alias for it (admission, membership, each call's device
    list).
 3. **cast-5vyz.** The delivery service: the Rust outbox and uploader dialling every owed host
    sync-only, retrying with backoff and at once on presence; the call window stops delivering
-   what the process holds; the update's quiet check counts it. This closes "only the last call
-   link".
+   what the process holds, and its OPFS copy goes once the disk copy is verified; the update's
+   quiet check counts it. This closes "only the last call link".
 4. **SVC-HOLDS.** Device-wide holds and pacing in the service (T5.1, T6).
 5. **SVC-ASK.** The host asks an online install that owes it (T1).
 6. **SVC-KEEP.** App guests keep delivered items 7 days (T2).
