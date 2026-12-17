@@ -60,6 +60,8 @@ struct Shell {
     /// The install's own outbox, which the call window copies its items
     /// into (cast-5udb.1); opened at setup.
     handoff: std::sync::OnceLock<Handoff>,
+    /// What the app tells the install's delivery service (cast-5vyz).
+    owed: std::sync::OnceLock<Arc<castcorder_app::delivery::AppOwed>>,
 }
 
 fn main() {
@@ -112,6 +114,7 @@ fn main() {
             smoke: args.smoke,
             call_busy: Default::default(),
             handoff: Default::default(),
+            owed: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
             contact_code,
@@ -280,6 +283,22 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             Err(e) => {
                 tracing::warn!(error = %e, "no outbox on disk; the call window keeps its items alone")
             }
+        }
+        // The install's delivery service (cast-5vyz): what that outbox owes
+        // other hosts goes to them from here, with no window.
+        match castcorder_app::install_key::secret(&dir) {
+            Ok(key) => {
+                let owed = Arc::new(castcorder_app::delivery::AppOwed::new(&dir));
+                let _ = shell.owed.set(owed.clone());
+                shell
+                    .host
+                    .use_delivery(castcorder_host::delivery::Delivery {
+                        outbox: dir.join(castcorder_app::handoff::DIR),
+                        key,
+                        owed,
+                    });
+            }
+            Err(e) => tracing::warn!(error = %e, "no install key; no delivery service"),
         }
     }
     // The recordings folder Settings moved the library to (cast-hs4), unless
@@ -738,6 +757,11 @@ fn call_window(app: &AppHandle, url: &str, visible: bool) {
         tracing::warn!(url = %url, "not opening a page that is neither this host nor its rendezvous");
         return;
     }
+    // The page there delivers to its own host; the service leaves that
+    // host to it (cast-5vyz).
+    if let Some(owed) = app.state::<Shell>().owed.get() {
+        owed.set_window_url(Some(url));
+    }
     if let Some(w) = app.get_webview_window(CALL) {
         let _ = w.navigate(parsed);
         if visible {
@@ -754,7 +778,12 @@ fn call_window(app: &AppHandle, url: &str, visible: bool) {
         .on_navigation(move |u| {
             // A page in the window (a link, a redirect) may not take it to
             // another site either.
-            nav.state::<Shell>().host.page_allowed(u.as_str())
+            let shell = nav.state::<Shell>();
+            let allowed = shell.host.page_allowed(u.as_str());
+            if allowed && let Some(owed) = shell.owed.get() {
+                owed.set_window_url(Some(u.as_str()));
+            }
+            allowed
         })
         // Links in the call's chat open in the system browser.
         .on_new_window(|u, _| new_window(u))
@@ -846,11 +875,21 @@ fn joined_rooms_save(
 /// The call window says whether it is in a call or still sending its
 /// recordings: an automatic update waits while it is (docs/release.md).
 #[tauri::command]
-fn call_busy(webview: Webview, shell: State<'_, Shell>, busy: bool) -> Result<(), String> {
+fn call_busy(
+    webview: Webview,
+    shell: State<'_, Shell>,
+    busy: bool,
+    in_call: Option<bool>,
+) -> Result<(), String> {
     bridged(&webview, &shell)?;
     shell
         .call_busy
         .store(busy, std::sync::atomic::Ordering::SeqCst);
+    // In a call, the delivery service sends nothing (until device-wide
+    // pacing, cast-5udb.3).
+    if let (Some(on), Some(owed)) = (in_call, shell.owed.get()) {
+        owed.set_in_call(on);
+    }
     Ok(())
 }
 
@@ -965,6 +1004,11 @@ fn activity(app: &AppHandle) -> castcorder_app::autoupdate::Activity {
         call_window_busy: app.get_webview_window(CALL).is_some()
             && shell.call_busy.load(std::sync::atomic::Ordering::SeqCst),
         window_shown: shown(MAIN),
+        delivering: shell.owed.get().is_some_and(|o| o.is_delivering()),
+        owed: shell
+            .handoff
+            .get()
+            .map_or(0, |h| h.outbox().list().map_or(0, |l| l.len())),
         ..shell.host.activity()
     }
 }

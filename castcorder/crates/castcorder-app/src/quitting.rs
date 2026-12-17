@@ -33,6 +33,18 @@ pub fn warning(a: &Activity) -> Option<String> {
                 .to_string(),
         );
     }
+    if a.owed > 0 && !a.call_window_busy {
+        stops.push(format!(
+            "{} {} still to send to other hosts: {} until Castcorder runs again.",
+            a.owed,
+            if a.owed == 1 {
+                "recording is"
+            } else {
+                "recordings are"
+            },
+            if a.owed == 1 { "it waits" } else { "they wait" }
+        ));
+    }
     if stops.is_empty() {
         None
     } else {
@@ -87,6 +99,9 @@ mod tests {
         })
         .expect("asks");
         assert!(sending.contains("sending your recordings"), "{sending}");
+        // cast-5vyz: what the install's own outbox still owes other hosts.
+        let owed = warning(&Activity { owed: 3, ..quiet() }).expect("asks");
+        assert!(owed.contains("3 recordings are still to send"), "{owed}");
     }
 
     #[test]

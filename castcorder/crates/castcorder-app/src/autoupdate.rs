@@ -93,6 +93,10 @@ pub struct Activity {
     pub call_window_busy: bool,
     /// The app's own window is on screen (not in the tray or minimized).
     pub window_shown: bool,
+    /// The install's delivery service is sending to a host now (cast-5vyz).
+    pub delivering: bool,
+    /// Items the install's outbox still owes other hosts.
+    pub owed: usize,
 }
 
 /// Why an update may not install by itself now, if it may not.
@@ -103,6 +107,8 @@ pub fn blocker(a: &Activity) -> Option<&'static str> {
         Some("a call is on here")
     } else if a.syncing > 0 {
         Some("recordings are still arriving")
+    } else if a.delivering {
+        Some("recordings are being sent to another host")
     } else if a.call_window_busy || a.call_window_shown {
         Some("you are in a call or sending recordings")
     } else if a.window_shown {
@@ -212,10 +218,17 @@ mod tests {
                 window_shown: true,
                 ..idle()
             },
+            Activity {
+                delivering: true,
+                ..idle()
+            },
         ];
         for a in busy {
             assert!(blocker(&a).is_some(), "{a:?} must wait");
         }
+        // Items owed to a host that is offline do not hold an update off
+        // for ever: only a delivery under way does (T14).
+        assert_eq!(blocker(&Activity { owed: 4, ..idle() }), None);
     }
 
     #[test]

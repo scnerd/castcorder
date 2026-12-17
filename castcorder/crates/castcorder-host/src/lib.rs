@@ -16,6 +16,7 @@ mod call;
 mod chat;
 pub mod contact;
 pub mod contact_link;
+pub mod delivery;
 mod http;
 pub mod invite;
 pub mod joined;
@@ -120,6 +121,10 @@ pub struct Config {
     /// The embedding app's update, for the home (cast-b3k); `None`: the home
     /// never offers one.
     pub update: Option<appupdate::AppUpdate>,
+    /// The embedding app's delivery service (cast-5vyz): what its call
+    /// window recorded for other hosts goes to them from here; `None`: no
+    /// service (a host alone owes no one).
+    pub delivery: Option<delivery::Delivery>,
 }
 
 impl Config {
@@ -155,6 +160,7 @@ impl Config {
             log: false,
             relocate: None,
             update: None,
+            delivery: None,
         }
     }
 }
@@ -1276,6 +1282,22 @@ pub fn start(
         threads.push(handle);
         links
     });
+    if let Some(d) = args.delivery.clone() {
+        match delivery::spawn(
+            d,
+            contacts.lan().clone(),
+            args.rendezvous.clone(),
+            args.bind,
+            advertise_ips.clone(),
+            call_links.health.clone(),
+            stop.clone(),
+        ) {
+            Ok(handle) => threads.push(handle),
+            Err(e) => {
+                tracing::warn!(error = %e, "no delivery service: its outbox could not be opened")
+            }
+        }
+    }
     let app = Arc::new(http::App {
         tx: Mutex::new(tx),
         dist: args.dist.clone(),

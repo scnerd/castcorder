@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -797,5 +798,190 @@ fn the_install_key_delivers_its_call_window_s_take_with_the_window_s_delegation(
     drop(data_end);
     drop(s);
     host.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A host for the delivery test, under `root`, its room "show" open.
+fn delivery_host(root: &std::path::Path) -> Running {
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
+    let mut c = Config::new(dist);
+    c.library = root.join("library");
+    c.room = "show".into();
+    c.open = true;
+    c.bind = std::net::Ipv4Addr::LOCALHOST.into();
+    c.https_port = 0;
+    c.http_port = 0;
+    c.udp_port = 0;
+    c.align = None;
+    castcorder_host::start(c, |_| {}).unwrap()
+}
+
+/// The links, delegations and holds the app gives the service.
+struct AppSide {
+    links: Vec<String>,
+    delegations: Vec<identity::Delegation>,
+    hold: std::sync::Mutex<castcorder_host::delivery::Hold>,
+}
+
+impl castcorder_host::delivery::Owed for AppSide {
+    fn links(&self) -> Vec<String> {
+        self.links.clone()
+    }
+    fn delegations(&self) -> Vec<identity::Delegation> {
+        self.delegations.clone()
+    }
+    fn hold(&self) -> castcorder_host::delivery::Hold {
+        self.hold.lock().unwrap().clone()
+    }
+}
+
+/// cast-5vyz (docs/transfers.md, slice 3): an app's call window recorded in
+/// a call on host A, then in one on host B, and the install holds both takes
+/// on disk (slice cast-5udb.1). With no window or page, the install's
+/// delivery service dials each host sync-only with its own key and the
+/// window's delegation, and both takes land verified under the window's
+/// device; delivered items leave the disk outbox. While the window's own
+/// host is left to the window (a hold), only the other host is dialled.
+// transfers: T1
+#[test]
+fn the_install_delivers_what_its_call_window_owes_two_hosts_with_no_window() {
+    use castcorder_core::disk_outbox::DiskOutbox;
+    use castcorder_host::delivery::{Delivery, Dialing, Hold, Service};
+    use castcorder_link::{CallLink, CallSecret, HostId};
+
+    let root = std::env::temp_dir().join(format!("castcorder-app-deliver-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let hosts = [
+        delivery_host(&root.join("a")),
+        delivery_host(&root.join("b")),
+    ];
+    let outbox = DiskOutbox::new(
+        castcorder_port_disk::FsStorage::new(root.join("outbox")).unwrap(),
+        SyncConfig::default(),
+    );
+    let mut links = Vec::new();
+    let mut owed = Vec::new();
+    let peers = castcorder_host::lan::Peers::default();
+    for (i, host) in hosts.iter().enumerate() {
+        // The call window (key 1) joins the show, a take records, it leaves.
+        let window = device_of(host, 1);
+        let w = connect(host, "show", 1, false).unwrap();
+        let mut w_rpc = rpc(&w);
+        let (_, call) = join(&w, &mut w_rpc, "Window");
+        let call = call.expect("told its call");
+        let (code, body) = request(host.http_addr(), "POST", "/take/start", "");
+        assert_eq!(code, 200, "{body}");
+        let (code, body) = request(host.http_addr(), "POST", "/take/stop", "");
+        assert_eq!(code, 200, "{body}");
+        drop(w_rpc);
+        drop(w);
+        wait("the show empties", || live_room(host).is_none());
+
+        // The take as the install holds it, owed to this host.
+        let id = HostId::parse(host.host_id()).unwrap();
+        let scope = format!("link-{}", id.short());
+        let track = data(300 * 1024 + 7 * i);
+        let disk = SimDisk::new(7);
+        let mut f = disk.open("t.wav").unwrap();
+        f.write_at(0, &track).unwrap();
+        f.sync().unwrap();
+        let mut ob: GuestOutbox<SimFile> = GuestOutbox::new("x", SyncConfig::default());
+        let offer = ob
+            .add(
+                TrackOffer {
+                    device: window.clone(),
+                    take: TakeId(1),
+                    source: SourceId("mic".into()),
+                    kind: SourceKind::Audio,
+                    name: format!("t{i}"),
+                    size: 0,
+                    root: [0; 32],
+                    format: "wav".into(),
+                },
+                disk.open("t.wav").unwrap(),
+            )
+            .unwrap();
+        outbox.write(&scope, &offer, 0, &track).unwrap();
+        outbox
+            .finish(&scope, &call.room, &call.call, &offer)
+            .unwrap();
+        links.push(
+            CallLink {
+                host: id,
+                secret: CallSecret::parse(&host.call_secret("show").unwrap()).unwrap(),
+            }
+            .url("https://rendezvous.invalid", "0"),
+        );
+        // Heard on the LAN: the offer goes straight to its LAN listener.
+        peers.found(&format!("h{i}"), host.host_id(), vec![lan_addr(host)]);
+        owed.push((root.join(["a", "b"][i]), call, window));
+    }
+    assert_eq!(outbox.list().unwrap().len(), 2);
+
+    let install: [u8; 32] = [8; 32];
+    let side = Arc::new(AppSide {
+        links,
+        delegations: vec![identity::sign_delegation(
+            &[1; 32],
+            &identity::public_key(&install),
+            now_ms(),
+        )],
+        hold: std::sync::Mutex::new(Hold {
+            all: false,
+            host: Some(HostId::parse(hosts[0].host_id()).unwrap().short()),
+        }),
+    });
+    let d = Delivery {
+        outbox: root.join("outbox"),
+        key: install,
+        owed: side.clone(),
+    };
+    let mut service = Service::default();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut route = |to: &HostId, sealed: &[u8]| {
+        castcorder_host::lan::exchange(&peers, None, to, sealed, Duration::from_secs(10))
+    };
+    let dialing = Dialing {
+        bind: std::net::Ipv4Addr::LOCALHOST.into(),
+        advertise: &[std::net::Ipv4Addr::LOCALHOST.into()],
+        stun: None,
+    };
+    let verified = |(lib, call, window): &(std::path::PathBuf, CallRef, String)| {
+        let take = lib
+            .join("library")
+            .join("show")
+            .join(&call.call)
+            .join("take01");
+        std::fs::read_to_string(take.join("manifest.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .any(|l| l.starts_with("{\"Verified\"") && l.contains(window.as_str()))
+    };
+
+    // Host A is the window's: left to it. Only B is dialled.
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(
+        r[0].1.as_ref().map(|r| r.delivered),
+        Ok(1),
+        "B's take delivered: {r:?}"
+    );
+    assert!(verified(&owed[1]), "B holds it, filed under the window");
+    assert!(!verified(&owed[0]), "A was left to the window");
+    assert_eq!(outbox.list().unwrap().len(), 1, "B's copy dropped");
+
+    // The window moves on: A too, with no window at all.
+    *side.hold.lock().unwrap() = Hold::default();
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(r[0].1.as_ref().map(|r| r.delivered), Ok(1), "{r:?}");
+    assert!(verified(&owed[0]), "A holds it, filed under the window");
+    assert!(outbox.list().unwrap().is_empty(), "nothing left owed");
+
+    for h in hosts {
+        h.stop();
+    }
     let _ = std::fs::remove_dir_all(&root);
 }

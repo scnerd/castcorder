@@ -1,0 +1,537 @@
+//! The install's delivery service (docs/transfers.md, slice cast-5vyz): what
+//! the app's call window recorded for other hosts, held in the install's own
+//! outbox on disk ([`castcorder_core::disk_outbox`], slice cast-5udb.1), goes
+//! to each of those hosts from the app's background process, with no window
+//! or page open (David, 2026-12-17: transfers depend only on both apps
+//! running).
+//!
+//! - Every round it lists the disk outbox and groups the items by the host
+//!   they are owed to (`link-<host>` scopes, as the call window names them)
+//!   and the device that recorded them. A host is reached through a call link
+//!   of it the app opened ([`Owed::links`]): its secret admits the offer.
+//! - One sync-only connection per host at a time, dialled as contact links
+//!   are ([`castcorder_transport::dial`]): the offer is sealed to the host and
+//!   carried straight to it on the LAN, else through the rendezvous. It is
+//!   signed by the install's key, with the call window's delegation
+//!   (slice cast-5udb.2), so the host files the items under the window's
+//!   device.
+//! - Each item goes as `OfferCallTrack` for the call it was recorded in, in
+//!   sync order, over [`castcorder_core::outbox::GuestOutbox`]. A confirmed
+//!   item leaves the disk outbox; a refused one stays (T5.3).
+//! - A host that cannot be reached, or a connection that fails, is tried
+//!   again with backoff (5 s doubling to 5 min).
+//! - Holds ([`Owed::hold`]): while the call window is in a call nothing is
+//!   sent (until device-wide pacing, cast-5udb.3), and the host the call
+//!   window is on is left to the window's page, which delivers there as
+//!   before (until slice 3b moves that here too). Either ends a connection
+//!   under way; it resumes where it stopped (T4).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use castcorder_core::disk_outbox::{DiskOutbox, Held};
+use castcorder_core::outbox::GuestOutbox;
+use castcorder_core::sync::SyncConfig;
+use castcorder_link::identity::{self, Delegation, device_id};
+use castcorder_link::link::CallLink;
+use castcorder_link::wire::{AnswerPlain, OfferPlain, from_json, to_json};
+use castcorder_link::{GuestSeal, HostId};
+use castcorder_port_clock::SystemClock;
+use castcorder_port_disk::{FsStorage, Storage};
+use castcorder_port_net::UdpDatagramSocket;
+use castcorder_protocol::rpc::{MessageChannel, RpcClient};
+use castcorder_protocol::{CallRef, Request, RequestId, Response, TrackOffer};
+use castcorder_transport::dial::{DialTiming, Dialer};
+use tracing::{debug, info, warn};
+
+use crate::person::Exchange;
+
+/// How often the disk outbox is looked at.
+const ROUND: Duration = Duration::from_secs(5);
+
+/// The first wait after a failure; it doubles up to [`MAX_BACKOFF`].
+const FIRST_BACKOFF: Duration = Duration::from_secs(5);
+const MAX_BACKOFF: Duration = Duration::from_secs(300);
+
+/// How long the channels may take to open once answered.
+const OPEN_WAIT: Duration = Duration::from_secs(20);
+
+/// A connection on which nothing moved for this long is given up.
+const STALL: Duration = Duration::from_secs(60);
+
+/// How much may wait in the data channel's send queue.
+const MAX_BUFFERED: usize = 256 * 1024;
+
+/// What a hold asks of the service now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hold {
+    /// Send nothing (the call window is in a call).
+    pub all: bool,
+    /// The host (short id) the call window's page delivers to itself.
+    pub host: Option<String>,
+}
+
+impl Hold {
+    fn holds(&self, host: &str) -> bool {
+        self.all || self.host.as_deref() == Some(host)
+    }
+}
+
+/// What the app tells the service, asked afresh every round.
+pub trait Owed: Send + Sync {
+    /// The call links (`https://.../#host.secret`) the app has opened.
+    fn links(&self) -> Vec<String>;
+    /// The call window's delegations of the install's key.
+    fn delegations(&self) -> Vec<Delegation>;
+    /// What is held now.
+    fn hold(&self) -> Hold;
+    /// A connection is under way (`true`) or ended (`false`): what an
+    /// automatic update waits for (T14).
+    fn delivering(&self, _on: bool) {}
+}
+
+/// The service's setup, from the app that embeds the host.
+#[derive(Clone)]
+pub struct Delivery {
+    /// The disk outbox's folder (`<app data>/outbox`).
+    pub outbox: PathBuf,
+    /// The install's device key (its secret).
+    pub key: [u8; 32],
+    /// Where the links, delegations and holds come from.
+    pub owed: Arc<dyn Owed>,
+}
+
+impl std::fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Delivery")
+            .field("outbox", &self.outbox)
+            .finish_non_exhaustive()
+    }
+}
+
+/// How a delivery to one host went.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Confirmed by the host and dropped from the disk outbox.
+    pub delivered: usize,
+    /// Refused by the host; kept.
+    pub refused: usize,
+    /// Ended by a hold before everything was done.
+    pub held: bool,
+}
+
+/// The host short id an outbox scope is owed to (`link-<short>`).
+pub fn scope_host(scope: &str) -> Option<&str> {
+    scope.strip_prefix("link-").filter(|s| !s.is_empty())
+}
+
+/// The items `outbox` holds, by (host short id, recording device).
+pub fn owed<S: Storage>(
+    outbox: &DiskOutbox<S>,
+) -> io::Result<BTreeMap<(String, String), Vec<Held>>> {
+    let mut by: BTreeMap<(String, String), Vec<Held>> = BTreeMap::new();
+    for h in outbox.list()? {
+        if let Some(host) = scope_host(&h.scope) {
+            by.entry((host.to_string(), h.offer.device.clone()))
+                .or_default()
+                .push(h);
+        }
+    }
+    Ok(by)
+}
+
+/// Carries a sealed offer to a host and returns its sealed answer.
+pub type Route<'a> = dyn FnMut(&HostId, &[u8]) -> Result<Vec<u8>, String> + 'a;
+
+/// The service's state between rounds: which hosts are cooling off after a
+/// failure.
+#[derive(Default)]
+pub struct Service {
+    cooling: BTreeMap<String, (Instant, Duration)>,
+}
+
+impl Service {
+    /// One round: every host `outbox` owes that is not held or cooling off,
+    /// one connection each, its offer carried by `route` (to the host, the
+    /// sealed offer). Stops early once `stop`. The reports by host short id.
+    pub fn round<S: Storage>(
+        &mut self,
+        d: &Delivery,
+        outbox: &DiskOutbox<S>,
+        route: &mut Route<'_>,
+        dialing: &Dialing<'_>,
+        stop: &AtomicBool,
+    ) -> Vec<(String, Result<Report, String>)> {
+        let groups = match owed(outbox) {
+            Ok(g) => g,
+            Err(e) => {
+                warn!(error = %e, "delivery: the disk outbox could not be listed");
+                return Vec::new();
+            }
+        };
+        let links: Vec<CallLink> = d
+            .owed
+            .links()
+            .iter()
+            .filter_map(|l| CallLink::parse(l).ok())
+            .collect();
+        let mut out = Vec::new();
+        for ((host, device), items) in groups {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if d.owed.hold().holds(&host)
+                || self
+                    .cooling
+                    .get(&host)
+                    .is_some_and(|(at, _)| Instant::now() < *at)
+            {
+                continue;
+            }
+            let Some(link) = links.iter().find(|l| l.host.short() == host) else {
+                debug!(host = %host, "delivery: no call link of this host; its items wait");
+                continue;
+            };
+            let signer = Signer {
+                key: d.key,
+                delegation: delegation_for(&d.key, &device, &d.owed.delegations()),
+            };
+            let to = link.host;
+            let mut exchange = |sealed: &[u8]| route(&to, sealed);
+            let keep_going = || !stop.load(Ordering::Relaxed) && !d.owed.hold().holds(&host);
+            d.owed.delivering(true);
+            let r = deliver(
+                &signer,
+                link,
+                &items,
+                outbox,
+                &mut exchange,
+                dialing,
+                &keep_going,
+            );
+            d.owed.delivering(false);
+            match &r {
+                Ok(r) => {
+                    info!(host = %host, delivered = r.delivered, refused = r.refused, held = r.held, "delivery: round with this host done");
+                    self.cooling.remove(&host);
+                }
+                Err(e) => {
+                    let wait = self
+                        .cooling
+                        .get(&host)
+                        .map_or(FIRST_BACKOFF, |(_, w)| (*w * 2).min(MAX_BACKOFF));
+                    warn!(host = %host, error = %e, wait_s = wait.as_secs(), "delivery: not delivered; trying again later");
+                    self.cooling
+                        .insert(host.clone(), (Instant::now() + wait, wait));
+                }
+            }
+            out.push((host, r));
+        }
+        out
+    }
+}
+
+/// Run the service until `stop`: offers go straight to a host heard on the
+/// LAN (`lan`), else through the rendezvous at `base`; each connection's
+/// socket binds `bind` and offers `advertise` as its host candidates.
+pub(crate) fn spawn(
+    d: Delivery,
+    lan: crate::lan::Peers,
+    base: Option<String>,
+    bind: IpAddr,
+    advertise: Vec<IpAddr>,
+    health: crate::rendezvous::SharedHealth,
+    stop: Arc<AtomicBool>,
+) -> io::Result<thread::JoinHandle<()>> {
+    let outbox = DiskOutbox::new(FsStorage::new(&d.outbox)?, SyncConfig::default());
+    thread::Builder::new()
+        .name("delivery".into())
+        .spawn(move || {
+            let mut service = Service::default();
+            while !stop.load(Ordering::Relaxed) {
+                let stun = health.lock().ok().and_then(|h| h.stun);
+                let mut route = |to: &HostId, sealed: &[u8]| {
+                    crate::lan::exchange(&lan, base.as_deref(), to, sealed, Duration::from_secs(10))
+                };
+                service.round(
+                    &d,
+                    &outbox,
+                    &mut route,
+                    &Dialing {
+                        bind,
+                        advertise: &advertise,
+                        stun,
+                    },
+                    &stop,
+                );
+                let until = Instant::now() + ROUND;
+                while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        })
+}
+
+/// The delegation among `all` that lets `key` speak for `device`.
+pub fn delegation_for(key: &[u8; 32], device: &str, all: &[Delegation]) -> Option<Delegation> {
+    let public = castcorder_link::wire::b64(&identity::public_key(key));
+    all.iter()
+        .find(|d| identity::verify_delegation(d, &public).is_ok_and(|p| p == device))
+        .cloned()
+}
+
+/// Who signs the offer.
+pub struct Signer {
+    /// The install's device key.
+    pub key: [u8; 32],
+    /// The call window's delegation for the items' device, if they are not
+    /// the install key's own.
+    pub delegation: Option<Delegation>,
+}
+
+/// Where a connection's socket binds and what it offers.
+pub struct Dialing<'a> {
+    /// The address the socket binds.
+    pub bind: IpAddr,
+    /// The host candidates offered (with the socket's port).
+    pub advertise: &'a [IpAddr],
+    /// The STUN server asked for a server-reflexive candidate.
+    pub stun: Option<SocketAddr>,
+}
+
+/// Deliver `items` (all owed to `link`'s host) from `outbox` over one
+/// sync-only connection, its offer carried by `exchange`, while
+/// `keep_going`. Confirmed items leave `outbox`.
+pub fn deliver<S: Storage>(
+    signer: &Signer,
+    link: &CallLink,
+    items: &[Held],
+    outbox: &DiskOutbox<S>,
+    exchange: &mut Exchange<'_>,
+    dialing: &Dialing<'_>,
+    keep_going: &dyn Fn() -> bool,
+) -> Result<Report, String> {
+    if items.is_empty() {
+        return Ok(Report::default());
+    }
+    let mut report = Report::default();
+    let mut ob: GuestOutbox<S::File> = GuestOutbox::new(link.host.short(), SyncConfig::default());
+    let mut held: BTreeMap<String, &Held> = BTreeMap::new();
+    for h in items {
+        let file = outbox
+            .data(h)
+            .map_err(|e| format!("{}: {e}", h.offer.name))?;
+        let added = ob
+            .add(h.offer.clone(), file)
+            .map_err(|e| format!("{}: {e}", h.offer.name))?;
+        if added.root != h.offer.root || added.size != h.offer.size {
+            warn!(item = %h.offer.name, "delivery: the disk copy no longer matches its offer; skipped");
+            continue;
+        }
+        held.insert(h.offer.name.clone(), h);
+    }
+
+    let socket = UdpDatagramSocket::bind(SocketAddr::new(dialing.bind, 0))
+        .map_err(|e| format!("cannot bind a UDP socket: {e}"))?;
+    let port = castcorder_port_net::DatagramSocket::local_addr(&socket).port();
+    let advertise: Vec<SocketAddr> = dialing
+        .advertise
+        .iter()
+        .map(|ip| SocketAddr::new(*ip, port))
+        .collect();
+    let reflexive = dialing
+        .stun
+        .and_then(|server| crate::contact_link::reflexive(&socket, server));
+    let (mut dialer, sdp) = Dialer::with_reflexive(
+        socket,
+        SystemClock::new(),
+        &advertise,
+        reflexive,
+        DialTiming::default(),
+    )?;
+    let answer = offer(signer, link, &sdp, crate::wall_ms(), exchange)?;
+    dialer.accept_answer(&answer)?;
+    let opened = Instant::now();
+    while !dialer.is_open() {
+        if let Some(why) = dialer.gone() {
+            return Err(format!("the connection did not open: {why:?}"));
+        }
+        if opened.elapsed() >= OPEN_WAIT {
+            dialer.close();
+            return Err("the connection did not open in time".into());
+        }
+        dialer.poll();
+        thread::sleep(Duration::from_millis(2));
+    }
+    info!(host = %link.host.short(), items = held.len(), "delivery: sync-only connection open");
+
+    let mut rpc = RpcClient::new(dialer.control());
+    let mut data = dialer.data();
+    let mut asked: BTreeMap<RequestId, TrackOffer> = BTreeMap::new();
+    for o in ob.pending() {
+        let Some(h) = held.get(&o.name) else { continue };
+        let id = rpc
+            .send(Request::OfferCallTrack {
+                call: CallRef {
+                    room: h.room.clone(),
+                    call: h.call.clone(),
+                },
+                offer: o.clone(),
+            })
+            .map_err(|e| format!("offer not sent: {e:?}"))?;
+        asked.insert(id, o);
+    }
+    let mut open = held.len();
+    let mut moved = Instant::now();
+    let result = loop {
+        if open == 0 {
+            break Ok(());
+        }
+        if !keep_going() {
+            report.held = true;
+            break Ok(());
+        }
+        dialer.poll();
+        if let Some(why) = dialer.gone() {
+            break Err(format!("the connection closed: {why:?}"));
+        }
+        if let Err(e) = rpc.poll() {
+            break Err(format!("control channel failed: {e:?}"));
+        }
+        let ids: Vec<RequestId> = asked.keys().copied().collect();
+        for id in ids {
+            let Some(r) = rpc.take_response(id) else {
+                continue;
+            };
+            let o = asked.remove(&id).expect("asked");
+            moved = Instant::now();
+            match r {
+                Response::TrackAccepted { .. } => {}
+                Response::Error { kind, message, .. } => {
+                    warn!(item = %o.name, ?kind, %message, "delivery: the host refused an item; it stays here");
+                    report.refused += 1;
+                    open -= 1;
+                    held.remove(&o.name);
+                }
+                other => debug!(item = %o.name, answer = ?other, "delivery: unexpected answer"),
+            }
+        }
+        let mut confirmed = Vec::new();
+        loop {
+            match data.try_recv() {
+                Ok(Some(m)) => {
+                    moved = Instant::now();
+                    confirmed.extend(ob.handle(&m));
+                }
+                Ok(None) => break,
+                Err(e) => return finish(&mut dialer, Err(format!("data channel: {e:?}"))),
+            }
+        }
+        while data.buffered() < MAX_BUFFERED {
+            let Some(m) = ob.poll_transmit() else { break };
+            if let Err(e) = data.send(m) {
+                return finish(&mut dialer, Err(format!("data channel: {e:?}")));
+            }
+            moved = Instant::now();
+        }
+        for c in confirmed {
+            if let Some(h) = held.remove(&c.name) {
+                outbox
+                    .delivered(&h.scope, &h.offer)
+                    .map_err(|e| format!("delivered but not dropped: {e}"))?;
+                report.delivered += 1;
+                open -= 1;
+            }
+        }
+        if moved.elapsed() >= STALL {
+            break Err("nothing moved for a minute".into());
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    finish(&mut dialer, result.map(|()| report))
+}
+
+fn finish(
+    dialer: &mut Dialer<UdpDatagramSocket, SystemClock>,
+    r: Result<Report, String>,
+) -> Result<Report, String> {
+    dialer.close();
+    r
+}
+
+/// Seal a sync-only offer of `sdp` for `link`'s host, signed for the items'
+/// device, send it through `exchange`, and return the answer SDP.
+pub fn offer(
+    signer: &Signer,
+    link: &CallLink,
+    sdp: &str,
+    now_ms: u64,
+    exchange: &mut Exchange<'_>,
+) -> Result<String, String> {
+    let to: &HostId = &link.host;
+    let mut proof = identity::sign_offer(&signer.key, &to.encode(), None, now_ms, sdp);
+    proof.delegation = signer.delegation.clone();
+    let plain = OfferPlain {
+        secret: link.secret.encode(),
+        name: "Castcorder".into(),
+        sdp: sdp.to_string(),
+        device: device_id(&identity::public_key(&signer.key)),
+        password: None,
+        proof: Some(proof),
+        sync_only: true,
+        status: false,
+        call: None,
+        cert: None,
+        link: None,
+        contact: None,
+        contact_link: false,
+        presence: None,
+    };
+    let eph = crate::rendezvous::random().map_err(|e| e.to_string())?;
+    let (sealed, guest) =
+        GuestSeal::seal(to, eph, to_json(&plain).as_bytes()).map_err(|e| e.to_string())?;
+    let reply = exchange(&sealed)?;
+    let opened = guest
+        .open_reply(&reply)
+        .map_err(|e| format!("answer could not be opened: {e}"))?;
+    match from_json::<AnswerPlain>(&String::from_utf8_lossy(&opened)) {
+        Some(AnswerPlain::Sdp(answer)) => Ok(answer),
+        Some(AnswerPlain::Rejected(why)) => Err(format!("refused: {why}")),
+        _ => Err("not an answer to a sync-only offer".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_link_scopes_name_a_host() {
+        assert_eq!(scope_host("link-abc"), Some("abc"));
+        assert_eq!(scope_host("link-"), None);
+        assert_eq!(scope_host("https://10.0.0.2:27800/offer"), None);
+    }
+
+    #[test]
+    fn a_hold_covers_everything_or_one_host() {
+        assert!(!Hold::default().holds("a"));
+        assert!(
+            Hold {
+                all: true,
+                host: None
+            }
+            .holds("a")
+        );
+        let h = Hold {
+            all: false,
+            host: Some("a".into()),
+        };
+        assert!(h.holds("a") && !h.holds("b"));
+    }
+}
