@@ -243,8 +243,10 @@ warns before it closes; the app warns before Quit while it owes a reachable host
 update installs only once the app has been quiet, including no transfers either way.
 
 - Source: David, 2026-12-16; #273.
-- Checked by: `castcorder-app/src/autoupdate.rs::only_a_quiet_app_in_the_tray_updates_by_itself`
-- Gaps: cast-4su3 (no warning on Quit), cast-5vyz (the update's quiet check does not see the
+- Checked by: `castcorder-app/src/autoupdate.rs::only_a_quiet_app_in_the_tray_updates_by_itself`,
+  `castcorder-app/src/quitting.rs::quitting_with_uploads_pending_asks_first`,
+  `castcorder-app/src/quitting.rs::a_quiet_app_quits_without_asking`
+- Gaps: cast-5vyz (the update's quiet check does not see the
   host machine's own page outbox, nor, later, the service's).
 
 ## Current behaviour against the target
@@ -257,7 +259,7 @@ update installs only once the app has been quiet, including no transfers either 
 | Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3                          |
 | Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | cast-5udb.3                          |
 | Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5                          |
-| Quit with items owed              | quits silently                                                                                      | warns                                                                                | cast-4su3                            |
+| Quit with items owed              | warns (#296)                                                                                        | warns                                                                                | done                                 |
 | Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                                 |
 | Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                                 |
 
