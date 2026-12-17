@@ -68,8 +68,11 @@ delivers from its background process; only a browser guest depends on an open pa
   2026-12-17 (Syncthing model; transfers are a service, not a frontend issue).
 - Checked by: `castcorder-app/tests/sync_only.rs::a_guest_that_left_syncs_over_a_sync_only_connection_beside_another_rooms_call`,
   `castcorder-core/tests/cross_call_sim.rs::a_sync_only_connection_files_by_key_and_survives_the_call_opening`,
-  `castcorder-client/browser-test/lib/ownsync.mjs`, `castcorder-client/browser-test/lib/rooms.mjs`
-- Gaps: cast-5udb.2, cast-5vyz (app guests deliver from the call window's page today, and
+  `castcorder-client/browser-test/lib/ownsync.mjs`, `castcorder-client/browser-test/lib/rooms.mjs`,
+  `castcorder-app/tests/sync_only.rs::the_install_key_delivers_its_call_window_s_take_with_the_window_s_delegation`,
+  `castcorder-link/src/identity.rs::a_delegation_names_its_principal_for_exactly_the_delegate_key`,
+  `castcorder-app/src/install_key.rs::only_a_delegation_for_this_install_s_key_is_kept`
+- Gaps: cast-5vyz (app guests deliver from the call window's page today, and
   only to the last call link's host), cast-5udb.4 (a host cannot ask an online device for what it
   owes).
 
@@ -251,17 +254,17 @@ update installs only once the app has been quiet, including no transfers either 
 
 ## Current behaviour against the target
 
-| Area                              | Today                                                                                               | Target                                                                               | Bead                                 |
-| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------ |
-| Who delivers an app guest's files | its call window's page; reopened hidden at start for the last call link only                        | the app's background process, for every owed host, no windows                        | cast-5vyz                            |
-| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | cast-5udb.2 (cast-5udb.1 done: #296) |
-| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4                          |
-| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3                          |
-| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | cast-5udb.3                          |
-| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5                          |
-| Quit with items owed              | warns (#296)                                                                                        | warns                                                                                | done                                 |
-| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                                 |
-| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                                 |
+| Area                              | Today                                                                                               | Target                                                                               | Bead              |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------- |
+| Who delivers an app guest's files | its call window's page; reopened hidden at start for the last call link only                        | the app's background process, for every owed host, no windows                        | cast-5vyz         |
+| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | done (#296, #298) |
+| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4       |
+| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3       |
+| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | cast-5udb.3       |
+| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5       |
+| Quit with items owed              | warns (#296)                                                                                        | warns                                                                                | done              |
+| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none              |
+| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none              |
 
 ## Target design for the install's delivery service
 
@@ -301,7 +304,7 @@ Epic cast-5udb. Each is one bead and one PR, in this order; the first two do not
    renamed only once it matches the offer's size and root (T3). OPFS is left alone and the page
    keeps delivering as today; when the page's delivery confirms an item, the app drops its disk
    copy. Nothing delivers from disk yet, so nothing regresses and nothing is stranded.
-2. **cast-5udb.2.** The install's key speaks for the call window's device: a statement signed once by
+2. **cast-5udb.2 (done, #298).** The install's key speaks for the call window's device: a statement signed once by
    the WebCrypto key, and the host's alias for it (admission, membership, each call's device
    list).
 3. **cast-5vyz.** The delivery service: the Rust outbox and uploader dialling every owed host
