@@ -64,6 +64,83 @@ pub struct DeviceProof {
     pub alias: Option<String>,
     /// Ed25519 signature over [`offer_message`], base64url.
     pub sig: String,
+    /// Another device this key speaks for (cast-5udb.2): the install's key
+    /// delivering what its app's call window recorded. Only a sync-only
+    /// connection honours it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation: Option<Delegation>,
+}
+
+const DELEGATION: &[u8] = b"castcorder-link device delegation v1\0";
+
+/// A device's statement, signed once with its key, that another key
+/// (`delegate`, the install's) may deliver its recordings as that device
+/// (docs/transfers.md, slice SVC-KEY): an app's call window records under a
+/// WebCrypto key the app process cannot use, so it vouches for the install's
+/// key instead. It names no host and does not expire: it lets the delegate
+/// do only what the device itself may (a host that kicked the device refuses
+/// the delegate too), and it is worthless without the delegate's secret, which
+/// every offer proves.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delegation {
+    /// The vouching device's Ed25519 public key, base64url.
+    pub principal: String,
+    /// When it was signed, ms since the Unix epoch (for logs only).
+    pub ts: u64,
+    /// Ed25519 signature by `principal` over [`delegation_message`], base64url.
+    pub sig: String,
+}
+
+/// The bytes a device signs to let `delegate` speak for it.
+pub fn delegation_message(principal: &[u8; 32], delegate: &[u8; 32], ts: u64) -> Vec<u8> {
+    let mut m = DELEGATION.to_vec();
+    m.extend_from_slice(principal);
+    m.extend_from_slice(delegate);
+    m.extend_from_slice(ts.to_string().as_bytes());
+    m
+}
+
+/// Sign a delegation with the principal's secret (tests and native tools;
+/// the browser signs [`delegation_message`] with WebCrypto).
+pub fn sign_delegation(principal_secret: &[u8; 32], delegate: &[u8; 32], ts: u64) -> Delegation {
+    let sk = SigningKey::from_bytes(principal_secret);
+    let principal = sk.verifying_key().to_bytes();
+    let sig = sk.sign(&delegation_message(&principal, delegate, ts));
+    Delegation {
+        principal: b64(&principal),
+        ts,
+        sig: b64(&sig.to_bytes()),
+    }
+}
+
+/// The Ed25519 public key of a device secret (native tools).
+pub fn public_key(secret: &[u8; 32]) -> [u8; 32] {
+    SigningKey::from_bytes(secret).verifying_key().to_bytes()
+}
+
+/// The device a proof's delegation lets its key speak for, if it holds:
+/// signed by that device for exactly the proof's key. Check the proof itself
+/// with [`verify_offer`] too.
+pub fn verify_delegation(d: &Delegation, delegate_key: &str) -> Result<String, ProofError> {
+    let principal: [u8; 32] = unb64(&d.principal)
+        .and_then(|k| k.try_into().ok())
+        .ok_or(ProofError::Malformed)?;
+    let delegate: [u8; 32] = unb64(delegate_key)
+        .and_then(|k| k.try_into().ok())
+        .ok_or(ProofError::Malformed)?;
+    let sig: [u8; 64] = unb64(&d.sig)
+        .and_then(|s| s.try_into().ok())
+        .ok_or(ProofError::Malformed)?;
+    if principal == delegate {
+        return Err(ProofError::Malformed);
+    }
+    let vk = VerifyingKey::from_bytes(&principal).map_err(|_| ProofError::Malformed)?;
+    vk.verify_strict(
+        &delegation_message(&principal, &delegate, d.ts),
+        &Signature::from_bytes(&sig),
+    )
+    .map_err(|_| ProofError::BadSignature)?;
+    Ok(device_id(&principal))
 }
 
 /// The bytes a device signs for one offer.
@@ -103,6 +180,7 @@ pub fn sign_offer(
         ts,
         alias: alias.map(str::to_string),
         sig: b64(&sig.to_bytes()),
+        delegation: None,
     }
 }
 
@@ -157,6 +235,54 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_800_000_000_000;
+
+    /// cast-5udb.2: a call window's key vouches for the install's key, for
+    /// exactly that key.
+    // transfers: T1
+    #[test]
+    fn a_delegation_names_its_principal_for_exactly_the_delegate_key() {
+        let install = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+        let window = SigningKey::from_bytes(&[3; 32]).verifying_key().to_bytes();
+        let d = sign_delegation(&[3; 32], &install, NOW);
+        assert_eq!(
+            verify_delegation(&d, &b64(&install)),
+            Ok(device_id(&window))
+        );
+        // Another key presenting it: refused.
+        let other = SigningKey::from_bytes(&[9; 32]).verifying_key().to_bytes();
+        assert_eq!(
+            verify_delegation(&d, &b64(&other)),
+            Err(ProofError::BadSignature)
+        );
+        // Tampered: another principal named, or another time.
+        let forged = Delegation {
+            principal: b64(&other),
+            ..d.clone()
+        };
+        assert_eq!(
+            verify_delegation(&forged, &b64(&install)),
+            Err(ProofError::BadSignature)
+        );
+        let later = Delegation {
+            ts: NOW + 1,
+            ..d.clone()
+        };
+        assert!(verify_delegation(&later, &b64(&install)).is_err());
+        // A key cannot vouch for itself, and garbage is malformed.
+        let own = sign_delegation(&[8; 32], &install, NOW);
+        assert_eq!(
+            verify_delegation(&own, &b64(&install)),
+            Err(ProofError::Malformed)
+        );
+        assert_eq!(verify_delegation(&d, "x"), Err(ProofError::Malformed));
+        // It travels in the proof's JSON; proofs without one read as before.
+        let mut p = sign_offer(&[8; 32], "host-a", None, NOW, "v=0");
+        let plain = crate::wire::to_json(&p);
+        assert!(!plain.contains("delegation"), "{plain}");
+        p.delegation = Some(d.clone());
+        let back: DeviceProof = serde_json::from_str(&crate::wire::to_json(&p)).unwrap();
+        assert_eq!(back.delegation, Some(d));
+    }
 
     #[test]
     fn a_signed_offer_verifies_and_names_its_device() {

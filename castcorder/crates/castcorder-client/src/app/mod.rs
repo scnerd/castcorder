@@ -52,6 +52,7 @@ mod capture;
 mod chat;
 mod contact_offer;
 mod data;
+mod delegate;
 mod devices;
 mod handoff;
 mod hints;
