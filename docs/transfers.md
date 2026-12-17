@@ -45,12 +45,12 @@ Castcorder delivers recordings the way Syncthing syncs folders.
 
 ### The service, per kind of device
 
-| Device                                        | Where its outbox lives                                               | Who delivers it                                                                         |
-| --------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Host machine, native microphone               | written straight into the library                                    | nothing to deliver                                                                      |
-| Host machine, a page's microphone             | the page's OPFS                                                      | the host's pages (the home included) over loopback, unpaced (target: as for an install) |
-| App guest (an install joining another's call) | the call window's OPFS, copied to the app's data folder on disk      | the app's service for every other host; the call window's page for its own host      |
-| Browser guest                                 | the browser profile's OPFS                                           | the page, while one of that host's pages is open (the only option a browser leaves)     |
+| Device                                        | Where its outbox lives                                          | Who delivers it                                                                         |
+| --------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Host machine, native microphone               | written straight into the library                               | nothing to deliver                                                                      |
+| Host machine, a page's microphone             | the page's OPFS                                                 | the host's pages (the home included) over loopback, unpaced (target: as for an install) |
+| App guest (an install joining another's call) | the call window's OPFS, copied to the app's data folder on disk | the app's service for every other host; the call window's page for its own host         |
+| Browser guest                                 | the browser profile's OPFS                                      | the page, while one of that host's pages is open (the only option a browser leaves)     |
 
 ## Invariants
 
@@ -259,7 +259,7 @@ update installs only once the app has been quiet, including no transfers either 
 
 | Area                              | Today                                                                                               | Target                                                                               | Bead              |
 | --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------- |
-| Who delivers an app guest's files | the app's background process for every host but the call window's own (its page delivers there)   | the app's background process, for every owed host, no windows                        | cast-5vyz (rest)  |
+| Who delivers an app guest's files | the app's background process for every host but the call window's own (its page delivers there)     | the app's background process, for every owed host, no windows                        | cast-5vyz (rest)  |
 | Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | done (#296, #298) |
 | Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4       |
 | Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3       |
