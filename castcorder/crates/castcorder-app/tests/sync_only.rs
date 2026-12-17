@@ -1121,3 +1121,123 @@ fn the_install_holds_while_a_take_records_and_paces_in_a_call() {
     host.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// cast-5udb.4 (docs/transfers.md T1): a host the service could not reach
+/// waits out its backoff, unless presence shows it come online: then it is
+/// dialled at once, and what is owed lands.
+// transfers: T1
+#[test]
+fn the_install_dials_a_host_at_once_when_it_comes_online() {
+    use castcorder_core::disk_outbox::DiskOutbox;
+    use castcorder_host::delivery::{Delivery, Dialing, Service};
+    use castcorder_link::{CallLink, CallSecret, HostId};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let root = std::env::temp_dir().join(format!("castcorder-app-online-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let host = delivery_host(&root.join("a"));
+    let outbox = DiskOutbox::new(
+        castcorder_port_disk::FsStorage::new(root.join("outbox")).unwrap(),
+        SyncConfig::default(),
+    );
+    let window = device_of(&host, 1);
+    let w = connect(&host, "show", 1, false).unwrap();
+    let mut w_rpc = rpc(&w);
+    let (_, call) = join(&w, &mut w_rpc, "Window");
+    let call = call.expect("told its call");
+    for path in ["/take/start", "/take/stop"] {
+        let (code, body) = request(host.http_addr(), "POST", path, "");
+        assert_eq!(code, 200, "{body}");
+    }
+    drop(w_rpc);
+    drop(w);
+    wait("the show empties", || live_room(&host).is_none());
+    let id = HostId::parse(host.host_id()).unwrap();
+    let scope = format!("link-{}", id.short());
+    let track = data(64 * 1024);
+    let disk = SimDisk::new(5);
+    let mut f = disk.open("t.wav").unwrap();
+    f.write_at(0, &track).unwrap();
+    f.sync().unwrap();
+    let mut ob: GuestOutbox<SimFile> = GuestOutbox::new("x", SyncConfig::default());
+    let offer = ob
+        .add(
+            TrackOffer {
+                device: window.clone(),
+                take: TakeId(1),
+                source: SourceId("mic".into()),
+                kind: SourceKind::Audio,
+                name: "t".into(),
+                size: 0,
+                root: [0; 32],
+                format: "wav".into(),
+            },
+            disk.open("t.wav").unwrap(),
+        )
+        .unwrap();
+    outbox.write(&scope, &offer, 0, &track).unwrap();
+    outbox
+        .finish(&scope, &call.room, &call.call, &offer)
+        .unwrap();
+
+    let install: [u8; 32] = [8; 32];
+    let side = Arc::new(AppSide {
+        links: vec![
+            CallLink {
+                host: id,
+                secret: CallSecret::parse(&host.call_secret("show").unwrap()).unwrap(),
+            }
+            .url("https://rendezvous.invalid", "0"),
+        ],
+        delegations: vec![identity::sign_delegation(
+            &[1; 32],
+            &identity::public_key(&install),
+            now_ms(),
+        )],
+        hold: Default::default(),
+    });
+    let d = Delivery {
+        outbox: root.join("outbox"),
+        key: install,
+        owed: side,
+    };
+    let online = Arc::new(AtomicBool::new(false));
+    let shown = online.clone();
+    let mut service = Service::with_presence(Box::new(move |h: &HostId| {
+        *h == id && shown.load(Ordering::SeqCst)
+    }));
+    let stop = AtomicBool::new(false);
+    let reachable = AtomicBool::new(false);
+    let peers = castcorder_host::lan::Peers::default();
+    peers.found("h", host.host_id(), vec![lan_addr(&host)]);
+    let mut route = |to: &HostId, sealed: &[u8]| {
+        if !reachable.load(Ordering::SeqCst) {
+            return Err("not reachable".to_string());
+        }
+        castcorder_host::lan::exchange(&peers, None, to, sealed, Duration::from_secs(10))
+    };
+    let dialing = Dialing {
+        bind: std::net::Ipv4Addr::LOCALHOST.into(),
+        advertise: &[std::net::Ipv4Addr::LOCALHOST.into()],
+        stun: None,
+    };
+
+    // Not reachable: it fails and backs off.
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert!(r.len() == 1 && r[0].1.is_err(), "{r:?}");
+    // Reachable again, but still backing off and not shown online: waits.
+    reachable.store(true, Ordering::SeqCst);
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert!(r.is_empty(), "within its backoff: {r:?}");
+    // Presence shows it come online: dialled at once.
+    online.store(true, Ordering::SeqCst);
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert_eq!(
+        r.first().map(|(_, r)| r.as_ref().map(|r| r.delivered)),
+        Some(Ok(1)),
+        "dialled the moment it came online: {r:?}"
+    );
+    assert!(outbox.list().unwrap().is_empty());
+    host.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

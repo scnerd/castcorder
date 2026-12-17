@@ -998,6 +998,13 @@ impl Contacts {
         })
     }
 
+    /// Whether the install `host` (a contact's) is shown online at `now_ms`;
+    /// never while appearing offline.
+    pub fn install_online(&self, host: &castcorder_link::HostId, now_ms: u64) -> bool {
+        let g = self.lock();
+        !g.saved.appear_offline && g.board.is_online(&device_id(&host.0), now_ms, &self.timing)
+    }
+
     /// The installs of contact `person` shown online at `now_ms` (their
     /// keys and device names): where a contact link to them can go. None
     /// while appearing offline (they would not answer us either).

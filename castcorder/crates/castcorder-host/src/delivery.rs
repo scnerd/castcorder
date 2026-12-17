@@ -19,7 +19,9 @@
 //!   sync order, over [`castcorder_core::outbox::GuestOutbox`]. A confirmed
 //!   item leaves the disk outbox; a refused one stays (T5.3).
 //! - A host that cannot be reached, or a connection that fails, is tried
-//!   again with backoff (5 s doubling to 5 min).
+//!   again with backoff (5 s doubling to 5 min), and at once when presence
+//!   shows it come online (a host that is one of this install's contacts;
+//!   cast-5udb.4).
 //! - Holds ([`Owed::hold`]): while a take records on this device (in the
 //!   call window, any host's call) nothing is sent to any host (T5.1); the
 //!   host the call window is on is left to a page that still delivers
@@ -159,14 +161,29 @@ pub fn owed<S: Storage>(
 /// Carries a sealed offer to a host and returns its sealed answer.
 pub type Route<'a> = dyn FnMut(&HostId, &[u8]) -> Result<Vec<u8>, String> + 'a;
 
+/// Whether a host's install is online, as presence shows it.
+pub type Presence = dyn Fn(&HostId) -> bool + Send;
+
 /// The service's state between rounds: which hosts are cooling off after a
-/// failure.
+/// failure, and which presence showed online.
 #[derive(Default)]
 pub struct Service {
     cooling: BTreeMap<String, (Instant, Duration)>,
+    presence: Option<Box<Presence>>,
+    online: BTreeMap<String, bool>,
 }
 
 impl Service {
+    /// A service that dials a host at once when presence shows it come
+    /// online (cast-5udb.4), whatever its backoff: a host that is a contact
+    /// pings this install when it starts, and answers this install's pings.
+    pub fn with_presence(presence: Box<Presence>) -> Self {
+        Self {
+            presence: Some(presence),
+            ..Self::default()
+        }
+    }
+
     /// One round: every host `outbox` owes that is not held or cooling off,
     /// one connection each, its offer carried by `route` (to the host, the
     /// sealed offer). Stops early once `stop`. The reports by host short id.
@@ -196,6 +213,17 @@ impl Service {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            let Some(link) = links.iter().find(|l| l.host.short() == host) else {
+                debug!(host = %host, "delivery: no call link of this host; its items wait");
+                continue;
+            };
+            if let Some(presence) = &self.presence {
+                let now = presence(&link.host);
+                let before = self.online.insert(host.clone(), now).unwrap_or(false);
+                if now && !before && self.cooling.remove(&host).is_some() {
+                    info!(host = %host, "delivery: the host came online; dialling it now");
+                }
+            }
             if d.owed.hold().holds(&host)
                 || self
                     .cooling
@@ -204,10 +232,6 @@ impl Service {
             {
                 continue;
             }
-            let Some(link) = links.iter().find(|l| l.host.short() == host) else {
-                debug!(host = %host, "delivery: no call link of this host; its items wait");
-                continue;
-            };
             let signer = Signer {
                 key: d.key,
                 delegation: delegation_for(&d.key, &device, &d.owed.delegations()),
@@ -251,11 +275,11 @@ impl Service {
 }
 
 /// Run the service until `stop`: offers go straight to a host heard on the
-/// LAN (`lan`), else through the rendezvous at `base`; each connection's
+/// LAN (`contacts`' LAN peers), else through the rendezvous at `base`; each connection's
 /// socket binds `bind` and offers `advertise` as its host candidates.
 pub(crate) fn spawn(
     d: Delivery,
-    lan: crate::lan::Peers,
+    contacts: crate::contact::Contacts,
     base: Option<String>,
     bind: IpAddr,
     advertise: Vec<IpAddr>,
@@ -263,10 +287,13 @@ pub(crate) fn spawn(
     stop: Arc<AtomicBool>,
 ) -> io::Result<thread::JoinHandle<()>> {
     let outbox = DiskOutbox::new(FsStorage::new(&d.outbox)?, SyncConfig::default());
+    let lan = contacts.lan().clone();
     thread::Builder::new()
         .name("delivery".into())
         .spawn(move || {
-            let mut service = Service::default();
+            let mut service = Service::with_presence(Box::new(move |h: &HostId| {
+                contacts.install_online(h, crate::wall_ms())
+            }));
             while !stop.load(Ordering::Relaxed) {
                 let stun = health.lock().ok().and_then(|h| h.stun);
                 let mut route = |to: &HostId, sealed: &[u8]| {
