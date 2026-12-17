@@ -162,3 +162,34 @@ fn muting_silences_the_live_stream_and_never_the_recording() {
         }
     }
 }
+
+/// Teed into a live branch, a file stands in for a microphone: it plays in
+/// real time, not in one burst a late listener would miss entirely (a guest
+/// once heard a single frame of a minute-long file on Windows).
+#[test]
+fn a_file_with_a_live_branch_plays_in_real_time() {
+    let wav = Wav::new(SampleFormat::I16);
+    let (mut cap, mut live) =
+        GstCapture::open_file_with_live(&wav.path, &LiveOptions::default()).unwrap();
+    let started = std::time::Instant::now();
+    let reader = std::thread::spawn(move || while let Ok(Some(_)) = cap.next_buffer() {});
+    let mut packets = 0usize;
+    while started.elapsed() < Duration::from_millis(500) {
+        if live.next_packet(Duration::from_millis(20)).is_some() {
+            packets += 1;
+        }
+    }
+    // Half a second of a three-second file: about 25 frames of 20 ms, never
+    // the whole file's 150.
+    println!("live packets in 500 ms: {packets}");
+    assert!(
+        packets > 5,
+        "only {packets} live packets in 500 ms: the file went by in a burst the live branch dropped"
+    );
+    assert!(
+        packets < 60,
+        "{packets} live packets in 500 ms: faster than real time"
+    );
+    drop(live);
+    reader.join().unwrap();
+}
