@@ -67,6 +67,15 @@ repos:
         files: '^castcorder/(Cargo\.lock|crates/castcorder-(link|mailbox)/Cargo\.toml|worker/(Cargo\.toml|Cargo\.lock))$'
         pass_filenames: false
 
+      # docs/transfers.md names the tests that hold each transfer invariant;
+      # renaming or deleting one must update the document in the same commit.
+      - id: transfer-invariants
+        name: docs/transfers.md invariants name tests that exist
+        language: system
+        entry: uv run scripts/check_transfer_invariants.py
+        files: '^(docs/transfers\.md|castcorder/crates/.*\.(rs|mjs)|scripts/check_transfer_invariants\.py)$'
+        pass_filenames: false
+
       # deploy/tofu (OpenTofu). Checks only; `tofu -chdir=deploy/tofu fmt` fixes.
       - id: tofu-fmt
         name: tofu fmt (deploy/tofu)
