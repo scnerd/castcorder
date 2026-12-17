@@ -2,7 +2,8 @@
 
 A free, open-source desktop app for recording podcasts. This file is a pointer, not a source of
 truth: [docs/design.md](docs/design.md) is the agreed design, [CONTEXT.md](CONTEXT.md) is the
-vocabulary (use its terms exactly), and [docs/adr/](docs/adr/) holds the decisions with trade-offs.
+vocabulary (use its terms exactly), [docs/adr/](docs/adr/) holds the decisions with trade-offs, and
+[docs/transfers.md](docs/transfers.md) is the transfer model with its numbered invariants.
 
 - **Write ASCII everywhere you author** -- source, `print!`/`println!`, markdown, YAML. Windows
   terminals break on unicode. The `ascii-only` pre-commit hook enforces it.
