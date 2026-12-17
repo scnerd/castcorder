@@ -177,7 +177,8 @@ fn the_host_joins_and_leaves_natively_at_runtime_and_records_bit_exact() {
     control
         .join_native(NativeInput::File(source.clone()))
         .unwrap();
-    sleep(Duration::from_millis(500));
+    // The file plays in real time, as a microphone: let its two seconds end.
+    sleep(Duration::from_millis(2_500));
     take(http, "start");
     let wav2 = call_dir.join("take02").join("take02_host_mic.wav");
     sleep(Duration::from_millis(300));
