@@ -171,6 +171,8 @@ What they changed or left open:
 
 ## Background sync
 
+The transfer model, its invariants and the plan for the install's delivery service are in [transfers.md](transfers.md); a change to delivery keeps to it.
+
 A device syncs whenever it and the host are both online, not only while it is in a call, so a trusted guest can leave at will and its files follow as bandwidth allows.
 
 - **Sync-only connection.** The same WebRTC wire contract with the two data channels alone: no audio or video m-line (an offer with one is refused, `Host::accept_sync`), never sent anyone's media, so never renegotiated with. The offer says so (`sync_only` in the sealed offer, `"sync":true` on a LAN `/offer`) and is signed by the device key like any offer. It sends no Join and is not a participant: it neither opens, holds nor waits for a call and is never counted as anyone in one (the tray's guests, "live", the one-live-call rule), though the tray counts it as syncing.
