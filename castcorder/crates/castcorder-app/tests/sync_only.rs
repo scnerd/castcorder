@@ -1022,7 +1022,7 @@ fn the_install_holds_while_a_take_records_and_paces_in_a_call() {
     let id = HostId::parse(host.host_id()).unwrap();
     let scope = format!("link-{}", id.short());
     let disk = SimDisk::new(9);
-    let mut owe = |name: &str, seed: usize| {
+    let owe = |name: &str, seed: usize| {
         let track = data(256 * 1024 + seed);
         let file = format!("{name}.wav");
         let mut f = disk.open(&file).unwrap();
