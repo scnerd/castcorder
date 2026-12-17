@@ -195,6 +195,10 @@ impl Service {
         dialing: &Dialing<'_>,
         stop: &AtomicBool,
     ) -> Vec<(String, Result<Report, String>)> {
+        // transfers: T2
+        if let Err(e) = outbox.sweep() {
+            warn!(error = %e, "delivery: kept copies could not be swept");
+        }
         let groups = match owed(outbox) {
             Ok(g) => g,
             Err(e) => {
@@ -286,7 +290,11 @@ pub(crate) fn spawn(
     health: crate::rendezvous::SharedHealth,
     stop: Arc<AtomicBool>,
 ) -> io::Result<thread::JoinHandle<()>> {
-    let outbox = DiskOutbox::new(FsStorage::new(&d.outbox)?, SyncConfig::default());
+    let outbox = DiskOutbox::new(
+        FsStorage::new(&d.outbox)?,
+        SyncConfig::default(),
+        Arc::new(SystemClock::new()),
+    );
     let lan = contacts.lan().clone();
     thread::Builder::new()
         .name("delivery".into())

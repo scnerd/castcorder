@@ -50,7 +50,11 @@ impl<S: Storage> Handoff<S> {
     /// `block_log` is the default).
     pub fn new(root: S) -> Self {
         Self {
-            outbox: DiskOutbox::new(root, SyncConfig::default()),
+            outbox: DiskOutbox::new(
+                root,
+                SyncConfig::default(),
+                std::sync::Arc::new(castcorder_port_clock::SystemClock::new()),
+            ),
         }
     }
 
@@ -81,7 +85,8 @@ impl<S: Storage> Handoff<S> {
         self.outbox.finish(scope, room, call, &offer).map_err(text)
     }
 
-    /// The page's delivery confirmed the item: drop the copy here.
+    /// The page's delivery confirmed the item: no longer owed (its copy here
+    /// is kept 7 days).
     pub fn delivered(&self, scope: &str, offer: &str) -> Result<(), String> {
         let (scope, offer) = parse(scope, offer)?;
         self.outbox.delivered(scope, &offer).map_err(text)
