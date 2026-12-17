@@ -821,6 +821,9 @@ pub async fn xfer_in(msg: JsValue) -> Result<(), JsValue> {
         let o = object();
         set(&o, "type", "synced");
         set(&o, "name", c.name.as_str());
+        // The offer itself, so an app's call window drops the install's
+        // copy of it too (cast-5udb.1).
+        set(&o, "offer", offer_hex(&c));
         set(&o, "log", log);
         post(&o);
     }
@@ -1152,6 +1155,45 @@ pub fn xfer_reset() {
 /// The sync geometry the host expects, with frames small enough to pace: a
 /// default frame (64 KB) is a quarter of a second of a 2 Mbit/s uplink, which
 /// the call's audio would queue behind. Only the sender chooses frame size.
+/// Hex of an offer's postcard encoding, as the app's bridge takes it.
+fn offer_hex(offer: &TrackOffer) -> String {
+    castcorder_protocol::encode(offer)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `handoff-read {id, name, offset, len}` (cast-5udb.1): up to `len` bytes
+/// of the outbox item `name` from `offset`, answered as `handoff-data {id,
+/// bytes}` (empty at its end, or `error` when there is no such item), so the
+/// app's call window can copy the item into the install's own outbox. The
+/// item stays here and is delivered as before.
+pub fn handoff_read(msg: &JsValue) {
+    let id = get(msg, "id");
+    let name = string(msg, "name");
+    let offset = num(msg, "offset") as u64;
+    let len = (num(msg, "len") as usize).min(HANDOFF_PIECE);
+    let mut buf = vec![0u8; len];
+    let r = OUTBOX.with(|o| match o.borrow_mut().as_mut() {
+        Some(o) => o.read_item(&name, offset, &mut buf),
+        None => Err(io::ErrorKind::NotFound.into()),
+    });
+    let out = object();
+    set(&out, "type", "handoff-data");
+    set(&out, "id", id);
+    match r {
+        Ok(n) => {
+            let bytes = Uint8Array::from(&buf[..n]);
+            set(&out, "bytes", bytes);
+        }
+        Err(e) => set(&out, "error", e.to_string()),
+    }
+    post(&out);
+}
+
+/// The largest piece `handoff-read` answers.
+const HANDOFF_PIECE: usize = 1 << 20;
+
 fn guest_config() -> SyncConfig {
     SyncConfig {
         frame_payload: 16 * 1024,

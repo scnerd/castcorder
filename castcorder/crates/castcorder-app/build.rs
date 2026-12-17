@@ -24,6 +24,10 @@ fn main() {
             "joined_rooms_save",
             "show_home",
             "call_busy",
+            "outbox_status",
+            "outbox_write",
+            "outbox_finish",
+            "outbox_delivered",
         ]),
     ))
     .expect("tauri build step");

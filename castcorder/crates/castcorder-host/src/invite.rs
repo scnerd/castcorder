@@ -117,12 +117,23 @@ impl Invites {
     }
 
     /// `from` (person id `person`) invites this install; the invite shown.
+    /// The same invite again (same person and call link, as when the call's
+    /// start invites a trusted person who was just invited by hand) refreshes
+    /// the one shown and keeps its id, so a Dismiss already on its way still
+    /// finds it and the desktop does not notify twice.
     pub fn receive(&mut self, person: &str, from: &str, invite: RoomInvite, now_ms: u64) -> u64 {
         self.expire(now_ms);
-        self.incoming
-            .retain(|i| !(i.person == person && i.link == invite.link));
-        self.next_id += 1;
-        let id = self.next_id;
+        let id = match self
+            .incoming
+            .iter()
+            .position(|i| i.person == person && i.link == invite.link)
+        {
+            Some(at) => self.incoming.remove(at).id,
+            None => {
+                self.next_id += 1;
+                self.next_id
+            }
+        };
         self.incoming.push(Incoming {
             id,
             person: person.to_string(),
@@ -464,14 +475,15 @@ mod tests {
         assert_eq!(i.outgoing(7).len(), 2);
         let a = i.receive("ann", "Ann", inv("show"), 10);
         let b = i.receive("ann", "Ann", inv("show"), 20);
-        assert_ne!(a, b);
+        assert_eq!(a, b, "the same invite again keeps its id");
         let shown = i.incoming(21);
         assert_eq!(shown.len(), 1, "the newer replaces the older");
-        assert_eq!((shown[0].id, shown[0].at_ms), (b, 20));
-        assert!(!i.dismiss(a));
-        assert!(i.dismiss(b));
+        assert_eq!((shown[0].id, shown[0].at_ms), (a, 20));
+        assert!(i.dismiss(a), "a Dismiss for the first delivery still works");
+        assert!(!i.dismiss(b));
         assert!(i.incoming(22).is_empty());
-        i.receive("ann", "Ann", inv("show"), 30);
+        let c = i.receive("ann", "Ann", inv("show"), 30);
+        assert_ne!(c, a, "after a Dismiss an invite again is a new one");
         assert!(i.incoming(30 + TTL_MS).is_empty(), "stale");
         i.receive("ann", "Ann", inv("show"), 40);
         i.forget("ann");

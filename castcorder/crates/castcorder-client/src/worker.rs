@@ -1659,8 +1659,9 @@ pub fn main() {
         let cmd = string(&msg, "cmd");
         spawn_local(async move {
             let r = match cmd.as_str() {
-                "list" | "log" | "log-context" | "log-rotate" | "outbox" | "xfer-in"
-                | "xfer-pull" | "xfer-reset" | "vstart" | "vstarted" | "vchunk" | "vstop"
+                "list" | "log" | "log-context" | "log-rotate" | "outbox" | "handoff-read"
+                | "xfer-in" | "xfer-pull" | "xfer-reset" | "vstart" | "vstarted" | "vchunk"
+                | "vstop"
                     if BACKUP.get() =>
                 {
                     Err(JsValue::from_str(&format!("{cmd}: not in a backup worker")))
@@ -1733,6 +1734,10 @@ pub fn main() {
                     Err(e) => Err(e),
                 },
                 "outbox" => crate::outbox::prepare(msg).await,
+                "handoff-read" => {
+                    crate::outbox::handoff_read(&msg);
+                    Ok(())
+                }
                 "xfer-in" => crate::outbox::xfer_in(msg).await,
                 "xfer-pull" => {
                     crate::outbox::xfer_pull(&msg);
