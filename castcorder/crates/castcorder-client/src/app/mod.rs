@@ -740,6 +740,9 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                 MSTP_IN_WORKER.set(Some(get(&d, "mstpInWorker").is_truthy()));
                 worker_listening();
                 post_worker(&worker_cmd("list"), None);
+                // In the app: learn (and tell the app) whether it delivers
+                // this page's items (cast-5udb.6).
+                let _ = handoff::app_delivers();
                 background::worker_ready(ui);
             }
             "source-ok" | "source-failed" => resolve_source(&d),

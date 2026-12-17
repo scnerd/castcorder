@@ -758,65 +758,7 @@ pub async fn xfer_in(msg: JsValue) -> Result<(), JsValue> {
     // Not while a scan has the files open (see `ScanGuard`).
     let scan = scan_lock().await;
     for c in confirmed {
-        let log = c.kind == SourceKind::Log;
-        let dir = if log {
-            named_dir(crate::logfiles::LOGS_DIR).await?
-        } else {
-            tracks_dir().await?
-        };
-        let file = if log {
-            format!("{}.jsonl", c.name)
-        } else if c.format == "json" {
-            format!("{}.json", c.name.trim_end_matches("-sidecar"))
-        } else if let Some(track) = c.name.strip_suffix("-timing") {
-            format!("{track}{}", castcorder_core::timing::SUFFIX)
-        } else if let Some(track) = c.name.strip_suffix(castcorder_core::sync::ORIGINAL)
-            && castcorder_core::sync::is_original(&c)
-        {
-            format!("{track}.wav")
-        } else {
-            format!("{}.{}", c.name, c.format)
-        };
-        // A FLAC copy's track keeps its sidecar and timing metadata until
-        // the WAV itself is delivered (see the module docs): they are how a
-        // later page finds the original.
-        let track = file
-            .strip_suffix(".json")
-            .or_else(|| file.strip_suffix(castcorder_core::timing::SUFFIX));
-        let keep = match track {
-            Some(t) if !log => {
-                exists(&dir, &format!("{t}.wav")).await
-                    && exists(&dir, &format!("{t}{FLAC_SENT}")).await
-            }
-            _ => false,
-        };
-        release(&file);
-        if keep {
-            info!(track = %c.name, "delivered; kept until the original is delivered");
-        } else {
-            JsFuture::from(dir.remove_entry(&file)).await?;
-        }
-        if c.format == "flac" {
-            touch(&dir, &format!("{}{FLAC_SENT}", c.name)).await?;
-            let _ = JsFuture::from(dir.remove_entry(&format!("{}{FLAC_OK}", c.name))).await;
-        } else if let Some(track) = file.strip_suffix(".wav") {
-            for m in [FLAC_SENT, FLAC_OK, NO_FLAC] {
-                let _ = JsFuture::from(dir.remove_entry(&format!("{track}{m}"))).await;
-            }
-            if castcorder_core::sync::is_original(&c) {
-                // Its sidecar and timing metadata, delivered before and kept
-                // for it, go now.
-                for f in [
-                    format!("{track}.json"),
-                    format!("{track}{}", castcorder_core::timing::SUFFIX),
-                ] {
-                    if exists(&dir, &f).await {
-                        release(&f);
-                        let _ = JsFuture::from(dir.remove_entry(&f)).await;
-                    }
-                }
-            }
-        }
+        let (log, file) = drop_local(&c).await?;
         info!(device = %c.device, take = c.take.0, track = %c.name, file = %file, "local copy deleted after verified receipt");
         let o = object();
         set(&o, "type", "synced");
@@ -827,6 +769,105 @@ pub async fn xfer_in(msg: JsValue) -> Result<(), JsValue> {
         set(&o, "log", log);
         post(&o);
     }
+    list_locked().await?;
+    drop(scan);
+    Ok(())
+}
+
+/// Delete the local copy of the outbox item `c` (the host holds it, or the
+/// install's own outbox does): its file and markers, keeping what a FLAC
+/// copy's original still needs. Whether it is a log file, and its file name.
+async fn drop_local(c: &TrackOffer) -> Result<(bool, String), JsValue> {
+    let log = c.kind == SourceKind::Log;
+    let dir = if log {
+        named_dir(crate::logfiles::LOGS_DIR).await?
+    } else {
+        tracks_dir().await?
+    };
+    let file = if log {
+        format!("{}.jsonl", c.name)
+    } else if c.format == "json" {
+        format!("{}.json", c.name.trim_end_matches("-sidecar"))
+    } else if let Some(track) = c.name.strip_suffix("-timing") {
+        format!("{track}{}", castcorder_core::timing::SUFFIX)
+    } else if let Some(track) = c.name.strip_suffix(castcorder_core::sync::ORIGINAL)
+        && castcorder_core::sync::is_original(c)
+    {
+        format!("{track}.wav")
+    } else {
+        format!("{}.{}", c.name, c.format)
+    };
+    // A FLAC copy's track keeps its sidecar and timing metadata until
+    // the WAV itself is delivered (see the module docs): they are how a
+    // later page finds the original.
+    let track = file
+        .strip_suffix(".json")
+        .or_else(|| file.strip_suffix(castcorder_core::timing::SUFFIX));
+    let keep = match track {
+        Some(t) if !log => {
+            exists(&dir, &format!("{t}.wav")).await
+                && exists(&dir, &format!("{t}{FLAC_SENT}")).await
+        }
+        _ => false,
+    };
+    release(&file);
+    if keep {
+        info!(track = %c.name, "delivered; kept until the original is delivered");
+    } else {
+        JsFuture::from(dir.remove_entry(&file)).await?;
+    }
+    if c.format == "flac" {
+        touch(&dir, &format!("{}{FLAC_SENT}", c.name)).await?;
+        let _ = JsFuture::from(dir.remove_entry(&format!("{}{FLAC_OK}", c.name))).await;
+    } else if let Some(track) = file.strip_suffix(".wav") {
+        for m in [FLAC_SENT, FLAC_OK, NO_FLAC] {
+            let _ = JsFuture::from(dir.remove_entry(&format!("{track}{m}"))).await;
+        }
+        if castcorder_core::sync::is_original(c) {
+            // Its sidecar and timing metadata, delivered before and kept
+            // for it, go now.
+            for f in [
+                format!("{track}.json"),
+                format!("{track}{}", castcorder_core::timing::SUFFIX),
+            ] {
+                if exists(&dir, &f).await {
+                    release(&f);
+                    let _ = JsFuture::from(dir.remove_entry(&f)).await;
+                }
+            }
+        }
+    }
+    Ok((log, file))
+}
+
+/// `handoff-drop {offer}` (cast-5udb.6): the app's call window copied the
+/// item (`offer`, hex of its postcard encoding) into the install's own
+/// outbox, verified, and the install delivers it now: it is no longer
+/// pending here and its local copy goes. The outbox is listed again.
+pub async fn handoff_drop(msg: JsValue) -> Result<(), JsValue> {
+    let hex = string(&msg, "offer");
+    let bytes: Option<Vec<u8>> = (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|b| u8::from_str_radix(b, 16).ok())
+        })
+        .collect();
+    let Some(offer) = bytes.and_then(|b| castcorder_protocol::decode::<TrackOffer>(&b).ok()) else {
+        return Err(JsValue::from_str("handoff-drop: not an offer"));
+    };
+    let pending = OUTBOX.with(|o| {
+        o.borrow_mut()
+            .as_mut()
+            .is_some_and(|o| o.handed_over(&offer.name, &offer.root))
+    });
+    if !pending {
+        return Ok(());
+    }
+    // Not while a scan has the files open (see `ScanGuard`).
+    let scan = scan_lock().await;
+    let (_, file) = drop_local(&offer).await?;
+    info!(take = offer.take.0, track = %offer.name, file = %file, "local copy deleted: the install holds it and delivers it");
     list_locked().await?;
     drop(scan);
     Ok(())

@@ -22,6 +22,10 @@
 //!   closes. A refusal of the device itself (kicked) stops it.
 //! - The lobby shows what it is doing (`#sync-state`). Joining stops it.
 //!
+//! - In the app's call window, once the app says it delivers what it holds
+//!   (cast-5udb.6), it never connects: the items are copied to the install
+//!   and leave this page ([`super::handoff`]).
+//!
 //! Test hook: while `window.__castcorderHoldSync` is set, it does not
 //! connect (an e2e makes a call live elsewhere first).
 
@@ -225,6 +229,17 @@ pub(super) fn recount(ui: Ui) {
     }
     if connected || waiting || get(&window(), "__castcorderHoldSync").is_truthy() {
         return;
+    }
+    // In the app, the install delivers what this page hands it (cast-5udb.6):
+    // no sync-only connection from the page; the items leave its list as
+    // they are copied over.
+    match super::handoff::app_delivers() {
+        Some(false) => {}
+        Some(true) => {
+            ui.sync.set(String::new());
+            return;
+        }
+        None => return,
     }
     let epoch = join_epoch();
     info!(left, "background sync: connecting sync-only");

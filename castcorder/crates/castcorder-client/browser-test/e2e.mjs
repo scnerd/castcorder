@@ -122,6 +122,7 @@ import { layoutChecks } from './lib/layout.mjs';
 import { keepWavChecks } from './lib/keepwav.mjs';
 import { ownSyncChecks } from './lib/ownsync.mjs';
 import { syncBannerChecks } from './lib/syncbanner.mjs';
+import { handoffChecks } from './lib/handoff.mjs';
 import { flacCopyChecks } from './lib/flaccopy.mjs';
 import { devicesChecks } from './lib/devices.mjs';
 import { homeLinkChecks } from './lib/homelink.mjs';
@@ -395,6 +396,7 @@ try {
   if (MODE === 'chromium' && want('keepwav')) await section(keepWavChecks);
   if (MODE === 'chromium' && want('ownsync')) await section(ownSyncChecks);
   if (MODE === 'chromium' && want('syncbanner')) await section(syncBannerChecks);
+  if (MODE === 'chromium' && want('handoff')) await section(handoffChecks);
   if (MODE === 'chromium' && want('flaccopy')) await section(flacCopyChecks);
   if (MODE !== 'fallback' && want('rooms')) await section(roomsChecks);
   if (MODE !== 'fallback' && want('restart')) await section(hostRestartChecks);
@@ -426,6 +428,7 @@ try {
   if (ctx.host17) ctx.host17.kill();
   if (ctx.host18) ctx.host18.kill();
   if (ctx.host19) ctx.host19.kill();
+  if (ctx.host20) ctx.host20.kill();
   if (ctx.host7) ctx.host7.kill();
   if (ctx.host8) ctx.host8.kill();
   if (ctx.rv8) ctx.rv8.kill();
@@ -458,6 +461,7 @@ if (ctx.host16) writeFileSync(join(RESULTS, 'host-layout-' + MODE + '.log'), ctx
 if (ctx.host17) writeFileSync(join(RESULTS, 'host-keepwav-' + MODE + '.log'), ctx.host17Log || '');
 if (ctx.host18) writeFileSync(join(RESULTS, 'host-ownsync-' + MODE + '.log'), ctx.host18Log || '');
 if (ctx.host19) writeFileSync(join(RESULTS, 'host-syncbanner-' + MODE + '.log'), ctx.host19Log || '');
+if (ctx.host20) writeFileSync(join(RESULTS, 'host-handoff-' + MODE + '.log'), ctx.host20Log || '');
 if (!passed) {
   console.log('host log tail:');
   console.log(ctx.hostLog.split('\n').slice(-30).join('\n'));
