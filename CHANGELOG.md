@@ -8,6 +8,12 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Quit in the tray asks first while a call is on here or recordings are still being sent, to
+  this computer or from it to another host. Quitting pauses them until Castcorder runs again;
+  closing the window instead keeps them going from the tray.
+
 ## [0.1.5] - 2026-12-14
 
 ### Added

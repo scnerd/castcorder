@@ -122,7 +122,8 @@ talking, with a stretch where each speaks alone and a few seconds of silence at 
 - [ ] **Sync waits for the take.** A guest leaves while a take still records. Expect: nothing
   transfers until the take stops, then it does.
 - [ ] **Host restart.** Quit the host while a guest's tracks are pending, then start it again.
-  Expect: the transfer resumes by itself and the files verify.
+  Expect: Quit first asks ("Quit Castcorder?", Keep running / Quit anyway); after Quit anyway
+  the transfer resumes by itself on restart and the files verify.
 - [ ] **Reopen later.** Reopen the guest page (or restart the app guest) some minutes later.
   Expect: pending tracks still arrive without joining.
 

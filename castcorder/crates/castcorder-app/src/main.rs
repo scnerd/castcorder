@@ -56,6 +56,8 @@ struct Shell {
     /// The call window says it is in a call or still sending recordings
     /// ([`call_busy`]): an automatic update waits.
     call_busy: std::sync::atomic::AtomicBool,
+    /// Quit's question is on screen ([`confirm_quit`]).
+    asking_quit: std::sync::atomic::AtomicBool,
 }
 
 fn main() {
@@ -97,6 +99,7 @@ fn main() {
     let app = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -106,6 +109,7 @@ fn main() {
             host: host.clone(),
             smoke: args.smoke,
             call_busy: Default::default(),
+            asking_quit: Default::default(),
         })
         .invoke_handler(tauri::generate_handler![
             contact_code,
@@ -636,15 +640,53 @@ fn show(app: &AppHandle, label: &str) {
     }
 }
 
-/// Finish the host's open files and stop it, then exit.
+/// Finish the host's open files and stop it, then exit. While a call is on
+/// or recordings are still being sent ([`castcorder_app::quit::warning`]),
+/// ask first: quitting pauses them until the app runs again (cast-4su3).
 fn quit(app: &AppHandle) {
     let app = app.clone();
-    // Stopping waits for the take to finish; not on the event loop.
+    // Asking blocks, and stopping waits for the take to finish; neither on
+    // the event loop.
     std::thread::spawn(move || {
+        if !app.state::<Shell>().smoke && !confirm_quit(&app) {
+            return;
+        }
         app.state::<Shell>().host.stop();
         updates::install_on_quit(&app);
         app.exit(0);
     });
+}
+
+/// Whether to go on quitting: true when nothing would be interrupted, or the
+/// person chose "Quit anyway". A second Quit while the question is open is
+/// dropped.
+fn confirm_quit(app: &AppHandle) -> bool {
+    use castcorder_app::quit;
+    use std::sync::atomic::Ordering::SeqCst;
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let Some(text) = quit::warning(&activity(app)) else {
+        return true;
+    };
+    let shell = app.state::<Shell>();
+    if shell.asking_quit.swap(true, SeqCst) {
+        return false;
+    }
+    tracing::info!("quit asked first: a call or recordings still being sent");
+    let go = app
+        .dialog()
+        .message(text)
+        .title(quit::TITLE)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            quit::QUIT_ANYWAY.into(),
+            quit::KEEP_RUNNING.into(),
+        ))
+        .blocking_show();
+    shell.asking_quit.store(false, SeqCst);
+    if !go {
+        tracing::info!("quit cancelled: kept running");
+    }
+    go
 }
 
 /// Open a `castcorder://` link's call in the call window.
