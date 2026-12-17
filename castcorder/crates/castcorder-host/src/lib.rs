@@ -1285,7 +1285,7 @@ pub fn start(
     if let Some(d) = args.delivery.clone() {
         match delivery::spawn(
             d,
-            contacts.lan().clone(),
+            contacts.clone(),
             args.rendezvous.clone(),
             args.bind,
             advertise_ips.clone(),

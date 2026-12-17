@@ -75,9 +75,12 @@ delivers from its background process; only a browser guest depends on an open pa
   `castcorder-app/tests/sync_only.rs::the_install_delivers_what_its_call_window_owes_two_hosts_with_no_window`,
   `castcorder-app/src/remembered.rs::every_hosts_latest_link_is_kept`,
   `castcorder-core/tests/outbox_sim.rs::a_handed_over_item_is_no_longer_pending`,
-  `castcorder-client/browser-test/lib/handoff.mjs`
-- Gaps: cast-5udb.4 (a host cannot ask an online device for what it
-  owes).
+  `castcorder-client/browser-test/lib/handoff.mjs`,
+  `castcorder-app/tests/sync_only.rs::the_install_dials_a_host_at_once_when_it_comes_online`
+  (cast-5udb.4: a host that is one of the install's contacts is dialled the moment presence
+  shows it online, whatever the backoff)
+- Gaps: a host that is not one of the install's contacts has no presence to show it online, so
+  it is reached on the service's backoff alone (at most 5 minutes after it starts).
 
 ### T2. Nothing is deleted before the host holds it durably
 
@@ -267,7 +270,7 @@ update installs only once the app has been quiet, including no transfers either 
 | --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------- |
 | Who delivers an app guest's files | the app's background process, for every owed host, no windows (in a call: the call connection)      | the same                                                                             | done (#299, cast-5udb.6)        |
 | Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | done (#296, #298)               |
-| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4                     |
+| Who starts a delivery             | the device; an install also the moment presence shows a contact host online                         | also the host: it asks an online device that owes it (presence, contact link)        | done for contacts (cast-5udb.4) |
 | Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | done for installs (cast-5udb.3) |
 | Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | done for installs (cast-5udb.3) |
 | Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5                     |
@@ -322,11 +325,14 @@ Epic cast-5udb. Each is one bead and one PR, in this order; the first two do not
    call window, once the app answers `outbox_ready`, drops each item it handed over (outside a
    call) and never opens a sync-only connection itself; the service leaves the window's host to
    a page that does not hand over (an older client). Nothing is sent by the service while the
-   window is in a call (until cast-5udb.3, now paced instead). Still to do: dial at once on presence (cast-5udb.4).
+   window is in a call (until cast-5udb.3, now paced instead). Dialling at once on presence came with cast-5udb.4.
 4. **cast-5udb.3 (done).** Device-wide holds and pacing in the service (T5.1, T6): while the call
    window records a take the service sends nothing; in a call it sends at half the pace the
    page measures for the link (`upload_pace`), the page's own uploads at the other half.
-5. **cast-5udb.4.** The host asks an online install that owes it (T1).
+5. **cast-5udb.4 (done).** The host asks an online install that owes it (T1). As built: presence
+   is the ask. A host that is one of the install's contacts pings it when the host starts and
+   answers its pings; the moment presence shows the host online, the service dials it, whatever
+   its backoff. A host that is not a contact waits for the backoff (at most 5 minutes).
 6. **cast-5udb.5.** App guests keep delivered items 7 days (T2).
 
 Later and optional: native capture for every source an app guest can pick, which takes the
