@@ -69,8 +69,8 @@ delivers from its background process; only a browser guest depends on an open pa
 - Checked by: `castcorder-app/tests/sync_only.rs::a_guest_that_left_syncs_over_a_sync_only_connection_beside_another_rooms_call`,
   `castcorder-core/tests/cross_call_sim.rs::a_sync_only_connection_files_by_key_and_survives_the_call_opening`,
   `castcorder-client/browser-test/lib/ownsync.mjs`, `castcorder-client/browser-test/lib/rooms.mjs`
-- Gaps: SVC-DISK, SVC-KEY, cast-5vyz (app guests deliver from the call window's page today, and
-  only to the last call link's host), SVC-ASK (a host cannot ask an online device for what it
+- Gaps: cast-5udb.1, cast-5udb.2, cast-5vyz (app guests deliver from the call window's page today, and
+  only to the last call link's host), cast-5udb.4 (a host cannot ask an online device for what it
   owes).
 
 ### T2. Nothing is deleted before the host holds it durably
@@ -82,7 +82,7 @@ App guests keep their copy 7 more days; browser guests delete on confirmation.
 - Source: design.md "Never losing data" 3 and 6.
 - Checked by: `castcorder-core/tests/outbox_sim.rs::every_track_arrives_bit_exact_through_cuts_crashes_and_restarts`,
   `castcorder-core/tests/identical_tracks_sim.rs::identical_track_added_mid_sync_is_not_confirmed_by_the_earlier_done`
-- Gaps: SVC-KEEP (no device keeps a copy after confirmation; app guests delete at once like
+- Gaps: cast-5udb.5 (no device keeps a copy after confirmation; app guests delete at once like
   browser guests).
 
 ### T3. Nothing unverified carries a recording's name
@@ -133,7 +133,7 @@ Only these stop or delay a transfer. A new one needs a version bump (see above).
   `castcorder-core/tests/offer_limits.rs::a_track_that_cannot_fit_the_disk_is_refused`,
   `castcorder-core/tests/offer_limits.rs::one_device_cannot_offer_without_bound`,
   `castcorder-client/browser-test/lib/flaccopy.mjs`
-- Gaps: SVC-HOLDS (the device-side half of hold 1; today a sync window for host A does
+- Gaps: cast-5udb.3 (the device-side half of hold 1; today a sync window for host A does
   not know the same app records for host B).
 
 ### T6. Uploads never starve a live call
@@ -146,7 +146,7 @@ live call is paced, whichever host it goes to.
 - Source: David, 2026-12-09 (#257).
 - Checked by: `castcorder-client/src/pacer.rs::unpaced_uploads_fill_the_queue_and_paced_ones_do_not`,
   `castcorder-client/browser-test/journey.mjs`
-- Gaps: SVC-HOLDS.
+- Gaps: cast-5udb.3.
 
 ### T7. One order per device, and the better item goes first
 
@@ -244,17 +244,17 @@ update installs only once the app has been quiet, including no transfers either 
 
 ## Current behaviour against the target
 
-| Area                              | Today                                                                                               | Target                                                                               | Bead              |
-| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ----------------- |
-| Who delivers an app guest's files | its call window's page; reopened hidden at start for the last call link only                        | the app's background process, for every owed host, no windows                        | cast-5vyz         |
-| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | SVC-DISK, SVC-KEY |
-| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | SVC-ASK           |
-| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | SVC-HOLDS         |
-| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | SVC-HOLDS         |
-| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | SVC-KEEP          |
-| Quit with items owed              | quits silently                                                                                      | warns                                                                                | cast-4su3         |
-| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none              |
-| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none              |
+| Area                              | Today                                                                                               | Target                                                                               | Bead                     |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------ |
+| Who delivers an app guest's files | its call window's page; reopened hidden at start for the last call link only                        | the app's background process, for every owed host, no windows                        | cast-5vyz                |
+| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | cast-5udb.1, cast-5udb.2 |
+| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4              |
+| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3              |
+| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | cast-5udb.3              |
+| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5              |
+| Quit with items owed              | quits silently                                                                                      | warns                                                                                | cast-4su3                |
+| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                     |
+| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                     |
 
 ## Target design for the install's delivery service
 
@@ -287,23 +287,23 @@ The parts already exist as libraries; the change is where they run.
 
 ### Slices
 
-Each is one bead and one PR, in this order; the first two do not depend on each other.
+Epic cast-5udb. Each is one bead and one PR, in this order; the first two do not depend on each other.
 
-1. **SVC-DISK.** An app-owned outbox on disk: the call window copies each finished item (FLAC
+1. **cast-5udb.1.** An app-owned outbox on disk: the call window copies each finished item (FLAC
    copy, WAV, sidecar, timing) to the app process over the bridge, written as `.partial` and
    renamed only once it matches the offer's size and root (T3). OPFS is left alone and the page
    keeps delivering as today; when the page's delivery confirms an item, the app drops its disk
    copy. Nothing delivers from disk yet, so nothing regresses and nothing is stranded.
-2. **SVC-KEY.** The install's key speaks for the call window's device: a statement signed once by
+2. **cast-5udb.2.** The install's key speaks for the call window's device: a statement signed once by
    the WebCrypto key, and the host's alias for it (admission, membership, each call's device
    list).
 3. **cast-5vyz.** The delivery service: the Rust outbox and uploader dialling every owed host
    sync-only, retrying with backoff and at once on presence; the call window stops delivering
    what the process holds, and its OPFS copy goes once the disk copy is verified; the update's
    quiet check counts it. This closes "only the last call link".
-4. **SVC-HOLDS.** Device-wide holds and pacing in the service (T5.1, T6).
-5. **SVC-ASK.** The host asks an online install that owes it (T1).
-6. **SVC-KEEP.** App guests keep delivered items 7 days (T2).
+4. **cast-5udb.3.** Device-wide holds and pacing in the service (T5.1, T6).
+5. **cast-5udb.4.** The host asks an online install that owes it (T1).
+6. **cast-5udb.5.** App guests keep delivered items 7 days (T2).
 
 Later and optional: native capture for every source an app guest can pick, which takes the
 webview out of the recording path and makes slice 1's hand-off unnecessary.
