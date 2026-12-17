@@ -69,7 +69,7 @@ delivers from its background process; only a browser guest depends on an open pa
 - Checked by: `castcorder-app/tests/sync_only.rs::a_guest_that_left_syncs_over_a_sync_only_connection_beside_another_rooms_call`,
   `castcorder-core/tests/cross_call_sim.rs::a_sync_only_connection_files_by_key_and_survives_the_call_opening`,
   `castcorder-client/browser-test/lib/ownsync.mjs`, `castcorder-client/browser-test/lib/rooms.mjs`
-- Gaps: cast-5udb.1, cast-5udb.2, cast-5vyz (app guests deliver from the call window's page today, and
+- Gaps: cast-5udb.2, cast-5vyz (app guests deliver from the call window's page today, and
   only to the last call link's host), cast-5udb.4 (a host cannot ask an online device for what it
   owes).
 
@@ -92,7 +92,11 @@ file under a recording's final name is incomplete. Older in-place files migrate 
 
 - Source: 2026-12-16 missing audio (#282).
 - Checked by: `castcorder-core/tests/partial_name_sim.rs::a_track_received_in_place_by_an_older_version_moves_to_partial_and_resumes`,
-  `castcorder-core/tests/partial_name_sim.rs::a_crash_after_verified_but_before_the_rename_is_finished_on_load`
+  `castcorder-core/tests/partial_name_sim.rs::a_crash_after_verified_but_before_the_rename_is_finished_on_load`,
+  `castcorder-core/src/disk_outbox.rs::a_verified_copy_is_held_and_nothing_unverified_has_its_name`,
+  `castcorder-core/src/disk_outbox.rs::a_copy_that_does_not_match_its_offer_is_refused_and_starts_over`,
+  `castcorder-core/src/disk_outbox.rs::an_item_of_a_page_s_outbox_is_copied_verified_and_kept_there_too`,
+  `castcorder-app/src/handoff.rs::the_call_window_hands_an_item_over_in_pieces`
 
 ### T4. Every cut resumes
 
@@ -105,7 +109,8 @@ again on its own.
 - Checked by: `castcorder-transfer/tests/transfer.rs::cuts_with_graceful_disconnect_and_with_crash`,
   `castcorder-transfer/tests/transfer.rs::header_corruption_resets_connection_then_resumes`,
   `castcorder-core/tests/outbox_sim.rs::every_track_arrives_bit_exact_through_cuts_crashes_and_restarts`,
-  `castcorder-client/src/leftover.rs::a_sidecar_and_timing_left_after_the_wav_was_delivered_are_offered`
+  `castcorder-client/src/leftover.rs::a_sidecar_and_timing_left_after_the_wav_was_delivered_are_offered`,
+  `castcorder-core/src/disk_outbox.rs::a_cut_copy_resumes_and_a_held_item_survives_a_crash`
 
 ### T5. Holds are a closed list
 
@@ -244,17 +249,17 @@ update installs only once the app has been quiet, including no transfers either 
 
 ## Current behaviour against the target
 
-| Area                              | Today                                                                                               | Target                                                                               | Bead                     |
-| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------ |
-| Who delivers an app guest's files | its call window's page; reopened hidden at start for the last call link only                        | the app's background process, for every owed host, no windows                        | cast-5vyz                |
-| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | cast-5udb.1, cast-5udb.2 |
-| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4              |
-| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3              |
-| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | cast-5udb.3              |
-| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5              |
-| Quit with items owed              | quits silently                                                                                      | warns                                                                                | cast-4su3                |
-| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                     |
-| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                     |
+| Area                              | Today                                                                                               | Target                                                                               | Bead                                 |
+| --------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------ |
+| Who delivers an app guest's files | its call window's page; reopened hidden at start for the last call link only                        | the app's background process, for every owed host, no windows                        | cast-5vyz                            |
+| Where an app guest records        | the call window's OPFS, under a WebCrypto device key the backend cannot use                         | the app's data folder; the install's own key, accepted for the device the host knows | cast-5udb.2 (cast-5udb.1 done: #296) |
+| Who starts a delivery             | the device, when it has something and a page or call connection                                     | also the host: it asks an online device that owes it (presence, contact link)        | cast-5udb.4                          |
+| Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | cast-5udb.3                          |
+| Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | cast-5udb.3                          |
+| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5                          |
+| Quit with items owed              | quits silently                                                                                      | warns                                                                                | cast-4su3                            |
+| Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                                 |
+| Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                                 |
 
 ## Target design for the install's delivery service
 
@@ -289,7 +294,7 @@ The parts already exist as libraries; the change is where they run.
 
 Epic cast-5udb. Each is one bead and one PR, in this order; the first two do not depend on each other.
 
-1. **cast-5udb.1.** An app-owned outbox on disk: the call window copies each finished item (FLAC
+1. **cast-5udb.1 (done, #296).** An app-owned outbox on disk: the call window copies each finished item (FLAC
    copy, WAV, sidecar, timing) to the app process over the bridge, written as `.partial` and
    renamed only once it matches the offer's size and root (T3). OPFS is left alone and the page
    keeps delivering as today; when the page's delivery confirms an item, the app drops its disk
