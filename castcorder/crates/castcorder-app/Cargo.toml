@@ -50,6 +50,7 @@ castcorder-host = { path = "../castcorder-host" }
 castcorder-link.workspace = true
 # The install's own device key (install_key, cast-5udb.2).
 getrandom = "0.4"
+castcorder-port-clock.workspace = true
 # The install's own outbox on disk (handoff, cast-5udb.1).
 castcorder-port-disk.workspace = true
 castcorder-protocol.workspace = true

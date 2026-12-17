@@ -17,10 +17,17 @@
 //!   `<id>.json.partial`): the host scope it is owed to (`link-<host>`, a LAN
 //!   host's scope), the offer, the room and the call it was recorded in. An
 //!   item is held once `<id>.json` exists; an unfinished copy is resumed by
-//!   [`DiskOutbox::write`] and skipped by [`DiskOutbox::list`].
+//!   [`DiskOutbox::write`] and skipped by [`DiskOutbox::list`];
+//! - `<id>.kept` instead of `<id>.json` once the host confirmed the item
+//!   ([`DiskOutbox::delivered`]): the same record and when it was confirmed.
+//!   The data stays [`KEEP`] more (T2: app guests keep their copy 7 days),
+//!   no longer owed, until [`DiskOutbox::sweep`] removes it.
 
 use std::io;
+use std::sync::Arc;
+use std::time::Duration;
 
+use castcorder_port_clock::Clock;
 use castcorder_port_disk::{Storage, StorageFile};
 use castcorder_protocol::TrackOffer;
 use castcorder_transfer::incremental::outboard_of_file;
@@ -33,6 +40,12 @@ const DATA: &str = ".data";
 const PARTIAL: &str = ".partial";
 const META: &str = ".json";
 const META_PARTIAL: &str = ".json.partial";
+const KEPT: &str = ".kept";
+const KEPT_PARTIAL: &str = ".kept.partial";
+
+/// How long an install keeps an item after its host confirmed it
+/// (design.md "Never losing data" 6).
+pub const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// An item the outbox holds, verified.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +58,14 @@ pub struct Held {
     pub call: String,
     /// What it is, with its exact size and root.
     pub offer: TrackOffer,
+}
+
+/// A delivered item's record while its copy is kept.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    held: Held,
+    /// When the host confirmed it, wall-clock milliseconds since the epoch.
+    delivered_ms: u64,
 }
 
 /// The id of the item `offer` names for `scope`: 32 hex digits of its root
@@ -69,22 +90,30 @@ pub fn item_id(scope: &str, offer: &TrackOffer) -> String {
 pub struct DiskOutbox<S: Storage> {
     root: S,
     cfg: SyncConfig,
+    clock: Arc<dyn Clock>,
 }
 
 impl<S: Storage> DiskOutbox<S> {
     /// The outbox kept in `root`. `cfg` must be the one the offers' roots were
-    /// computed with (its `block_log`).
-    pub fn new(root: S, cfg: SyncConfig) -> Self {
-        Self { root, cfg }
+    /// computed with (its `block_log`). `clock`'s wall time dates delivered
+    /// items, to keep them [`KEEP`].
+    pub fn new(root: S, cfg: SyncConfig, clock: Arc<dyn Clock>) -> Self {
+        Self { root, cfg, clock }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock.wall().as_millis()).unwrap_or(u64::MAX)
     }
 
     fn name(scope: &str, offer: &TrackOffer, suffix: &str) -> String {
         format!("{}{suffix}", item_id(scope, offer))
     }
 
-    /// Whether the outbox holds `offer` for `scope`, verified.
+    /// Whether the outbox holds `offer` for `scope`, verified: owed, or
+    /// delivered and still kept (so a page does not copy it again).
     pub fn holds(&self, scope: &str, offer: &TrackOffer) -> io::Result<bool> {
-        self.root.exists(&Self::name(scope, offer, META))
+        Ok(self.root.exists(&Self::name(scope, offer, META))?
+            || self.root.exists(&Self::name(scope, offer, KEPT))?)
     }
 
     /// How many bytes of an unfinished copy are here (0 if none, or if the
@@ -181,17 +210,91 @@ impl<S: Storage> DiskOutbox<S> {
         Ok(())
     }
 
-    /// The host holds `offer` (the page's delivery confirmed it): forget it,
-    /// and any unfinished copy of it.
+    /// The host holds `offer` (a delivery confirmed it): it is no longer
+    /// owed. A verified copy is kept [`KEEP`] from now (T2); an unfinished
+    /// one is dropped.
+    // transfers: T2
     pub fn delivered(&self, scope: &str, offer: &TrackOffer) -> io::Result<()> {
-        // The record first: without it nothing counts as held.
+        let meta = Self::name(scope, offer, META);
+        if self.root.exists(&meta)? && self.root.exists(&Self::name(scope, offer, DATA))? {
+            let held = self.record(&meta)?.unwrap_or_else(|| Held {
+                scope: scope.to_string(),
+                room: String::new(),
+                call: String::new(),
+                offer: offer.clone(),
+            });
+            let kept = Kept {
+                held,
+                delivered_ms: self.now_ms(),
+            };
+            let json = serde_json::to_vec(&kept).map_err(io::Error::other)?;
+            let partial = Self::name(scope, offer, KEPT_PARTIAL);
+            let mut m = self.root.open(&partial)?;
+            m.set_len(0)?;
+            m.write_at(0, &json)?;
+            m.sync()?;
+            drop(m);
+            self.root
+                .rename(&partial, &Self::name(scope, offer, KEPT))?;
+            self.root.sync_dir()?;
+        }
+        // The owed record first: without it nothing counts as owed.
+        let keep_data = self.root.exists(&Self::name(scope, offer, KEPT))?;
         for suffix in [META, META_PARTIAL, DATA, PARTIAL] {
+            if suffix == DATA && keep_data {
+                continue;
+            }
             let name = Self::name(scope, offer, suffix);
             if self.root.exists(&name)? {
                 self.root.remove(&name)?;
             }
         }
         self.root.sync_dir()
+    }
+
+    /// Remove every delivered item kept [`KEEP`] or longer. Returns how many.
+    // transfers: T2
+    pub fn sweep(&self) -> io::Result<usize> {
+        let now = self.now_ms();
+        let keep = u64::try_from(KEEP.as_millis()).unwrap_or(u64::MAX);
+        let mut removed = 0;
+        for name in self.root.list()? {
+            let Some(id) = name.strip_suffix(KEPT) else {
+                continue;
+            };
+            let mut m = self.root.open(&name)?;
+            let mut buf = vec![0; m.len()? as usize];
+            m.read_at(0, &mut buf)?;
+            drop(m);
+            // A damaged record dates nothing: leave it rather than guess.
+            let Ok(k) = serde_json::from_slice::<Kept>(&buf) else {
+                warn!(item = id, "disk outbox: damaged kept record left in place");
+                continue;
+            };
+            if now.saturating_sub(k.delivered_ms) < keep {
+                continue;
+            }
+            // The data first: a record without data is swept next time.
+            for suffix in [DATA, KEPT_PARTIAL, KEPT] {
+                let n = format!("{id}{suffix}");
+                if self.root.exists(&n)? {
+                    self.root.remove(&n)?;
+                }
+            }
+            info!(item = %k.held.offer.name, scope = %k.held.scope, "disk outbox: kept copy removed after 7 days");
+            removed += 1;
+        }
+        if removed > 0 {
+            self.root.sync_dir()?;
+        }
+        Ok(removed)
+    }
+
+    fn record(&self, name: &str) -> io::Result<Option<Held>> {
+        let mut m = self.root.open(name)?;
+        let mut buf = vec![0; m.len()? as usize];
+        m.read_at(0, &mut buf)?;
+        Ok(serde_json::from_slice::<Held>(&buf).ok())
     }
 
     /// Every held item, oldest id first. Unfinished copies and damaged
@@ -259,7 +362,11 @@ mod tests {
     }
 
     fn outbox(disk: &SimDisk) -> DiskOutbox<SimDisk> {
-        DiskOutbox::new(disk.clone(), SyncConfig::default())
+        DiskOutbox::new(
+            disk.clone(),
+            SyncConfig::default(),
+            Arc::new(castcorder_port_clock::SystemClock::new()),
+        )
     }
 
     /// A copy written in pieces, in any order, is held once verified and
@@ -391,7 +498,7 @@ mod tests {
     /// The same item owed to two hosts is two items; delivering one leaves
     /// the other.
     #[test]
-    fn items_are_per_host_and_delivered_ones_are_forgotten() {
+    fn items_are_per_host_and_delivered_ones_are_no_longer_owed() {
         let disk = SimDisk::new(4);
         let o = outbox(&disk);
         let data = bytes(5000);
@@ -406,16 +513,62 @@ mod tests {
         let left = o.list().unwrap();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].scope, "link-host-b");
-        assert!(
-            disk.list()
-                .unwrap()
-                .iter()
-                .all(|n| !n.starts_with(&item_id("link-host-a", &item)))
-        );
         // Same bytes, another name: another item.
         assert_ne!(
             item_id("s", &offer("x", b"")),
             item_id("s", &offer("y", b""))
         );
+    }
+
+    /// A delivered item is no longer owed but its copy stays 7 days, through
+    /// restarts, and is removed once they pass; a copy that never finished
+    /// is dropped at once.
+    // transfers: T2
+    #[test]
+    fn a_delivered_copy_is_kept_seven_days_then_swept() {
+        use castcorder_port_clock::{SimClockConfig, SimTime};
+        let disk = SimDisk::new(5);
+        let time = SimTime::new();
+        let open = || {
+            DiskOutbox::new(
+                disk.clone(),
+                SyncConfig::default(),
+                Arc::new(time.clock(SimClockConfig::default())),
+            )
+        };
+        let o = open();
+        let data = bytes(9000);
+        let (item, cut) = (offer("t", &data), offer("cut", &bytes(4000)));
+        o.write(SCOPE, &item, 0, &data).unwrap();
+        o.finish(SCOPE, "r", "c", &item).unwrap();
+        o.write(SCOPE, &cut, 0, &bytes(100)).unwrap();
+        o.delivered(SCOPE, &item).unwrap();
+        o.delivered(SCOPE, &cut).unwrap();
+        assert!(o.list().unwrap().is_empty(), "nothing owed");
+        assert!(o.holds(SCOPE, &item).unwrap(), "kept, so not copied again");
+        assert_eq!(
+            o.partial_len(SCOPE, &cut).unwrap(),
+            0,
+            "unfinished copy dropped"
+        );
+
+        time.advance(KEEP - Duration::from_secs(1));
+        let o = open();
+        assert_eq!(o.sweep().unwrap(), 0);
+        let held = Held {
+            scope: SCOPE.into(),
+            room: "r".into(),
+            call: "c".into(),
+            offer: item.clone(),
+        };
+        let mut f = o.data(&held).unwrap();
+        let mut back = vec![0; data.len()];
+        f.read_at(0, &mut back).unwrap();
+        assert_eq!(back, data, "the copy is intact a second short of 7 days");
+
+        time.advance(Duration::from_secs(1));
+        assert_eq!(o.sweep().unwrap(), 1);
+        assert!(!o.holds(SCOPE, &item).unwrap());
+        assert!(disk.list().unwrap().is_empty(), "left: {:?}", disk.list());
     }
 }

@@ -90,9 +90,12 @@ App guests keep their copy 7 more days; browser guests delete on confirmation.
 
 - Source: design.md "Never losing data" 3 and 6.
 - Checked by: `castcorder-core/tests/outbox_sim.rs::every_track_arrives_bit_exact_through_cuts_crashes_and_restarts`,
-  `castcorder-core/tests/identical_tracks_sim.rs::identical_track_added_mid_sync_is_not_confirmed_by_the_earlier_done`
-- Gaps: cast-5udb.5 (no device keeps a copy after confirmation; app guests delete at once like
-  browser guests).
+  `castcorder-core/tests/identical_tracks_sim.rs::identical_track_added_mid_sync_is_not_confirmed_by_the_earlier_done`,
+  `castcorder-core/src/disk_outbox.rs::a_delivered_copy_is_kept_seven_days_then_swept`
+- As built (cast-5udb.5): the install's disk outbox turns a confirmed item's record into
+  `<id>.kept` with the time of confirmation and keeps its data; the delivery service sweeps
+  copies older than 7 days each round. The call window's OPFS copy is dropped once handed over,
+  as before: the kept copy is the one on disk.
 
 ### T3. Nothing unverified carries a recording's name
 
@@ -273,7 +276,7 @@ update installs only once the app has been quiet, including no transfers either 
 | Who starts a delivery             | the device; an install also the moment presence shows a contact host online                         | also the host: it asks an online device that owes it (presence, contact link)        | done for contacts (cast-5udb.4) |
 | Recording hold                    | host-wide (any take on this host stops new requests from every device and room)                     | also device-wide (a device recording anywhere sends nothing new)                     | done for installs (cast-5udb.3) |
 | Pacing                            | per page: the page in a live call paces its own uploads                                             | per device: every upload of a device in any live call is paced                       | done for installs (cast-5udb.3) |
-| Retention after confirmation      | every device deletes at once                                                                        | app guests keep 7 days, browser guests delete                                        | cast-5udb.5                     |
+| Retention after confirmation      | app guests keep 7 days (the install's disk outbox); browser guests delete                           | app guests keep 7 days, browser guests delete                                        | done (cast-5udb.5)              |
 | Quit with items owed              | warns (#296)                                                                                        | warns                                                                                | done                            |
 | Browser guest                     | the page delivers while open; `beforeunload` warns; the lobby says to come back in the same browser | the same: a browser leaves no other option                                           | none                            |
 | Host side                         | the host process pulls from every connection at once; conversion and alignment on their own threads | the same                                                                             | none                            |
@@ -333,7 +336,7 @@ Epic cast-5udb. Each is one bead and one PR, in this order; the first two do not
    is the ask. A host that is one of the install's contacts pings it when the host starts and
    answers its pings; the moment presence shows the host online, the service dials it, whatever
    its backoff. A host that is not a contact waits for the backoff (at most 5 minutes).
-6. **cast-5udb.5.** App guests keep delivered items 7 days (T2).
+6. **cast-5udb.5 (done).** App guests keep delivered items 7 days (T2).
 
 Later and optional: native capture for every source an app guest can pick, which takes the
 webview out of the recording path and makes slice 1's hand-off unnecessary.

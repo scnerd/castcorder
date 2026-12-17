@@ -860,6 +860,7 @@ fn the_install_delivers_what_its_call_window_owes_two_hosts_with_no_window() {
     let outbox = DiskOutbox::new(
         castcorder_port_disk::FsStorage::new(root.join("outbox")).unwrap(),
         SyncConfig::default(),
+        std::sync::Arc::new(castcorder_port_clock::SystemClock::new()),
     );
     let mut links = Vec::new();
     let mut owed = Vec::new();
@@ -979,6 +980,18 @@ fn the_install_delivers_what_its_call_window_owes_two_hosts_with_no_window() {
     assert_eq!(r[0].1.as_ref().map(|r| r.delivered), Ok(1), "{r:?}");
     assert!(verified(&owed[0]), "A holds it, filed under the window");
     assert!(outbox.list().unwrap().is_empty(), "nothing left owed");
+    // transfers: T2 (the install keeps both delivered copies 7 days)
+    let kept = std::fs::read_dir(root.join("outbox"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".data")
+        })
+        .count();
+    assert_eq!(kept, 2, "both delivered copies are kept");
 
     for h in hosts {
         h.stop();
@@ -1004,6 +1017,7 @@ fn the_install_holds_while_a_take_records_and_paces_in_a_call() {
     let outbox = DiskOutbox::new(
         castcorder_port_disk::FsStorage::new(root.join("outbox")).unwrap(),
         SyncConfig::default(),
+        std::sync::Arc::new(castcorder_port_clock::SystemClock::new()),
     );
     let window = device_of(&host, 1);
     let w = connect(&host, "show", 1, false).unwrap();
@@ -1139,6 +1153,7 @@ fn the_install_dials_a_host_at_once_when_it_comes_online() {
     let outbox = DiskOutbox::new(
         castcorder_port_disk::FsStorage::new(root.join("outbox")).unwrap(),
         SyncConfig::default(),
+        std::sync::Arc::new(castcorder_port_clock::SystemClock::new()),
     );
     let window = device_of(&host, 1);
     let w = connect(&host, "show", 1, false).unwrap();
