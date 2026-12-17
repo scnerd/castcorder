@@ -305,8 +305,8 @@ impl GstCapture {
         Ok(Self::open_file_inner(path, None)?.0)
     }
 
-    /// Play a WAV file teed into this source (the recording branch, as fast as
-    /// the reader pulls) and a live branch producing Opus (see [`LiveOpus`]).
+    /// Play a WAV file in real time, as a microphone, teed into this source
+    /// (the recording branch) and a live branch producing Opus (see [`LiveOpus`]).
     pub fn open_file_with_live(path: &Path, live: &LiveOptions) -> io::Result<(Self, LiveOpus)> {
         let (cap, opus) = Self::open_file_inner(path, Some(live))?;
         Ok((cap, opus.ok_or_else(|| err("live branch missing"))?))
@@ -329,10 +329,25 @@ impl GstCapture {
             .add_many([&file, &parse])
             .map_err(|e| err(e.to_string()))?;
         file.link(&parse).map_err(|e| err(format!("link: {e}")))?;
+        // Teed into a live branch, the file stands in for a microphone, so it
+        // plays in real time as a microphone does. As fast as it could be read,
+        // a minute of audio was gone in a burst before a guest's track for it
+        // was negotiated (seen on Windows: the guest heard one frame).
+        let src = if live.is_some() {
+            let pace = gst::ElementFactory::make("identity")
+                .property("sync", true)
+                .build()
+                .map_err(|e| err(format!("identity: {e}")))?;
+            pipeline.add(&pace).map_err(|e| err(e.to_string()))?;
+            parse.link(&pace).map_err(|e| err(format!("link: {e}")))?;
+            pace
+        } else {
+            parse
+        };
         let sink = build_sink(&["S16LE", "S24LE", "F32LE"])?;
         // A file may be read ahead only a little: block upstream instead of buffering it all.
         sink.set_max_buffers(32);
-        let opus = Self::assemble(&pipeline, &parse, &sink, live)?;
+        let opus = Self::assemble(&pipeline, &src, &sink, live)?;
         tracing::info!(path = %path.display(), teed = live.is_some(), "capture source chosen: wavparse file");
         let cap = Self::start(pipeline, sink, None, Duration::from_secs(10))?;
         if let Some(live) = &opus {

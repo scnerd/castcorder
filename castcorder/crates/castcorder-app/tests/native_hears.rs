@@ -66,10 +66,9 @@ fn a_guest_hears_the_host_machines_native_participant() {
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
-    // A minute of the generator's tone (stereo, 24-bit): the file plays as
-    // fast as it is read, and ten seconds were over before the guest's track
-    // was negotiated, so only the encoder's last, partly padded frame
-    // arrived and its level depended on timing (quiet on Windows).
+    // A minute of the generator's tone (stereo, 24-bit). The file plays in
+    // real time, as a microphone; read as fast as it could be, it was over
+    // before the guest's track was negotiated and the guest heard one frame.
     let format = AudioFormat {
         sample_rate: 48_000,
         channels: 2,
@@ -186,10 +185,8 @@ fn a_guest_hears_the_host_machines_native_participant() {
         "the guest heard only {} samples of the host participant",
         decoded.len()
     );
-    // The file plays as fast as it is read, so the host participant's frames
-    // go out in a burst: those sent before the guest's track for it is
-    // negotiated are lost, as for any late joiner. What arrives is what
-    // counts; a live microphone paces itself.
+    // Frames sent before the guest's track for the host participant is
+    // negotiated are lost, as for any late joiner; what arrives is what counts.
     println!("the guest heard {} samples", decoded.len());
     // The generator's tone is 16384 of 32768 at peak: far above silence even
     // after the downmix and Opus. Judge the loudest 20 ms frame: the burst
