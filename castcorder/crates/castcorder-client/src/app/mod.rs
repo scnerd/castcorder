@@ -53,6 +53,7 @@ mod chat;
 mod contact_offer;
 mod data;
 mod devices;
+mod handoff;
 mod hints;
 mod home;
 mod join;
@@ -806,8 +807,10 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                 ui.video_pending.set(video);
                 offer_tracks(&d);
                 background::on_outbox(ui, &d);
+                handoff::on_outbox(ui, &d);
             }
             "xfer-out" => send_frames(&get(&d, "frames")),
+            "handoff-data" => handoff::on_data(&d),
             "xfer-progress" => ui.progress.set(
                 Array::from(&get(&d, "items"))
                     .iter()
@@ -829,6 +832,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                 let ctx = with_engine(|e| e.ctx.clone());
                 info!(call = %ctx.call, device = %ctx.device, track = %string(&d, "name"), "track synced to the host; local copy deleted");
                 background::synced(ui);
+                handoff::delivered(ui, &d);
                 if !with_engine(|e| e.sync_only) {
                     // The pending video count follows what the outbox still
                     // holds: list it again, for this call as after a take.

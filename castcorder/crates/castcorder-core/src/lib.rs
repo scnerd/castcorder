@@ -24,6 +24,7 @@
 
 pub mod bugreport;
 pub mod clocksync;
+pub mod disk_outbox;
 pub mod diskspace;
 pub mod library;
 pub mod logging;

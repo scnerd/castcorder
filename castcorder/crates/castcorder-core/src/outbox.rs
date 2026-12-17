@@ -82,6 +82,18 @@ impl<F: StorageFile> GuestOutbox<F> {
         Ok(offer)
     }
 
+    /// Read the item `name`'s bytes at `offset` into `buf` (how many were
+    /// read; 0 at its end): to copy it elsewhere, such as the install's own
+    /// outbox on disk ([`crate::disk_outbox`]). `NotFound` if no such item.
+    pub fn read_item(&mut self, name: &str, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let i = self
+            .offers
+            .iter()
+            .position(|o| o.name == name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        self.sender.blobs[i].data.read_at(offset, buf)
+    }
+
     /// Whether a track with this name was added (confirmed or not).
     pub fn contains(&self, name: &str) -> bool {
         self.offers.iter().any(|o| o.name == name)
