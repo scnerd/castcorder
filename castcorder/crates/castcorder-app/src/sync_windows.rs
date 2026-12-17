@@ -20,6 +20,13 @@
 //!
 //! This holds the decisions only; the Tauri shell makes and closes the
 //! windows.
+//!
+//! Not yet: pacing and the recording hold are still decided per page, so a
+//! sync window's upload to host A is neither paced nor held while the call
+//! window is in host B's live call or records there (docs/transfers.md).
+//! This is the one place that knows every sync window: the hook for that is
+//! [`SyncWindows::call_report`] (the call window's state, here only `busy`)
+//! plus [`SyncWindows::labels`] (whom to tell).
 
 use std::collections::BTreeMap;
 
