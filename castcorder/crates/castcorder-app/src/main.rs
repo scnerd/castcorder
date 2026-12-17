@@ -127,6 +127,7 @@ fn main() {
             outbox_finish,
             outbox_delivered,
             outbox_ready,
+            upload_pace,
             install_key,
             delegation_save
         ])
@@ -829,6 +830,7 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         .permission("allow-outbox-finish")
         .permission("allow-outbox-delivered")
         .permission("allow-outbox-ready")
+        .permission("allow-upload-pace")
         .permission("allow-install-key")
         .permission("allow-delegation-save");
     match app.add_capability(capability) {
@@ -883,15 +885,21 @@ fn call_busy(
     shell: State<'_, Shell>,
     busy: bool,
     in_call: Option<bool>,
+    recording: Option<bool>,
 ) -> Result<(), String> {
     bridged(&webview, &shell)?;
     shell
         .call_busy
         .store(busy, std::sync::atomic::Ordering::SeqCst);
-    // In a call, the delivery service sends nothing (until device-wide
-    // pacing, cast-5udb.3).
-    if let (Some(on), Some(owed)) = (in_call, shell.owed.get()) {
-        owed.set_in_call(on);
+    // In a call the delivery service is paced; while a take records it
+    // sends nothing (cast-5udb.3).
+    if let Some(owed) = shell.owed.get() {
+        if let Some(on) = in_call {
+            owed.set_in_call(on);
+        }
+        if let Some(on) = recording {
+            owed.set_recording(on);
+        }
     }
     Ok(())
 }
@@ -1005,6 +1013,17 @@ fn outbox_ready(webview: Webview, shell: State<'_, Shell>) -> Result<bool, Strin
         owed.window_hands_over();
     }
     Ok(ready)
+}
+
+/// The call window's page measured its link during a call: the delivery
+/// service may send `rate` bytes per second meanwhile (cast-5udb.3).
+#[tauri::command]
+fn upload_pace(webview: Webview, shell: State<'_, Shell>, rate: f64) -> Result<(), String> {
+    bridged(&webview, &shell)?;
+    if let Some(owed) = shell.owed.get() {
+        owed.set_pace(rate);
+    }
+    Ok(())
 }
 
 /// What the app is doing, for an automatic update: the host's calls and

@@ -83,7 +83,7 @@ pub(super) fn app_delivers() -> Option<bool> {
 }
 
 /// Whether this page copies its outbox to the app: the app's call window.
-fn enabled() -> bool {
+pub(super) fn enabled() -> bool {
     bridge().is_some() && !super::home::is_local_page()
 }
 

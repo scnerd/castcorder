@@ -62,22 +62,26 @@ pub(super) fn report_busy(ui: Ui) {
     if bridge().is_none() || super::home::is_local_page() {
         return;
     }
-    Effect::new(move |before: Option<(bool, bool)>| {
+    Effect::new(move |before: Option<(bool, bool, bool)>| {
         let in_call = ui.joined.get();
         let busy = in_call || ui.sync_left.get() > 0;
-        if before != Some((busy, in_call)) {
+        let recording = in_call && ui.take.get().starts_with("recording");
+        if before != Some((busy, in_call, recording)) {
             spawn_local(async move {
                 let args = object();
                 set(&args, "busy", busy);
                 // In a call, the install's delivery service holds its own
                 // sending (cast-5vyz).
                 set(&args, "inCall", in_call);
+                // While a take records here, the service asks for nothing
+                // new to be sent, to any host (cast-5udb.3, T5.1).
+                set(&args, "recording", recording);
                 if let Err(e) = invoke("call_busy", args).await {
                     tracing::warn!(error = %e, "the app was not told whether this page is busy");
                 }
             });
         }
-        (busy, in_call)
+        (busy, in_call, recording)
     });
 }
 

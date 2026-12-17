@@ -31,6 +31,7 @@ pub struct Pacer {
     last: f64,
     base_rtt: f64,
     seen: u64,
+    share: f64,
 }
 
 impl Pacer {
@@ -42,12 +43,20 @@ impl Pacer {
             last: now_s,
             base_rtt: f64::INFINITY,
             seen: 0,
+            share: 1.0,
         }
     }
 
     /// Bytes per second the uploads may use now.
     pub fn rate(&self) -> f64 {
         self.rate
+    }
+
+    /// Use only `share` (0 to 1) of the rate: in the app, the install's
+    /// delivery service sends beside this page on the same uplink and gets
+    /// the rest (cast-5udb.3).
+    pub fn set_share(&mut self, share: f64) {
+        self.share = share.clamp(0.0, 1.0);
     }
 
     /// How many times [`Pacer::observe`] has been called.
@@ -58,8 +67,9 @@ impl Pacer {
     fn refill(&mut self, now_s: f64) {
         let dt = (now_s - self.last).max(0.0);
         self.last = now_s;
-        let burst = (self.rate * 0.1).max(MIN_BURST);
-        self.tokens = (self.tokens + self.rate * dt).min(burst);
+        let rate = self.rate * self.share;
+        let burst = (rate * 0.1).max(MIN_BURST);
+        self.tokens = (self.tokens + rate * dt).min(burst);
     }
 
     /// How many bytes may be sent now.
@@ -193,5 +203,28 @@ mod tests {
         assert!(p.room(0.0) < 1.0);
         let later = p.room(1.0);
         assert!(later > 19.0 * 1024.0 && later <= MIN_BURST.max(START_RATE * 0.1) + 1.0);
+    }
+
+    /// cast-5udb.3: with half the rate given to the install's delivery
+    /// service, the page's uploads refill at half the rate, so the two
+    /// together stay within what the link was found to carry.
+    // transfers: T6
+    #[test]
+    fn a_share_of_the_rate_refills_that_share() {
+        let mut full = Pacer::new(0.0);
+        let mut half = Pacer::new(0.0);
+        half.set_share(0.5);
+        let mut sent = [0.0, 0.0];
+        let mut t = 0.0;
+        while t < 20.0 {
+            for (i, p) in [&mut full, &mut half].into_iter().enumerate() {
+                let r = p.room(t);
+                p.spent(r);
+                sent[i] += r;
+            }
+            t += 0.05;
+        }
+        let ratio = sent[1] / sent[0];
+        assert!((0.45..0.6).contains(&ratio), "half the bytes: {ratio}");
     }
 }

@@ -29,6 +29,7 @@ fn main() {
             "outbox_finish",
             "outbox_delivered",
             "outbox_ready",
+            "upload_pace",
             "install_key",
             "delegation_save",
         ]),
