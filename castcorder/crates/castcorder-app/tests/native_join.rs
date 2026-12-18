@@ -276,7 +276,8 @@ fn a_backup_microphone_records_its_own_track_beside_the_native_one() {
     }
     for f in ["take01_host_mic.flac", "take01_host_mic-2.flac"] {
         assert!(take_dir.join(f).exists(), "{f}");
-        assert!(take_dir.join("aligned").join(f).exists(), "aligned/{f}");
+        let a = f.replace(".flac", ".aligned.flac");
+        assert!(take_dir.join("aligned").join(&a).exists(), "aligned/{a}");
     }
 
     let bytes = std::fs::read(&backup).unwrap();

@@ -109,7 +109,7 @@ export async function keepWavChecks() {
   await P.click('#take-stop');
   const take = () => join(callDir(LIB, ROOM), 'take01');
   const files = () => (existsSync(take()) ? readdirSync(take()) : []);
-  await waitFor(async () => /WAV deleted/.test(ctx.host17Log) && ['wav', 'flac'].some((x) => existsSync(join(take(), 'aligned', 'take01_P_mic.' + x))),
+  await waitFor(async () => /WAV deleted/.test(ctx.host17Log) && ['wav', 'flac'].some((x) => existsSync(join(take(), 'aligned', 'take01_P_mic.aligned.' + x))),
     'the host made P\x27s lossy FLAC, dropped the WAV and aligned the take', 90000);
   await sleep(1000);
   check(files().includes('take01_P_mic.lossy.flac') && !files().includes('take01_P_mic.wav') && !files().includes('take01_P_mic.flac'),

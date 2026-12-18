@@ -13,6 +13,12 @@ moves them under the new version (docs/release.md).
 - Settings, Updates shows the installed version (a beta reads as "0.1.6 beta, built
   2026-12-14").
 
+### Changed
+
+- Aligned tracks are named `<track>.aligned.flac` (or `.aligned.wav`), like `.lossy.flac`, so
+  one copied out of the take's `aligned` folder is still told apart from its raw track.
+  Re-aligning an older take replaces its old-named aligned files.
+
 ## [0.1.5] - 2026-12-14
 
 ### Added
