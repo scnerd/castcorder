@@ -130,6 +130,7 @@ impl Device {
                 monotonic_at_start: Duration::from_secs(u64::from(n) * 1000),
                 wall_at_start: wall,
                 drift_ppm: ppm,
+                ..SimClockConfig::default()
             }),
             sock: net.bind(ip),
             est: ClockEstimator::default(),
@@ -200,6 +201,7 @@ fn setup(seed: u64) -> (SimTime, SimNetwork, Host) {
         monotonic_at_start: Duration::from_secs(77),
         wall_at_start: HOST_WALL_START,
         drift_ppm: HOST_PPM,
+        ..SimClockConfig::default()
     });
     let host = Host {
         sock: net.bind(HOST_IP),

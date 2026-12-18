@@ -30,6 +30,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use castcorder_port_clock::Clock;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -185,14 +186,12 @@ pub fn route(calls: &[CallInfo], now_ms: u64, gap: Duration) -> Option<&CallInfo
         .filter(|c| now_ms.saturating_sub(c.meta.last_active_ms) < gap.as_millis() as u64)
 }
 
-/// `YYYY-MM-DD` (UTC) of `ms` since the Unix epoch.
-pub fn utc_date(ms: u64) -> String {
-    castcorder_core::logging::utc_iso(ms)[..10].to_string()
-}
-
-/// A new call's id in `room_dir`: the UTC date, then `-2`, `-3`... if taken.
-pub fn new_call_id(room_dir: &Path, now_ms: u64) -> String {
-    let date = utc_date(now_ms);
+/// A new call's id in `room_dir`: the date at `now_ms` in the host's own time
+/// zone, then `-2`, `-3`... if taken. The host's date is the call's date for
+/// everyone: guests file under this id whatever their own zone, and a call at
+/// 7 PM Pacific is that day's call, not tomorrow's (UTC).
+pub fn new_call_id(room_dir: &Path, clock: &dyn Clock, now_ms: u64) -> String {
+    let date = castcorder_port_clock::local_date(clock, Duration::from_millis(now_ms));
     if !room_dir.join(&date).exists() {
         return date;
     }
@@ -202,9 +201,9 @@ pub fn new_call_id(room_dir: &Path, now_ms: u64) -> String {
         .unwrap_or(date)
 }
 
-/// Make a new call in `room_dir`, active now.
-pub fn create_call(room_dir: &Path, now_ms: u64) -> io::Result<CallInfo> {
-    let id = new_call_id(room_dir, now_ms);
+/// Make a new call in `room_dir`, active now (`now_ms`, read from `clock`).
+pub fn create_call(room_dir: &Path, clock: &dyn Clock, now_ms: u64) -> io::Result<CallInfo> {
+    let id = new_call_id(room_dir, clock, now_ms);
     let dir = room_dir.join(&id);
     std::fs::create_dir_all(&dir)?;
     let meta = CallMeta {
@@ -276,7 +275,7 @@ fn modified_ms(path: &Path) -> Option<u64> {
 /// Move a folder from before rooms into a call of its own in it (see the
 /// module docs). Returns the call's id, if there was anything to move.
 /// Idempotent: a migration cut short continues into the same call.
-pub fn migrate(room_dir: &Path, now_ms: u64) -> io::Result<Option<String>> {
+pub fn migrate(room_dir: &Path, clock: &dyn Clock, now_ms: u64) -> io::Result<Option<String>> {
     if !needs_migration(room_dir) {
         return Ok(None);
     }
@@ -297,7 +296,7 @@ pub fn migrate(room_dir: &Path, now_ms: u64) -> io::Result<Option<String>> {
             let times: Vec<u64> = entries.iter().filter_map(|(_, p)| modified_ms(p)).collect();
             let started = times.iter().copied().min().unwrap_or(now_ms);
             let last = times.iter().copied().max().unwrap_or(now_ms);
-            let id = new_call_id(room_dir, started);
+            let id = new_call_id(room_dir, clock, started);
             let dir = room_dir.join(&id);
             std::fs::create_dir_all(&dir)?;
             write_meta(
@@ -338,9 +337,10 @@ pub fn migrate(room_dir: &Path, now_ms: u64) -> io::Result<Option<String>> {
 
 /// Migrate every room in the library ([`migrate`]); failures are logged and
 /// leave that folder as it is (readable, and tried again next start).
-pub fn migrate_library(library: &Path, now_ms: u64) {
+pub fn migrate_library(library: &Path, clock: &dyn Clock) {
+    let now_ms = clock.wall().as_millis() as u64;
     for room in list_rooms(library) {
-        if let Err(e) = migrate(&library.join(&room), now_ms) {
+        if let Err(e) = migrate(&library.join(&room), clock, now_ms) {
             warn!(room = %room, error = %e, "room not migrated; tried again at the next start");
         }
     }
@@ -350,7 +350,17 @@ pub fn migrate_library(library: &Path, now_ms: u64) {
 mod tests {
     use super::*;
 
+    use castcorder_port_clock::{SimClock, SimClockConfig, SimTime};
+
     const H: u64 = 60 * 60 * 1000;
+
+    /// A host clock in a fixed zone, `offset_h` hours east of UTC.
+    fn zone(offset_h: i32) -> SimClock {
+        SimTime::new().clock(SimClockConfig {
+            utc_offset_secs: offset_h * 3600,
+            ..SimClockConfig::default()
+        })
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d =
@@ -397,8 +407,9 @@ mod tests {
     #[test]
     fn an_explicit_choice_routes_by_being_the_most_recent() {
         let room = tmp("choice");
-        let old = create_call(&room, 1000).unwrap();
-        let newer = create_call(&room, 2 * H).unwrap();
+        let utc = zone(0);
+        let old = create_call(&room, &utc, 1000).unwrap();
+        let newer = create_call(&room, &utc, 2 * H).unwrap();
         assert_ne!(old.id, newer.id);
         // Days later: idle beyond the gap, so a new call...
         let later = 100 * H;
@@ -422,11 +433,35 @@ mod tests {
     fn call_ids_are_dates_numbered_within_a_day() {
         let room = tmp("ids");
         let day = 1_763_164_800_000; // 2025-11-15T00:00:00Z
-        assert_eq!(create_call(&room, day).unwrap().id, "2025-11-15");
-        assert_eq!(create_call(&room, day + H).unwrap().id, "2025-11-15-2");
-        assert_eq!(create_call(&room, day + 2 * H).unwrap().id, "2025-11-15-3");
+        let utc = zone(0);
+        assert_eq!(create_call(&room, &utc, day).unwrap().id, "2025-11-15");
+        assert_eq!(
+            create_call(&room, &utc, day + H).unwrap().id,
+            "2025-11-15-2"
+        );
+        assert_eq!(
+            create_call(&room, &utc, day + 2 * H).unwrap().id,
+            "2025-11-15-3"
+        );
         assert!(is_call_id("2025-11-15") && is_call_id("2025-11-15-12"));
         assert!(!is_call_id("2025-11-1") && !is_call_id("take01") && !is_call_id("2025-11-15-"));
+        let _ = std::fs::remove_dir_all(&room);
+    }
+
+    #[test]
+    fn call_ids_are_the_hosts_local_date() {
+        let room = tmp("local-ids");
+        // 2026-12-16T03:00Z: an evening call on the 15th in California.
+        let evening = 1_797_390_000_000;
+        assert_eq!(
+            create_call(&room, &zone(-8), evening).unwrap().id,
+            "2026-12-15"
+        );
+        // Not the UTC date, and the next day in Tokyo.
+        assert_eq!(
+            create_call(&room, &zone(9), evening).unwrap().id,
+            "2026-12-16"
+        );
         let _ = std::fs::remove_dir_all(&room);
     }
 
@@ -452,7 +487,7 @@ mod tests {
         std::fs::create_dir_all(lib.join("logs")).unwrap();
         assert_eq!(list_rooms(&lib), vec!["show".to_string()]);
 
-        migrate_library(&lib, 5 * H);
+        migrate_library(&lib, &zone(0));
         let calls = list_calls(&old);
         assert_eq!(calls.len(), 1, "{calls:?}");
         let c = &calls[0];
@@ -469,7 +504,7 @@ mod tests {
         assert!(!needs_migration(&old));
         assert_eq!(take_numbers(&dir), vec![1, 2]);
         // Running again changes nothing.
-        assert_eq!(migrate(&old, 6 * H).unwrap(), None);
+        assert_eq!(migrate(&old, &zone(0), 6 * H).unwrap(), None);
         assert_eq!(list_calls(&old).len(), 1);
         let _ = std::fs::remove_dir_all(&lib);
     }
@@ -482,13 +517,13 @@ mod tests {
             std::fs::create_dir_all(room.join(t)).unwrap();
         }
         // As if a crash came after the first take moved.
-        let id = migrate(&room, 5 * H).unwrap().unwrap();
+        let id = migrate(&room, &zone(0), 5 * H).unwrap().unwrap();
         std::fs::rename(room.join(&id).join("take03"), room.join("take03")).unwrap();
         std::fs::create_dir_all(room.join("logs")).unwrap();
         std::fs::write(room.join("logs").join("late.jsonl"), b"{}\n").unwrap();
         std::fs::create_dir_all(room.join(&id).join("logs")).unwrap();
         assert!(needs_migration(&room));
-        assert_eq!(migrate(&room, 6 * H).unwrap(), Some(id.clone()));
+        assert_eq!(migrate(&room, &zone(0), 6 * H).unwrap(), Some(id.clone()));
         assert_eq!(list_calls(&room).len(), 1);
         assert_eq!(take_numbers(&room.join(&id)), vec![1, 2, 3]);
         assert!(room.join(&id).join("logs").join("late.jsonl").is_file());
