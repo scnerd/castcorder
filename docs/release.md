@@ -133,7 +133,8 @@ The private key must never enter the repository.
    downloaded, the home shows "Castcorder X is ready" with Restart to update, and the tray
    item reads "Restart to update to Castcorder X". Either one installs it and restarts,
    but both are refused while a call is on. Quit installs a downloaded update too. With
-   nothing downloaded, the tray item checks now. Unsigned and development builds have no
+   nothing downloaded, the tray item checks now, and so does Settings, Updates, "Check
+   for updates" (which also offers Restart to update once one is downloaded). Unsigned and development builds have no
    updates. Installed apps only update once a release containing the updater has been
    installed, so on the first signed release, check that the next release reaches it.
 
@@ -152,8 +153,9 @@ Automatic updates are on by default; Settings, Updates turns them off (saved as
   or minimized. It checks every 30 seconds, and again with the home's own rule just before
   installing. The app then restarts into the tray (a `start-hidden-once` marker, honoured
   for 10 minutes). Until then the home and tray offer Restart to update, and Quit installs.
-- **Off.** No checks in the background; the tray's "Check for updates" still checks and
-  downloads, and that update installs on Restart to update or on Quit.
+- **Off.** No checks in the background; "Check for updates" (in the tray menu or in
+  Settings, Updates) still checks and downloads, and that update installs on Restart to
+  update or on Quit.
 
 ## Reference
 

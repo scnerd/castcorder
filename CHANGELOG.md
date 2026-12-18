@@ -12,6 +12,8 @@ moves them under the new version (docs/release.md).
 
 - Settings, Updates shows the installed version (a beta reads as "0.1.6 beta, built
   2026-12-14").
+- Settings, Updates has a "Check for updates" button, as the tray menu does, and says what
+  it found; once an update is downloaded it offers Restart to update.
 
 ## [0.1.5] - 2026-12-14
 

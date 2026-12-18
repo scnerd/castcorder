@@ -146,6 +146,8 @@ fn settings_json(app: &App) -> String {
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
         "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
         "auto_updates": app.update.as_ref().and_then(|u| u.auto.as_ref()).map(|a| (a.on)()),
+        "update_checks": app.update.as_ref().is_some_and(|u| u.checks.is_some()),
+        "update_status": app.update.as_ref().and_then(|u| u.checks.as_ref()).and_then(|c| (c.status)()),
         "keep_wav": app.keep_wav.get(),
         "free_bytes": free,
         "total_bytes": total,
@@ -1143,8 +1145,8 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
         ("GET", "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms")
         | (
             "POST",
-            "/settings/library" | "/settings/update" | "/settings/beta" | "/settings/auto-updates"
-            | "/settings/storage",
+            "/settings/library" | "/settings/update" | "/settings/update-check" | "/settings/beta"
+            | "/settings/auto-updates" | "/settings/storage",
         )
         | (
             "POST",
@@ -1187,6 +1189,17 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 Err(e) => text(409, e),
             },
         },
+        // Check for an update now, as the tray menu does; the answer comes
+        // before the check ends (`GET /settings` `update_status`).
+        ("POST", "/settings/update-check") => {
+            match app.update.as_ref().and_then(|u| u.checks.as_ref()) {
+                None => text(409, "this host's app does not update itself".to_string()),
+                Some(c) => match (c.check)() {
+                    Ok(()) => json(200, "{\"checking\":true}".into()),
+                    Err(e) => text(409, e),
+                },
+            }
+        }
         // The update track (docs/release.md, "Beta track"): betas on or off.
         ("POST", "/settings/beta") => {
             #[derive(serde::Deserialize)]

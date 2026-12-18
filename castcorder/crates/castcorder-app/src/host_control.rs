@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
-use castcorder_host::appupdate::{AppUpdate, AutoUpdates, BetaTrack};
+use castcorder_host::appupdate::{AppUpdate, AutoUpdates, BetaTrack, UpdateChecks};
 use castcorder_host::library::{self, Moved, Relocate};
 use castcorder_host::{Config, LiveStatus, NativeInput, NativeState, Running};
 
@@ -169,6 +169,7 @@ impl HostControl {
             }),
             beta: None,
             auto: None,
+            checks: None,
         };
         if let Ok(mut c) = self.config.lock() {
             c.update = Some(update);
@@ -206,6 +207,24 @@ impl HostControl {
             u.auto = Some(AutoUpdates {
                 on: Arc::new(on),
                 set: Arc::new(set),
+            });
+        }
+    }
+
+    /// Let Settings check for an update now (as the tray menu does), after
+    /// [`HostControl::allow_updating`]: `check` starts one in the background,
+    /// `status` says what the last one found or is doing.
+    pub fn allow_update_checks(
+        &self,
+        check: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+        status: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) {
+        if let Ok(mut c) = self.config.lock()
+            && let Some(u) = c.update.as_mut()
+        {
+            u.checks = Some(UpdateChecks {
+                check: Arc::new(check),
+                status: Arc::new(status),
             });
         }
     }

@@ -334,6 +334,11 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             move || updates::auto_on(&a),
             move |on| updates::set_auto(&b, on),
         );
+        // Settings checks for an update now, as the tray menu does.
+        let (a, b) = (app.clone(), app.clone());
+        shell
+            .host
+            .allow_update_checks(move || updates::check_now(&a), move || updates::status(&b));
         // Beta updates, where this copy can take them (docs/release.md).
         if updates::beta_available(app) {
             let (a, b) = (app.clone(), app.clone());
