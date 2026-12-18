@@ -1,6 +1,7 @@
 //! The clock port: the only way the core reads time (ADR 0003).
 //!
-//! - [`Clock`] is the trait: monotonic time and wall time, both as a [`Duration`].
+//! - [`Clock`] is the trait: monotonic time and wall time, both as a [`Duration`],
+//!   and the device's UTC offset (its time zone), for dates a person reads.
 //!   The trait avoids `std::time::Instant` so it can be implemented in a browser
 //!   (wasm32), where `Instant::now` panics. Code that needs an `Instant` (str0m)
 //!   converts at its edge from a base `Instant` plus [`Clock::monotonic`].
@@ -23,6 +24,34 @@ pub trait Clock: Send + Sync {
     fn monotonic(&self) -> Duration;
     /// Wall-clock time since the Unix epoch, as the device believes it to be.
     fn wall(&self) -> Duration;
+    /// The device's local time zone offset from UTC, in seconds east, at wall
+    /// time `at` (since the Unix epoch). It depends on `at` because of daylight
+    /// saving. Pacific Standard Time is `-8 * 3600`.
+    fn utc_offset_secs(&self, at: Duration) -> i32;
+}
+
+/// `YYYY-MM-DD` of wall time `at` (since the Unix epoch) in `clock`'s local time
+/// zone: the date a person at that device would write down.
+pub fn local_date(clock: &dyn Clock, at: Duration) -> String {
+    date_at_offset(at, clock.utc_offset_secs(at))
+}
+
+/// `YYYY-MM-DD` of wall time `at` (since the Unix epoch) shifted by
+/// `offset_secs` east of UTC.
+pub fn date_at_offset(at: Duration, offset_secs: i32) -> String {
+    let secs = at.as_secs() as i64 + offset_secs as i64;
+    let days = secs.div_euclid(86_400);
+    // Howard Hinnant's civil_from_days, for days since 1970-01-01.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// The machine's real clocks.
@@ -55,6 +84,19 @@ impl Clock for SystemClock {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or(Duration::ZERO)
+    }
+
+    /// From the OS time zone setting, read afresh each call so a change
+    /// (travel, a DST rule update) applies without a restart. UTC when the
+    /// OS gives none (and in a browser, which has no system zone here).
+    fn utc_offset_secs(&self, at: Duration) -> i32 {
+        let Ok(tz) = jiff::tz::TimeZone::try_system() else {
+            return 0;
+        };
+        let Ok(ts) = jiff::Timestamp::from_second(at.as_secs() as i64) else {
+            return 0;
+        };
+        tz.to_offset(ts).seconds()
     }
 }
 
@@ -106,6 +148,8 @@ pub struct SimClockConfig {
     /// How fast the device's clock runs relative to true time, in parts per million.
     /// +100 means it gains 100 microseconds per true second.
     pub drift_ppm: i64,
+    /// The device's time zone: a fixed offset from UTC, seconds east (no DST).
+    pub utc_offset_secs: i32,
 }
 
 impl SimClockConfig {
@@ -120,6 +164,7 @@ impl Default for SimClockConfig {
             monotonic_at_start: Duration::ZERO,
             wall_at_start: Self::DEFAULT_WALL_START,
             drift_ppm: 0,
+            utc_offset_secs: 0,
         }
     }
 }
@@ -154,6 +199,10 @@ impl Clock for SimClock {
     fn wall(&self) -> Duration {
         self.config.wall_at_start + self.device_elapsed()
     }
+
+    fn utc_offset_secs(&self, _at: Duration) -> i32 {
+        self.config.utc_offset_secs
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +216,7 @@ mod tests {
             monotonic_at_start: Duration::from_secs(5),
             wall_at_start: SimClockConfig::DEFAULT_WALL_START + Duration::from_millis(250),
             drift_ppm: 100,
+            utc_offset_secs: 0,
         });
         let slow = time.clock(SimClockConfig {
             drift_ppm: -50,
@@ -194,5 +244,26 @@ mod tests {
         let b = time.clock(SimClockConfig::default());
         a.time().advance(Duration::from_millis(3));
         assert_eq!(b.monotonic(), Duration::from_millis(3));
+    }
+
+    #[test]
+    fn local_date_follows_the_device_zone() {
+        // 2026-12-16T03:00Z is still the 15th in California (UTC-8).
+        let at = Duration::from_secs(1_797_390_000);
+        let time = SimTime::new();
+        let pt = time.clock(SimClockConfig {
+            utc_offset_secs: -8 * 3600,
+            ..SimClockConfig::default()
+        });
+        let utc = time.clock(SimClockConfig::default());
+        assert_eq!(local_date(&pt, at), "2026-12-15");
+        assert_eq!(local_date(&utc, at), "2026-12-16");
+        assert_eq!(date_at_offset(at, 14 * 3600), "2026-12-16");
+        assert_eq!(date_at_offset(Duration::ZERO, 0), "1970-01-01");
+        assert_eq!(date_at_offset(Duration::ZERO, -1), "1969-12-31");
+        assert_eq!(
+            date_at_offset(Duration::from_secs(951_782_400), 0),
+            "2000-02-29"
+        );
     }
 }

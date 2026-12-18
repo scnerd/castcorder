@@ -27,6 +27,7 @@ impl ClockHarness for Sim {
             monotonic_at_start: Duration::from_secs(42),
             wall_at_start: SimClockConfig::DEFAULT_WALL_START - Duration::from_secs(3),
             drift_ppm: 80,
+            utc_offset_secs: 5 * 3600 + 45 * 60,
         })
     }
     fn let_pass(&self, d: Duration) {
@@ -53,6 +54,10 @@ macro_rules! contract_tests {
             #[test]
             fn wall_advances_with_monotonic() {
                 contract::wall_advances_with_monotonic(&$harness);
+            }
+            #[test]
+            fn utc_offset_is_a_time_zone() {
+                contract::utc_offset_is_a_time_zone(&$harness);
             }
         }
     };

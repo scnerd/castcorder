@@ -78,6 +78,9 @@ turn-client-proto = "0.8"
 turn-server-proto = "0.8"
 stun-types = "2"
 tracing = "0.1"
+# The device's time zone (clock port): sound on every OS, DST-aware, bundles
+# tzdata on Windows.
+jiff = "1"
 serde_json = "1"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
   "registry",

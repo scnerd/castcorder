@@ -72,3 +72,17 @@ pub fn wall_advances_with_monotonic<H: ClockHarness>(h: &H) {
         "wall {dw:?} vs mono {dm:?}"
     );
 }
+
+/// The UTC offset is a real time zone's: within -12h..+14h, whole minutes, and
+/// steady over a short interval.
+pub fn utc_offset_is_a_time_zone<H: ClockHarness>(h: &H) {
+    let c = h.clock();
+    let now = c.wall();
+    let off = c.utc_offset_secs(now);
+    assert!(
+        (-12 * 3600..=14 * 3600).contains(&off),
+        "offset {off} s is not a time zone"
+    );
+    assert_eq!(off % 60, 0, "offset {off} s is not whole minutes");
+    assert_eq!(c.utc_offset_secs(now + Duration::from_secs(1)), off);
+}

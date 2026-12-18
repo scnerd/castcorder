@@ -417,7 +417,7 @@ impl<C: Clock + Clone> Call<C> {
         let id = match rooms::route(&calls, now, self.rooms.gap) {
             Some(c) => c.id.clone(),
             None => {
-                rooms::create_call(&room_dir, now)
+                rooms::create_call(&room_dir, &*self.rooms.clock, now)
                     .map_err(|e| format!("cannot make a new call: {e}"))?
                     .id
             }
@@ -505,7 +505,7 @@ impl<C: Clock + Clone> Call<C> {
         let room_dir = self.rooms.room_dir(&self.room_name);
         let id = match target {
             None => {
-                rooms::create_call(&room_dir, self.rooms.now_ms())
+                rooms::create_call(&room_dir, &*self.rooms.clock, self.rooms.now_ms())
                     .map_err(|e| format!("cannot make a new call: {e}"))?
                     .id
             }
@@ -544,7 +544,7 @@ impl<C: Clock + Clone> Call<C> {
         let now = self.rooms.now_ms();
         let id = match call {
             None => {
-                rooms::create_call(&room_dir, now)
+                rooms::create_call(&room_dir, &*self.rooms.clock, now)
                     .map_err(|e| format!("cannot make a new call: {e}"))?
                     .id
             }

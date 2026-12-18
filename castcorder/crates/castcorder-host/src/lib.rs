@@ -1077,7 +1077,7 @@ pub fn start(
         None => Arc::new(SystemClock::new()),
     };
     // Folders from before rooms (one call each) become rooms with that call.
-    rooms::migrate_library(&args.library, clock.wall().as_millis() as u64);
+    rooms::migrate_library(&args.library, &*clock);
     let room_name = default_room(&args.library, &args.room)?;
     let room_dir = args.library.join(&room_name);
     std::fs::create_dir_all(&room_dir)
