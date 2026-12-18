@@ -15,6 +15,12 @@ moves them under the new version (docs/release.md).
 - Settings, Updates has a "Check for updates" button, as the tray menu does, and says what
   it found; once an update is downloaded it offers Restart to update.
 
+### Changed
+
+- Aligned tracks are named `<track>.aligned.flac` (or `.aligned.wav`), like `.lossy.flac`, so
+  one copied out of the take's `aligned` folder is still told apart from its raw track.
+  Re-aligning an older take replaces its old-named aligned files.
+
 ## [0.1.5] - 2026-12-14
 
 ### Added

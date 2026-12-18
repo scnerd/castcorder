@@ -286,7 +286,7 @@ export async function takeChecks(A, B) {
   const alignedLens = alignedFiles.filter((f) => f.endsWith('.wav') || f.endsWith('.flac')).map((f) => (f.endsWith('.flac') ? flacInfo(readFileSync(join(ALIGNED, f))).frames : parseWav(readFileSync(join(ALIGNED, f))).frames));
   console.log('info aligned take01: ' + alignedFiles.join(' ') + '; frames ' + alignedLens.join(' ') + '; offsets '
     + summary.tracks.map((t) => t.who + ' ' + (t.offset_s * 1000).toFixed(1) + ' ms, drift ' + t.drift_ppm.toFixed(1) + ' ppm').join(', '));
-  check(alignedFiles.length === 2 && alignedFiles.every((f, i) => f === ['take01_A_mic.flac', 'take01_B_mic.flac'][i])
+  check(alignedFiles.length === 2 && alignedFiles.every((f, i) => f === ['take01_A_mic.aligned.flac', 'take01_B_mic.aligned.flac'][i])
     && alignedLens.length === 2 && alignedLens.every((n) => n === summary.frames && n > 0)
     && existsSync(join(ALIGNED, 'take01_markers.txt')) && existsSync(join(ALIGNED, 'take01_markers.csv')),
     'host aligned take01: one track per guest, equal lengths (' + summary.frames + ' frames), with marker exports');

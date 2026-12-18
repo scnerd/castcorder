@@ -453,9 +453,9 @@ fn aligned_tracks_line_up_within_a_sample() {
     assert_eq!(
         names,
         [
-            "take01_A_mic.flac",
-            "take01_B_mic.flac",
-            "take01_host_mic.flac"
+            "take01_A_mic.aligned.flac",
+            "take01_B_mic.aligned.flac",
+            "take01_host_mic.aligned.flac"
         ]
     );
     let mut worst: f64 = 0.0;
@@ -587,7 +587,7 @@ fn offset_only_copies_samples_exactly() {
     }
     assert!(lens.iter().all(|l| *l == s.frames), "{lens:?}");
     // The zero-drift host track: every sample where it belongs, bit-exact.
-    let (_, _, ints) = read_aligned(&aligned, "take01_host_mic.wav", 0);
+    let (_, _, ints) = read_aligned(&aligned, "take01_host_mic.aligned.wav", 0);
     let q = |v: &f32| (f64::from(*v) * 8_388_608.0).round() as i32;
     let (seg1, seg2) = &fx.host;
     let n1 = 100_800; // 2.1 s
@@ -667,7 +667,7 @@ fn a_guests_flac_copy_aligns_first_and_its_original_takes_over_once_here() {
     let names: Vec<&str> = first.tracks.iter().map(|t| t.aligned.as_str()).collect();
     assert_eq!(
         names,
-        ["take01_B_mic.flac"],
+        ["take01_B_mic.aligned.flac"],
         "from the 24-bit copy: {first:?}"
     );
 
@@ -679,17 +679,28 @@ fn a_guests_flac_copy_aligns_first_and_its_original_takes_over_once_here() {
     lib.mark_verified(TakeId(1), device, &format!("{track}-original"))
         .unwrap();
     assert!(castcorder_align::ready(&lib.entries(TakeId(1)).unwrap()));
+    // A file left by a version before aligned files carried `.aligned`: the
+    // re-align replaces it rather than leaving a second copy of the track.
+    std::fs::copy(
+        root.join("call/take01/aligned/take01_B_mic.aligned.flac"),
+        root.join("call/take01/aligned/take01_B_mic.flac"),
+    )
+    .unwrap();
     let second = align_take(&dir, &cfg).unwrap();
     let names: Vec<&str> = second.tracks.iter().map(|t| t.aligned.as_str()).collect();
     assert_eq!(
         names,
-        ["take01_B_mic.flac"],
+        ["take01_B_mic.aligned.flac"],
         "from the float original, still a FLAC: {second:?}"
     );
     assert_eq!(first.frames, second.frames);
     assert!(
-        root.join("call/take01/aligned/take01_B_mic.flac").exists()
-            && !root.join("call/take01/aligned/take01_B_mic.wav").exists(),
+        root.join("call/take01/aligned/take01_B_mic.aligned.flac")
+            .exists()
+            && !root
+                .join("call/take01/aligned/take01_B_mic.aligned.wav")
+                .exists()
+            && !root.join("call/take01/aligned/take01_B_mic.flac").exists(),
         "one aligned file for the track, from the original now"
     );
     let _ = std::fs::remove_dir_all(&root);

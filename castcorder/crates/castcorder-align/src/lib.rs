@@ -6,8 +6,8 @@
 //! # Layout
 //!
 //! ```text
-//! <take>/aligned/takeNN_<who>_<src>.flac    one per audio track (a float source as 24-bit;
-//!                                           .wav instead with OutputFormat::Wav)
+//! <take>/aligned/takeNN_<who>_<src>.aligned.flac   one per audio track (a float source
+//!                                           as 24-bit; .aligned.wav with OutputFormat::Wav)
 //! <take>/aligned/takeNN_markers.txt         Audacity labels
 //! <take>/aligned/takeNN_markers.csv         Adobe Audition markers (tab-separated)
 //! <take>/aligned/takeNN_alignment.json      the take summary, written last
@@ -76,6 +76,15 @@ use sinc::{HALF, Sinc};
 
 /// The directory of aligned tracks inside a take directory.
 pub const ALIGNED_DIR: &str = "aligned";
+
+/// The aligned file of the raw track named `base` (no extension):
+/// `<base>.aligned.flac`, or `<base>.aligned.wav`. The `.aligned` mark keeps
+/// a rendered track from being mistaken for its raw one once copied out of
+/// `aligned/` (like `.lossy.flac`; aligned already implies resampled, so the
+/// two never stack).
+pub fn aligned_name(base: &str, flac: bool) -> String {
+    format!("{base}.aligned.{}", if flac { "flac" } else { "wav" })
+}
 
 /// WAV data longer than this is RF64: below 4 GiB less the headers.
 pub const DEFAULT_RF64_THRESHOLD: u64 = 0xFFFF_FFFF - 4096;
@@ -857,12 +866,19 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         } else {
             t.format
         };
-        let name = format!("{}.{}", t.found.base, if flac { "flac" } else { "wav" });
+        let name = aligned_name(&t.found.base, flac);
         // A take aligned before from a guest's FLAC copy, now from its float
-        // original (cast-4yhj): the earlier file would be a stale second copy.
-        let other = format!("{}.{}", t.found.base, if flac { "wav" } else { "flac" });
-        if out_dir.exists(&other)? {
-            out_dir.remove(&other)?;
+        // original (cast-4yhj), or in the other format, or before aligned
+        // files carried `.aligned` (legacy `<base>.flac`/`.wav`): each would
+        // be a stale second copy of this track.
+        for other in [
+            aligned_name(&t.found.base, !flac),
+            format!("{}.flac", t.found.base),
+            format!("{}.wav", t.found.base),
+        ] {
+            if out_dir.exists(&other)? {
+                out_dir.remove(&other)?;
+            }
         }
         let description = format!(
             "castcorder aligned track: take {take}, {label} ({:?})",
