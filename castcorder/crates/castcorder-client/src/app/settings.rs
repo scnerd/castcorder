@@ -63,6 +63,9 @@ struct SettingsView {
     /// say (cast-yztg); `None`: an older host without the setting.
     #[serde(default)]
     keep_wav: Option<bool>,
+    /// The version running here; empty from a host older than the field.
+    #[serde(default)]
+    version: String,
 }
 
 /// How a status row reads: fine, needs a look, or off.
@@ -389,9 +392,15 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                     <span class="small muted">"Every track is also saved as FLAC: lossless, and about half the size. With this off, a track's WAV is deleted once its FLAC copy has been read back and matches it exactly. Each room can choose otherwise. Guests send the same either way."</span>
                 </Show>
             </section>
-            <Show when=move || data.get().auto_updates.is_some() || data.get().beta_updates.is_some()>
+            <Show when=move || !data.get().version.is_empty() || data.get().auto_updates.is_some() || data.get().beta_updates.is_some()>
                 <section id="settings-updates" class="settings-card" aria-labelledby="h-updates">
                     <h2 id="h-updates">"Updates"</h2>
+                    <Show when=move || !data.get().version.is_empty()>
+                        <div class="settings-line start">
+                            <span class="settings-key">"Installed version"</span>
+                            <span id="app-version" class="mono" title=move || data.get().version>{move || crate::version::label(&data.get().version)}</span>
+                        </div>
+                    </Show>
                     <Show when=move || data.get().auto_updates.is_some()>
                         <label class="settings-line start">
                             <input id="auto-updates" type="checkbox" role="switch" class="switch"

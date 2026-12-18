@@ -52,6 +52,7 @@ pub mod signal;
 pub mod syncbanner;
 pub mod takes;
 pub mod transcript;
+pub mod version;
 pub mod waiting;
 pub mod wav;
 
