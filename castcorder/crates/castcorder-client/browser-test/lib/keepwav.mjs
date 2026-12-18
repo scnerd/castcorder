@@ -47,6 +47,14 @@ export async function keepWavChecks() {
   const box = home.locator('#keep-wav');
   await waitFor(async () => (await box.count()) === 1, 'Settings offers Keep WAV copies', 10000);
   check(await box.isChecked(), 'WAV copies are kept by default');
+  // Updates: the installed version is always shown, even where there are no
+  // update choices (this plain host updates nothing).
+  const person = await home.evaluate(() => fetch('/person', { headers: { 'X-Castcorder-Native': '1' } }).then((r) => r.json()));
+  const shown = home.locator('#app-version');
+  await waitFor(async () => (await shown.count()) === 1, 'Settings shows the installed version', 10000);
+  check(!!person.version && (await shown.getAttribute('title')) === person.version
+    && (await shown.textContent()).startsWith(person.version.split('-')[0]),
+    'Settings shows the installed version: ' + person.version);
   const stored = () => {
     try {
       return JSON.parse(readFileSync(join(LIB, 'storage.json'), 'utf8')).keep_wav;

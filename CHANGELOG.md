@@ -8,6 +8,11 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Added
+
+- Settings, Updates shows the installed version (a beta reads as "0.1.6 beta, built
+  2026-12-14").
+
 ## [0.1.5] - 2026-12-14
 
 ### Added

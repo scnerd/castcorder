@@ -124,7 +124,7 @@ pub struct App {
 
 /// `GET /person`: the person as the home shows it (never the key).
 /// `GET /settings` (cast-n56.2): the recordings folder and its volume, and
-/// how this host is reachable.
+/// how this host is reachable, and the version running (Settings, Updates).
 fn settings_json(app: &App) -> String {
     use castcorder_core::diskspace;
     let disk = castcorder_port_disk::FsStorage::new(&app.library).ok();
@@ -142,6 +142,7 @@ fn settings_json(app: &App) -> String {
     serde_json::json!({
         "library": std::path::absolute(&app.library).unwrap_or_else(|_| app.library.clone()).display().to_string(),
         "library_movable": app.relocate.is_some(),
+        "version": env!("CARGO_PKG_VERSION"),
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
         "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
         "auto_updates": app.update.as_ref().and_then(|u| u.auto.as_ref()).map(|a| (a.on)()),
@@ -1900,6 +1901,8 @@ mod tests {
         assert_eq!(status, 200, "{body}");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["library"], library.display().to_string(), "{body}");
+        // The version running, for Settings to show.
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"), "{body}");
         let (free, total) = (
             v["free_bytes"].as_u64().unwrap(),
             v["total_bytes"].as_u64().unwrap(),
