@@ -59,6 +59,15 @@ struct SettingsView {
     /// app does not update itself, which hides the choice.
     #[serde(default)]
     auto_updates: Option<bool>,
+    /// The app checks for an update on request (the button shows).
+    #[serde(default)]
+    update_checks: bool,
+    /// What the last check found, or is doing, in words.
+    #[serde(default)]
+    update_status: Option<String>,
+    /// The version downloaded and ready to install.
+    #[serde(default)]
+    update_ready: Option<String>,
     /// Keep each track's WAV once its FLAC verifies, where a room does not
     /// say (cast-yztg); `None`: an older host without the setting.
     #[serde(default)]
@@ -207,8 +216,31 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                     message.set(if on {
                         "Automatic updates on.".into()
                     } else {
-                        "Automatic updates off. Use Check for updates in the tray menu.".into()
+                        "Automatic updates off. Use Check for updates here or in the tray menu."
+                            .into()
                     });
+                }
+                Err(e) => message.set(e),
+            }
+        })
+    };
+    // Check for an update now, as the tray menu does (the status line says
+    // what it finds), or install the one downloaded.
+    let check_updates = move |_| {
+        spawn_local(async move {
+            data.update(|d| d.update_status = Some("Checking for updates...".into()));
+            if let Err(e) = home_request("POST", "/settings/update-check", Some("{}".into())).await
+            {
+                message.set(e);
+            }
+            refresh();
+        })
+    };
+    let install_update = move |_| {
+        spawn_local(async move {
+            match home_request("POST", "/settings/update", Some("{}".into())).await {
+                Ok(_) => {
+                    data.update(|d| d.update_status = Some("Restarting into the update...".into()))
                 }
                 Err(e) => message.set(e),
             }
@@ -392,13 +424,27 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                     <span class="small muted">"Every track is also saved as FLAC: lossless, and about half the size. With this off, a track's WAV is deleted once its FLAC copy has been read back and matches it exactly. Each room can choose otherwise. Guests send the same either way."</span>
                 </Show>
             </section>
-            <Show when=move || !data.get().version.is_empty() || data.get().auto_updates.is_some() || data.get().beta_updates.is_some()>
+            <Show when=move || !data.get().version.is_empty() || data.get().auto_updates.is_some() || data.get().beta_updates.is_some() || data.get().update_checks>
                 <section id="settings-updates" class="settings-card" aria-labelledby="h-updates">
                     <h2 id="h-updates">"Updates"</h2>
                     <Show when=move || !data.get().version.is_empty()>
                         <div class="settings-line start">
                             <span class="settings-key">"Installed version"</span>
                             <span id="app-version" class="mono" title=move || data.get().version>{move || crate::version::label(&data.get().version)}</span>
+                        </div>
+                    </Show>
+                    <Show when=move || data.get().update_checks>
+                        <div class="settings-line start">
+                            <Show when=move || data.get().update_ready.is_some()
+                                fallback=move || view! {
+                                    <button id="check-updates" class="btn tiny outline"
+                                        on:click=check_updates>"Check for updates"</button>
+                                }>
+                                <button id="settings-install-update" class="btn tiny primary" on:click=install_update>
+                                    {move || format!("Restart to update to {}", data.get().update_ready.unwrap_or_default())}
+                                </button>
+                            </Show>
+                            <span id="update-status" class="small muted" aria-live="polite">{move || data.get().update_status.unwrap_or_default()}</span>
                         </div>
                     </Show>
                     <Show when=move || data.get().auto_updates.is_some()>
@@ -408,7 +454,7 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                                 on:change=move |ev| set_auto(event_target_checked(&ev))/>
                             <span class="settings-key">"Automatic updates"</span>
                         </label>
-                        <span class="small muted">"Download new versions in the background and install them while Castcorder is quiet in the tray: never during a call, while recordings are still being sent, or while the window is open. Castcorder restarts in the tray on the new version. Off: check from the tray menu; a downloaded update installs when you quit."</span>
+                        <span class="small muted">"Download new versions in the background and install them while Castcorder is quiet in the tray: never during a call, while recordings are still being sent, or while the window is open. Castcorder restarts in the tray on the new version. Off: use Check for updates; a downloaded update installs when you quit."</span>
                     </Show>
                     <Show when=move || data.get().beta_updates.is_some()>
                         <label class="settings-line start">

@@ -576,6 +576,54 @@ fn settings_turn_automatic_updates_off_and_on_through_the_app() {
     control.stop();
 }
 
+/// Settings checks for an update now, as the tray menu does, from the host
+/// machine's own page only, and reads what the check found.
+#[test]
+fn settings_check_for_an_update_through_the_app() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = scratch("update-checks");
+    let control = std::sync::Arc::new(HostControl::new(config(&root)));
+    control.allow_updating(|| None, || Ok(()));
+    let checks = std::sync::Arc::new(AtomicUsize::new(0));
+    let (counted, read) = (checks.clone(), checks.clone());
+    control.allow_update_checks(
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+        move || (read.load(Ordering::SeqCst) > 0).then(|| "Castcorder is up to date.".into()),
+    );
+    let status = control.start().unwrap();
+    let settings = || {
+        let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+        serde_json::from_str::<serde_json::Value>(&settings).unwrap()
+    };
+    assert_eq!(settings()["update_checks"], true);
+    assert!(settings()["update_status"].is_null());
+
+    // Only the host machine's own page may ask.
+    let (code, _) = request(status.http_addr, "POST", "/settings/update-check", "{}");
+    assert_eq!(code, 403);
+    assert_eq!(checks.load(Ordering::SeqCst), 0);
+
+    let (code, why) = home(status.http_addr, "POST", "/settings/update-check", "{}");
+    assert_eq!(code, 200, "{why}");
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    assert_eq!(settings()["update_status"], "Castcorder is up to date.");
+    control.stop();
+
+    // Without the app, there is no button.
+    let root = scratch("no-update-checks");
+    let control = HostControl::new(config(&root));
+    let status = control.start().unwrap();
+    let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(settings["update_checks"], false, "{settings}");
+    let (code, _) = home(status.http_addr, "POST", "/settings/update-check", "{}");
+    assert_eq!(code, 409);
+    control.stop();
+}
+
 /// An automatic update waits while a guest is in the call hosted here, and
 /// while the host is not running.
 #[test]

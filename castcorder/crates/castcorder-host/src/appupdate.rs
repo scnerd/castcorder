@@ -6,7 +6,10 @@
 //! `POST /settings/beta`, the host machine's own page only) where the app
 //! can follow the beta track (docs/release.md, "Beta track"), and turn
 //! automatic updates off and on (`GET /settings` `auto_updates`,
-//! `POST /settings/auto-updates`, the host machine's own page only).
+//! `POST /settings/auto-updates`, the host machine's own page only), and
+//! check for an update now, as the tray menu can (`GET /settings`
+//! `update_status`, `POST /settings/update-check`, the host machine's own
+//! page only).
 
 use std::fmt;
 use std::sync::Arc;
@@ -25,6 +28,23 @@ pub struct AppUpdate {
     /// Whether updates install by themselves once the app is quiet; `None`
     /// hides the choice.
     pub auto: Option<AutoUpdates>,
+    /// Checking for an update on request; `None` hides the button.
+    pub checks: Option<UpdateChecks>,
+}
+
+/// Checking for an update on request, from Settings as from the tray menu.
+#[derive(Clone)]
+pub struct UpdateChecks {
+    /// Look for a newer release now and download it, in the background.
+    pub check: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+    /// What the last check found, or is doing, in words; `None` before any.
+    pub status: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+}
+
+impl fmt::Debug for UpdateChecks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("UpdateChecks(..)")
+    }
 }
 
 /// The app's choice of update track: stable releases only, or betas too.
