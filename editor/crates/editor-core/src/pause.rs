@@ -38,7 +38,7 @@ pub struct Pause {
 }
 
 /// Shortens a pause with a single cut, or returns `None` if the curve leaves it alone or no cut
-/// gets at least halfway to what it asks for.
+/// makes a difference worth a join: half a second, or half of what the curve asks for.
 ///
 /// It never goes past what the curve asks for. Of the cuts that come equally close, the longest
 /// fade wins, then the one that takes out the fewest breaths.
@@ -96,5 +96,5 @@ pub fn propose_pause(
         }
     }
     best.map(|(_, cut)| cut)
-        .filter(|cut| cut.removed() * 2 >= wanted)
+        .filter(|cut| cut.removed() * 2 >= wanted || cut.removed() >= samples(0.5))
 }

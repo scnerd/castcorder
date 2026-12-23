@@ -494,3 +494,21 @@ fn q2_the_gap_follows_the_edit_on_screen() {
     review.adjust(ids[0], cut(1000, 1300, 0)).unwrap();
     assert_eq!(review.gap(ids[0]), Ok((700, 400)));
 }
+
+#[test]
+fn q1_a_smaller_cut_is_made_where_the_whole_one_does_not_fit() {
+    let curve = PauseCurve {
+        leave: 1.0,
+        share: 0.0,
+        longest: 1.0,
+    };
+    // 5 s, of which only 1.5 s in the middle is clear of sounds that have to stay.
+    let pause = |clear: i64| Pause {
+        at: Span::new(0, 5000),
+        breaths: vec![],
+        kept: vec![Span::new(50, 1500), Span::new(1500 + clear, 4950)],
+    };
+    let cut = propose_pause(&pause(1500), &curve, &JOIN, 1000).unwrap();
+    assert!((1300..1500).contains(&cut.removed()));
+    assert_eq!(propose_pause(&pause(600), &curve, &JOIN, 1000), None);
+}
