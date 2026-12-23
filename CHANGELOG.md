@@ -172,6 +172,13 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- A recording that arrived after Castcorder had been restarted, before anybody opened the call again,
+  was saved but never lined up with the others, and the "STILL ARRIVING" note kept naming that
+  person. It is lined up as it arrives, and takes this happened to are put right at the next start.
+
+- Quitting (or a crash) right after a take no longer leaves it without lined-up files: the next
+  start finishes them, and the host's own microphone track, without anybody opening the call.
+
 - When the host's disk is too full for a recording, the take says "no room on the host's disk"
   instead of "saved". The recording waits on its device and arrives by itself once there is room.
 
