@@ -588,11 +588,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     <LinkBar ui=ui id="call-link-lobby"/>
                     <div class="notice" role="note">
                         <span class="info" aria-hidden="true">"i"</span>
-                        <span>"Wear headphones: from speakers, everyone else ends up in your recording too."</span>
-                    </div>
-                    <div class="notice" role="note">
-                        <span class="info" aria-hidden="true">"i"</span>
-                        <span>"This call is recorded. This device records your microphone, and your camera if it is on, at full quality and sends the files to the host after each take. Producers can see and switch which microphone and camera you use."</span>
+                        // One notice, not two: Join stays on a phone's screen.
+                        <span><b>"Wear headphones, or everyone else ends up in your recording too."</b>
+                            " This call is recorded. This device records your microphone, and your camera if it is on, at full quality and sends the files to the host after each take. Producers can see and switch which microphone and camera you use."</span>
                     </div>
                     {(!phone_notice.is_empty()).then(|| view! {
                         <div class="notice warn" role="note" id="phone-notice">

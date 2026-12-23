@@ -89,9 +89,13 @@ export async function recordingsAfterSync(A, B, seg1Name) {
   // note in the call's folder for who opens that.
   const edit = A.locator('#recordings li.take[data-take="2"] .open-take');
   await waitFor(async () => (await edit.count()) === 1, 'take 2 can be opened to edit', 60000).catch(() => null);
-  const asked = A.waitForRequest((r) => r.url().endsWith('/folder/open'), { timeout: 5000 }).catch(() => null);
-  await edit.click({ timeout: 2000 }).catch(() => {});
-  check(JSON.parse((await asked)?.postData() || '{}').take === 2, 'host page: "Open to edit" opens take 2\'s lined-up tracks');
+  // People is the panel open by default: open Recordings, and go back after.
+  await A.click('#open-recordings');
+  const asked = A.waitForRequest((r) => r.url().endsWith('/folder/open'), { timeout: 10000 }).catch(() => null);
+  const missed = await edit.click({ timeout: 10000 }).then(() => '', (e) => String(e.message));
+  check(JSON.parse((await asked)?.postData() || '{}').take === 2,
+    'host page: "Open to edit" opens take 2\'s lined-up tracks' + (missed && ': ' + missed));
+  await A.click('#open-people');
   check(existsSync(join(resolve(callDir(ctx.LIBRARY, 'browser-test')), 'WHICH FILES TO EDIT.txt')), 'the call folder says which files to edit');
   // The host machine's page uploads its own tracks from its outbox like any
   // guest (2026-12-16), so it lists them too.
