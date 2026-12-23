@@ -21,6 +21,8 @@ editor-core = { path = "crates/editor-core" }
 editor-audio = { path = "crates/editor-audio" }
 editor-find = { path = "crates/editor-find" }
 editor-sesx = { path = "crates/editor-sesx" }
+editor-words = { path = "crates/editor-words" }
+castcorder-transcribe = { path = "../castcorder/crates/castcorder-transcribe" }
 claxon = "0.4"
 hound = "3.5"
 proptest = "1"

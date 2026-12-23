@@ -6,6 +6,8 @@ on:
   pull_request:
     paths: &paths
       - editor/**
+      - castcorder/crates/castcorder-transcribe/**
+      - castcorder/crates/castcorder-port-transcribe/**
       - rust-toolchain.toml
       - .github/workflows/editor.yml
   push:
@@ -18,6 +20,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # As in ci.yml: whisper.cpp built for any CPU, so a cached build runs on every runner.
+  GGML_NATIVE: "OFF"
 
 jobs:
   check:
@@ -43,6 +49,28 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: editor
+
+      # The same small model, and the same cache, as Castcorder's own checks (ci.yml).
+      - name: Cache Whisper model
+        if: runner.os == 'Linux'
+        id: whisper-model
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/whisper-models
+          key: whisper-ggml-base.en-v1
+
+      - name: Fetch Whisper model
+        if: runner.os == 'Linux' && steps.whisper-model.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ${{ runner.temp }}/whisper-models
+          curl -fsSL --retry 4 -o ${{ runner.temp }}/whisper-models/ggml-base.en.bin \
+            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+
+      - name: Use the Whisper model in the tests
+        if: runner.os == 'Linux'
+        run: |
+          echo "CASTCORDER_WHISPER_MODEL=${{ runner.temp }}/whisper-models/ggml-base.en.bin" >> "$GITHUB_ENV"
+          echo "CASTCORDER_REQUIRE_WHISPER=1" >> "$GITHUB_ENV"
 
       - name: Format, clippy and tests
         run: task editor:check

@@ -29,20 +29,27 @@
 //! }
 //! ```
 //!
-//! To find ums, say how the show likes its joins, and give each speech track the words said on it,
-//! as a file holding `[{ "text": "Um,", "start": 61.4, "end": 61.7, "confidence": 0.9 }]`:
+//! To find ums, say how the show likes its joins and which Whisper model to listen with, a file
+//! from whisper.cpp under its own name:
 //!
 //! ```json
 //! {
 //!   "tracks": [{ "name": "Ann", "files": [{ "path": "ann.flac" }], "words": "ann.json" }],
+//!   "whisper": { "model": "ggml-large-v3-turbo.bin" },
 //!   "style": { "fade_share": 0.6, "min_fade": 0.15, "max_fade": 1.0, "before_next": 0.1, "pause": 0.8 }
 //! }
 //! ```
+//!
+//! Listening takes a while, so if a track names a `words` file, the words are kept there and used
+//! again next time. It holds `[{ "text": "Um,", "start": 61.4, "end": 61.7, "confidence": 0.9 }]`,
+//! and one made some other way will do too. Whisper keeps ums because its `prompt` has some; give
+//! your own next to `model` if it suits the show better.
 
 use editor_audio::{Placed, Source, Track, render};
 use editor_core::{ClipKind, Cut, CutList, JoinStyle, Span};
 use editor_find::{Hearing, Levels, Reason, Speaker, Word, find_ums};
 use editor_sesx::{Session, write_beside};
+use editor_words::{Listener, PROMPT};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -62,6 +69,14 @@ struct Plan {
     style: Option<JoinStyle>,
     #[serde(default)]
     hearing: Hearing,
+    whisper: Option<PlanWhisper>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanWhisper {
+    model: PathBuf,
+    prompt: Option<String>,
 }
 
 impl Plan {
@@ -102,7 +117,7 @@ struct PlanTrack {
     words: Option<PathBuf>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct PlanWord {
     text: String,
     start: f64,
@@ -235,22 +250,83 @@ fn listen(files: &[PlanFile], base: &Path, rate: u32) -> Result<Levels, Box<dyn 
     Ok(levels)
 }
 
+/// Writes down the words of tracks, loading the model only once it is needed.
+struct Scribe<'a> {
+    base: &'a Path,
+    whisper: Option<PlanWhisper>,
+    listener: Option<Listener>,
+}
+
+impl Scribe<'_> {
+    fn words(&mut self, track: &PlanTrack) -> Result<Vec<PlanWord>, Box<dyn Error>> {
+        let kept = track.words.as_ref().map(|path| self.base.join(path));
+        if let Some(path) = kept.as_ref().filter(|path| path.exists()) {
+            return Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?);
+        }
+        let Some(whisper) = &self.whisper else {
+            return Err(format!(
+                "track {:?} has no words yet, and the plan has no `whisper` to listen with",
+                track.name
+            )
+            .into());
+        };
+        // Better to find out now than after listening for minutes.
+        if let Some(folder) = kept.as_ref().and_then(|path| path.parent())
+            && !folder.as_os_str().is_empty()
+            && !folder.is_dir()
+        {
+            return Err(format!("there is no folder {}", folder.display()).into());
+        }
+        let listener = match &mut self.listener {
+            Some(listener) => listener,
+            none => none.insert(Listener::load(&self.base.join(&whisper.model))?),
+        };
+        let prompt = whisper.prompt.as_deref().unwrap_or(PROMPT);
+        let mut words = Vec::new();
+        for file in &track.files {
+            let mut source = Source::open(&self.base.join(&file.path))?;
+            let rate = f64::from(source.format().rate);
+            let heard = listener.words(&mut source, prompt, |done| {
+                eprint!("\rlistening to {}: {:.0}%", track.name, done * 100.0);
+            })?;
+            eprintln!();
+            words.extend(heard.into_iter().map(|word| PlanWord {
+                start: file.at + word.at.start as f64 / rate,
+                end: file.at + word.at.end as f64 / rate,
+                text: word.text,
+                confidence: word.confidence,
+            }));
+        }
+        words.sort_by(|a, b| a.start.total_cmp(&b.start));
+        if let Some(path) = kept {
+            let file = std::fs::File::create_new(path)?;
+            serde_json::to_writer_pretty(file, &words)?;
+        }
+        Ok(words)
+    }
+}
+
 fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
+    if report.exists() {
+        return Err(format!("{} already exists", report.display()).into());
+    }
     let base = plan.parent().unwrap_or(Path::new(""));
     let plan = Plan::read(plan)?;
     let style = plan
         .style
         .ok_or("the plan does not say what `style` to use")?;
     let rate = plan.rate(base)?;
+    let mut scribe = Scribe {
+        base,
+        whisper: plan.whisper,
+        listener: None,
+    };
     let mut speakers = Vec::new();
     for track in plan.tracks {
         if matches!(track.kind, PlanKind::Music) {
             continue;
         }
-        let words: Vec<PlanWord> = match &track.words {
-            Some(path) => serde_json::from_str(&std::fs::read_to_string(base.join(path))?)?,
-            None => return Err(format!("track {:?} has no `words`", track.name).into()),
-        };
+        let words = scribe.words(&track)?;
         speakers.push(Speaker {
             levels: listen(&track.files, base, rate)?,
             name: track.name,

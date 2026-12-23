@@ -145,3 +145,35 @@ fn f2_ums_are_found_and_the_result_can_be_cut_as_it_is() {
     let edited = hound::WavReader::open(out.join("Ann - edited.wav")).unwrap();
     assert!((f64::from(edited.duration()) / 8000.0 - kept).abs() < 0.001);
 }
+
+#[test]
+fn f1_a_track_without_words_needs_a_model_to_listen_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(dir.path().join("ann.wav"), spec).unwrap();
+    writer.write_sample(0i16).unwrap();
+    writer.finalize().unwrap();
+    let plan = dir.path().join("plan.json");
+    let found = dir.path().join("found.json");
+    let fails_with = |words: &str, whisper: &str| {
+        let track = format!(
+            r#"{{ "name": "Ann", "files": [{{ "path": "ann.wav" }}], "words": "{words}" }}"#
+        );
+        let style = r#"{ "fade_share": 0.6, "min_fade": 0.15, "max_fade": 1.0, "before_next": 0.1, "pause": 0.8 }"#;
+        let text = format!(r#"{{ "tracks": [{track}], "style": {style} {whisper} }}"#);
+        std::fs::write(&plan, text).unwrap();
+        let done = run("find", &[&plan, &found]);
+        assert!(!done.status.success() && !found.exists());
+        assert!(!dir.path().join(words).exists());
+        String::from_utf8(done.stderr).unwrap()
+    };
+    assert!(fails_with("ann.json", "").contains("no `whisper`"));
+    let model = r#", "whisper": { "model": "ggml-none.bin" }"#;
+    assert!(fails_with("ann.json", model).contains("ggml-none.bin"));
+    assert!(fails_with("nowhere/ann.json", model).contains("no folder"));
+}

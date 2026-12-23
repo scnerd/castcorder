@@ -92,6 +92,7 @@ code: no disk, audio, network or clock. The other crates are adapters around it,
 | -------------- | ---------------------------------------------------------------------- |
 | `editor-core`  | Cuts, timeline, suggestions, decisions, style                          |
 | `editor-find`  | Turns ums in a transcript into cuts worth proposing                    |
+| `editor-words` | Has Whisper write down what is said, ums included                      |
 | `editor-audio` | Reads WAV and FLAC, writes edited tracks                               |
 | `editor-sesx`  | Reads an Audition session, writes a cut copy ([format notes](sesx.md)) |
 | `editor-cli`   | Runs the above from a plan file, until there is an app                 |

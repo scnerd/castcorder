@@ -8,11 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+vulkan = ["editor-words/vulkan"]
+metal = ["editor-words/metal"]
+
 [dependencies]
 editor-audio.workspace = true
 editor-core.workspace = true
 editor-find.workspace = true
 editor-sesx.workspace = true
+editor-words.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
