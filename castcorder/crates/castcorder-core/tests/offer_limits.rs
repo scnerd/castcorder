@@ -2,10 +2,13 @@
 //! are bounded before anything is recorded or preallocated (security review,
 //! finding 2).
 
-use castcorder_core::library::{Library, MAX_ENTRIES_PER_DEVICE, MAX_TAKE, MAX_TRACK_BYTES};
+use castcorder_core::library::{
+    Library, MAX_ENTRIES_PER_DEVICE, MAX_TAKE, MAX_TRACK_BYTES, Puller,
+};
 use castcorder_core::sync::SyncConfig;
-use castcorder_port_disk::SimDisk;
+use castcorder_port_disk::{SimDisk, Storage};
 use castcorder_protocol::{SourceId, SourceKind, TakeId, TrackOffer};
+use castcorder_transfer::channel::mem_link;
 
 fn cfg() -> SyncConfig {
     SyncConfig {
@@ -46,11 +49,17 @@ fn an_absurd_size_is_refused_before_anything_is_recorded() {
 }
 
 #[test]
-fn a_track_that_cannot_fit_the_disk_is_refused() {
+fn a_track_that_cannot_fit_the_disk_is_noted_and_nothing_is_allocated_for_it() {
     let (disk, mut lib) = library();
-    disk.set_capacity(1 << 20);
-    assert!(lib.offer("eve", &offer("big", 1, 10 << 20)).is_err());
-    lib.offer("eve", &offer("small", 1, 1000)).unwrap();
+    disk.set_capacity(100 << 20);
+    let (_guest, h) = mem_link(None, None);
+    let mut puller = Puller::new("call-1", "eve", h);
+    let big = offer("big", 1, 10 << 30);
+    puller.offer(&mut lib, &big).unwrap();
+    puller.poll(&mut lib, false).unwrap();
+    assert_eq!(puller.without_room().collect::<Vec<_>>(), [&big]);
+    let files = lib.take_dir(TakeId(1)).unwrap().list().unwrap();
+    assert_eq!(files, ["manifest.jsonl"]);
 }
 
 #[test]

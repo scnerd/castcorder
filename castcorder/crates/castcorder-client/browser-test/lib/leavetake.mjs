@@ -20,6 +20,14 @@ export async function leaveTakeChecks() {
   await P.click('#take-start');
   await waitFor(async () => (await text(P, '#track-rollup').catch(() => '')) === '3 of 3 recording', 'all three record', 20000);
 
+  // A guest sees that the others record too, not only the host (a tile with
+  // no chip beside ones that say Recording looks left out of the take).
+  const seen = await waitFor(async () => {
+    const t = await G.locator('#remote .tile .tile-track:not([hidden])').allInnerTexts();
+    return t.length === 2 && t.every((s) => s.trim() === 'Recording');
+  }, 'the guest sees both others record', 8000).catch(() => false);
+  check(seen, 'a guest sees "Recording" on the host\x27s and the other guest\x27s tile');
+
   // A guest's reload mid-take asks first (staying: the call goes on).
   let asked = false;
   G.once('dialog', async (d) => { asked = d.type() === 'beforeunload'; await d.dismiss(); });
@@ -66,4 +74,15 @@ export async function leaveTakeChecks() {
   await P.click('#leave-stop');
   await P.waitForSelector('#left-call', { state: 'visible', timeout: 10000 });
   check(await idle(), 'Stop and leave stops the take, then leaves');
+
+  // The link opened twice in one browser: the second lobby says so before it
+  // adds the person again, and stops once the first tab has left.
+  const again = await G.context().newPage();
+  await again.goto(G.url());
+  const said = await waitFor(async () => again.isVisible('#lobby-other-tab'), 'the second tab says so', 10000).catch(() => false);
+  check(said && await again.isEnabled('#join'), 'a second tab says this browser is in the call already, and can still join');
+  check(!(await P.isVisible('#lobby-other-tab')), 'a browser that is not in the call is not told so');
+  await G.click('#leave');
+  const gone = await waitFor(async () => !(await again.isVisible('#lobby-other-tab')), 'the notice goes', 12000).catch(() => false);
+  check(said && gone, 'the notice goes once the other tab left');
 }

@@ -42,6 +42,22 @@ pub fn spill_text(recording: bool) -> (&'static str, &'static str) {
     )
 }
 
+/// The banner's two parts for a device with no room left: `now` while what it
+/// records is not saved, `recording` while the take goes on.
+pub fn storage_text(now: bool, recording: bool) -> (&'static str, &'static str) {
+    if now && recording {
+        (
+            "This device is out of storage: your recording is not being saved.",
+            " Free up some space on it, and saving goes on by itself. Tell the host, so the part that is missing can be said again.",
+        )
+    } else {
+        (
+            "This device ran out of storage during the take.",
+            " Part of your recording is missing. What was saved before that is kept and sent to the host. Free up some space before the next take.",
+        )
+    }
+}
+
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -52,6 +68,15 @@ fn capital(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_device_is_said_while_it_lasts_and_after() {
+        assert!(storage_text(true, true).0.contains("is not being saved"));
+        for (now, recording) in [(false, true), (false, false), (true, false)] {
+            let (head, more) = storage_text(now, recording);
+            assert!(head.contains("ran out of storage") && more.contains("is missing"));
+        }
+    }
 
     #[test]
     fn the_silent_words_name_the_microphone() {

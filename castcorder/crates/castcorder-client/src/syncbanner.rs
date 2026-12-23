@@ -88,7 +88,10 @@ pub fn others(state: &TracksState, me: &str, take: Option<u32>) -> Vec<Owed> {
         for tr in &t.tracks {
             let owed = matches!(
                 tr.state,
-                TrackState::Pending | TrackState::Receiving { .. } | TrackState::Offline
+                TrackState::Pending
+                    | TrackState::Receiving { .. }
+                    | TrackState::Offline
+                    | TrackState::NoRoom
             );
             // Nor an original whose copy is here: the take can be edited.
             if !owed || tr.participant == me || crate::takes::copy_is_here(t, tr) {

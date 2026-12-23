@@ -16,6 +16,8 @@ pub enum Saved {
     /// Finished and not all on the host, and the device is not connected: it
     /// goes on once they are back.
     Offline,
+    /// Finished and not all on the host, whose disk has no room for it.
+    NoRoom,
     /// Every track is on the host, verified.
     Saved,
 }
@@ -28,6 +30,7 @@ impl Saved {
             Saved::Waiting => "waiting",
             Saved::Sending(_) => "sending",
             Saved::Offline => "offline",
+            Saved::NoRoom => "no-room",
             Saved::Saved => "saved",
         }
     }
@@ -39,6 +42,7 @@ impl Saved {
             Saved::Waiting => "waiting to send".into(),
             Saved::Sending(p) => format!("sending {p}%"),
             Saved::Offline => "device offline".into(),
+            Saved::NoRoom => "no room on the host's disk".into(),
             Saved::Saved => "saved".into(),
         }
     }
@@ -46,7 +50,7 @@ impl Saved {
     /// How far along, 0 to 100 (for a bar).
     pub fn percent(self) -> u8 {
         match self {
-            Saved::Recording | Saved::Waiting | Saved::Offline => 0,
+            Saved::Recording | Saved::Waiting | Saved::Offline | Saved::NoRoom => 0,
             Saved::Sending(p) => p,
             Saved::Saved => 100,
         }
@@ -56,13 +60,14 @@ impl Saved {
 fn track_percent(s: TrackState) -> Option<u8> {
     match s {
         TrackState::Recording => None,
-        TrackState::Pending | TrackState::Offline => Some(0),
+        TrackState::Pending | TrackState::Offline | TrackState::NoRoom => Some(0),
         TrackState::Receiving { percent } => Some(percent.min(99)),
         TrackState::Verified | TrackState::Aligned => Some(100),
     }
 }
 
-/// Where a set of tracks stands together: recording while any records,
+/// Where a set of tracks stands together: recording while any records, without
+/// room while the host's disk has none for one of them,
 /// offline while any waits for a device that is not connected, saved once
 /// every one is here, otherwise sending (the mean of how far each is)
 /// or waiting while none has started. No tracks yet counts as waiting.
@@ -72,11 +77,13 @@ pub fn state_of<'a>(states: impl IntoIterator<Item = &'a TrackState>) -> Saved {
     let mut done = true;
     let mut started = false;
     let mut offline = false;
+    let mut no_room = false;
     for s in states {
         let Some(p) = track_percent(*s) else {
             return Saved::Recording;
         };
         offline |= *s == TrackState::Offline;
+        no_room |= *s == TrackState::NoRoom;
         n += 1;
         sum += u32::from(p);
         done &= p == 100;
@@ -84,6 +91,8 @@ pub fn state_of<'a>(states: impl IntoIterator<Item = &'a TrackState>) -> Saved {
     }
     if n == 0 {
         Saved::Waiting
+    } else if no_room {
+        Saved::NoRoom
     } else if offline {
         Saved::Offline
     } else if done {
@@ -170,6 +179,9 @@ pub fn clock(secs: u32) -> String {
 pub fn line(t: &TakeTracks) -> String {
     let state = state(t);
     let words = match state {
+        Saved::Saved if t.tracks.iter().any(|tr| tr.state == TrackState::NoRoom) => {
+            "ready to edit, no room on the host's disk for the originals".into()
+        }
         Saved::Saved if t.tracks.iter().any(|tr| copy_is_here(t, tr)) => {
             "ready to edit, originals still arriving".into()
         }
@@ -211,6 +223,9 @@ pub fn toast(take: u32, state: Saved, everyone: bool) -> String {
         Saved::Saved => format!("Take {take} saved"),
         Saved::Offline => {
             format!("Take {take} stopped \u{b7} some recordings wait for a device that is offline")
+        }
+        Saved::NoRoom => {
+            format!("Take {take} stopped \u{b7} the host's disk has no room for every recording")
         }
         _ if everyone => format!("Take {take} stopped \u{b7} saving everyone's tracks"),
         _ => format!("Take {take} stopped \u{b7} sending your tracks to the host"),

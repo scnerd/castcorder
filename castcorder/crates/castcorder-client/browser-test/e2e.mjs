@@ -123,6 +123,7 @@ import { spillChecks } from './lib/spill.mjs';
 import { endCallChecks } from './lib/endcall.mjs';
 import { markChecks } from './lib/marks.mjs';
 import { silentMicChecks } from './lib/silentmic.mjs';
+import { storageFullChecks } from './lib/storagefull.mjs';
 import { formsChecks } from './lib/forms.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
@@ -425,6 +426,7 @@ try {
   if (FULL && want('endcall')) await section(endCallChecks);
   if (FULL && want('marks')) await section(markChecks);
   if (FULL && want('silentmic')) await section(silentMicChecks);
+  if (FULL && want('storagefull')) await section(storageFullChecks);
   if (FULL && want('forms')) await section(formsChecks);
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);
   // Every mode: in fallback the backups take the AudioWorklet path too.

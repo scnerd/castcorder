@@ -160,7 +160,8 @@ pub enum Request {
     /// mid-take (the track continues in a new segment when it returns), or it
     /// cannot be recorded at all here. Sent when each happens and again after
     /// every join while the take records. The host shares each participant's
-    /// state with producers and with the device itself ([`Event::Recorders`]).
+    /// state with producers and with the device itself, and that it records with
+    /// everyone ([`Event::Recorders`]).
     /// Never blocks the take. Answered with [`Response::Done`].
     SourceAck(SourceAck),
     /// Offer a finished track recorded in a given call of this host (as
@@ -438,6 +439,9 @@ pub enum SourceState {
     /// speakers; [`SourceState::Recording`] again with headphones on
     /// (appended).
     Spill,
+    /// Its device has no room left: what it hears now is not saved;
+    /// [`SourceState::Recording`] again once there is room (appended).
+    NotSaved,
 }
 
 /// One participant's recording, as the track chip on their tile shows it.
@@ -478,6 +482,9 @@ pub enum RecorderState {
     /// It records, but a microphone of it picks up the others from the
     /// speakers (appended).
     Spill,
+    /// Its device has no room left, so what a microphone of it hears now is
+    /// not saved (appended).
+    NotSaved,
 }
 
 /// One source of one device that cannot be recorded as the recording profile
@@ -756,8 +763,9 @@ pub enum Event {
         level: u8,
     },
     /// Each participant's recording, from their devices' source acks
-    /// ([`Request::SourceAck`]): every participant to producers, only its own
-    /// to anyone else. Sent whenever it changes for the receiver.
+    /// ([`Request::SourceAck`]): every participant to producers; to anyone
+    /// else its own, the host machine's, and that the others record (not what
+    /// is wrong with their recording). Sent whenever it changes for the receiver.
     Recorders(Vec<Recorder>),
     /// Which call of which room this connection is in: right after joining
     /// and whenever a producer moves the call to another one. A device keeps
@@ -931,6 +939,9 @@ pub enum TrackState {
     /// when the device is back (appended). With no file name, the device
     /// dropped out while the take recorded and never offered its track.
     Offline,
+    /// Offered, and the host's disk has no room for it: it waits on its
+    /// device until there is (appended).
+    NoRoom,
 }
 
 /// One track of a take, as producers see it.
@@ -1799,6 +1810,7 @@ mod tests {
         assert_eq!(encode(&SourceState::Silent), vec![3]);
         assert_eq!(encode(&SourceState::Clipping), vec![4]);
         assert_eq!(encode(&SourceState::Spill), vec![5]);
+        assert_eq!(encode(&SourceState::NotSaved), vec![6]);
         assert_eq!(
             encode(&Request::SourceAck(SourceAck {
                 take: TakeId(2),
@@ -1839,6 +1851,7 @@ mod tests {
         assert_eq!(encode(&RecorderState::Silent), vec![5]);
         assert_eq!(encode(&RecorderState::Clipping), vec![6]);
         assert_eq!(encode(&RecorderState::Spill), vec![7]);
+        assert_eq!(encode(&RecorderState::NotSaved), vec![8]);
         assert_eq!(
             encode(&Event::Recorders(vec![Recorder {
                 participant: ParticipantId(3),

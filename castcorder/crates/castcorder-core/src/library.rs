@@ -663,7 +663,6 @@ impl<S: Storage> Library<S> {
         if offer.take.0 > MAX_TAKE {
             return Err(invalid(format!("take {} is out of range", offer.take.0)));
         }
-        let free = self.dir.free_space().ok();
         let t = self.take(offer.take)?;
         let key = (offer.device.clone(), offer.name.clone());
         if let Some(e) = t.entries.get(&key) {
@@ -676,11 +675,6 @@ impl<S: Storage> Library<S> {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "track offered again with different contents",
-            ));
-        }
-        if free.is_some_and(|f| offer.size > f) {
-            return Err(invalid(
-                "the host does not have room for a track that size".into(),
             ));
         }
         if t.entries.keys().filter(|(d, _)| *d == offer.device).count() >= MAX_ENTRIES_PER_DEVICE {
@@ -847,6 +841,19 @@ impl<S: Storage> Library<S> {
         let mut v: Vec<ManifestEntry> = self.take(take)?.entries.values().cloned().collect();
         v.sort_by(|a, b| a.file.cmp(&b.file));
         Ok(v)
+    }
+
+    /// How many bytes of an offered track are still to be written here, as far
+    /// as its partial file's length says (it is written front to back).
+    fn bytes_missing(&mut self, entry: &ManifestEntry) -> io::Result<u64> {
+        let dir = self.take_dir(entry.offer.take)?;
+        let partial = partial_name(&entry.file);
+        let here = if dir.exists(&partial)? {
+            dir.open(&partial)?.len()?
+        } else {
+            0
+        };
+        Ok(entry.offer.size.saturating_sub(here))
     }
 
     /// Open (or resume) receiving an offered, unverified track into its
@@ -1072,6 +1079,19 @@ pub struct Puller<S: Storage, C: MessageChannel> {
     broken: bool,
     /// Whether video may be requested (see [`Puller::set_video_allowed`]).
     video_allowed: bool,
+    /// Queued items the host's disk has no room for, and how much was free
+    /// when that was seen: tried again once there is more.
+    no_room: BTreeMap<QueueKey, u64>,
+}
+
+/// Room a transfer leaves on the host's disk, for everything else that is
+/// written there (the take being recorded, manifests, logs).
+const KEEP_FREE: u64 = 16 << 20;
+/// How much more must be free before an item without room is tried again.
+const MORE_ROOM: u64 = 1 << 20;
+
+fn is_full(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::StorageFull
 }
 
 impl<S: Storage, C: MessageChannel> Puller<S, C> {
@@ -1090,6 +1110,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             closed: false,
             broken: false,
             video_allowed: true,
+            no_room: BTreeMap::new(),
         }
     }
 
@@ -1104,6 +1125,38 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
 
     fn held(&self, offer: &TrackOffer) -> bool {
         !self.video_allowed && offer.kind == SourceKind::Video
+    }
+
+    /// Whether a queued item may not be asked for now: held video, or no room
+    /// on the host's disk.
+    fn waits(&self, key: &QueueKey, offer: &TrackOffer) -> bool {
+        self.held(offer) || self.no_room.contains_key(key)
+    }
+
+    /// The items the host's disk has no room for. They stay with the guest,
+    /// and are asked for by themselves once there is room.
+    pub fn without_room(&self) -> impl Iterator<Item = &TrackOffer> {
+        self.no_room.keys().filter_map(|k| self.queue.get(k))
+    }
+
+    /// Queue `offer` as one there is no room for.
+    fn no_room_for<L: Libraries<S>>(&mut self, libs: &mut L, key: QueueKey, offer: TrackOffer) {
+        let free = library_of(libs, key.6.as_deref())
+            .and_then(|l| l.free_space())
+            .unwrap_or(0);
+        warn!(call = %self.call, device = %offer.device, take = offer.take.0, track = %offer.name,
+            size = offer.size, free, "no room on this disk for the track; it waits on its device until there is");
+        self.no_room.insert(key.clone(), free);
+        self.queue.insert(key, offer);
+    }
+
+    /// Items without room may be tried again once more is free.
+    fn look_for_room<L: Libraries<S>>(&mut self, libs: &mut L) {
+        self.no_room.retain(|k, before| {
+            library_of(libs, k.6.as_deref())
+                .and_then(|l| l.free_space())
+                .is_ok_and(|free| free < before.saturating_add(MORE_ROOM))
+        });
     }
 
     /// Video tracks waiting only for [`set_video_allowed`](Self::set_video_allowed):
@@ -1198,6 +1251,8 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
     /// from here, whatever of it is queued, under way or just done.
     pub fn moved(&mut self, key: &str, call: impl Into<String>) {
         self.call = call.into();
+        // Looked at afresh under their new keys.
+        self.no_room.clear();
         let keyed = |mut k: QueueKey| {
             k.6.get_or_insert_with(|| key.to_string());
             k
@@ -1229,10 +1284,11 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
     }
 
     /// Whether nothing is queued or in progress.
-    /// Video held back by [`set_video_allowed`](Self::set_video_allowed) is not
-    /// something to do: a puller with only that left is idle.
+    /// Video held back by [`set_video_allowed`](Self::set_video_allowed), and
+    /// what the disk has no room for, is not something to do: a puller with
+    /// only that left is idle.
     pub fn is_idle(&self) -> bool {
-        self.queue.values().all(|o| self.held(o))
+        self.queue.iter().all(|(k, o)| self.waits(k, o))
             && self
                 .current
                 .as_ref()
@@ -1281,7 +1337,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
         while let Some(next) = self
             .queue
             .iter()
-            .find(|(_, o)| !self.held(o))
+            .find(|(k, o)| !self.waits(k, o))
             .map(|(k, _)| k.clone())
         {
             let Some(offer) = self.queue.remove(&next) else {
@@ -1303,7 +1359,21 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
                     .push_back((entry.offer.root, entry.offer.name.clone()));
                 continue;
             }
-            let receiver = lib.open_receiver(take, &offer.device, &offer.name)?;
+            // Its size is a guest's word: checked against the disk before
+            // anything is opened or sized by it.
+            let need = lib.bytes_missing(&entry)?.saturating_add(KEEP_FREE);
+            if lib.free_space().is_ok_and(|free| need > free) {
+                self.no_room_for(libs, key, offer);
+                continue;
+            }
+            let receiver = match lib.open_receiver(take, &offer.device, &offer.name) {
+                Ok(r) => r,
+                Err(e) if is_full(&e) => {
+                    self.no_room_for(libs, key, offer);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let have = receiver.units_have();
             let total = receiver.geometry().n_units();
             if have > 0 {
@@ -1329,11 +1399,28 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
 
     /// Move everything that can move now. While `recording`, no new requests go
     /// out (data already requested is still taken). Returns whether anything
-    /// happened. Disk errors are returned; channel errors close the puller.
+    /// happened. Disk errors are returned, but for a full disk, which only
+    /// makes the track wait for room; channel errors close the puller.
     pub fn poll<L: Libraries<S>>(&mut self, libs: &mut L, recording: bool) -> io::Result<bool> {
         if self.closed || self.broken {
             return Ok(false);
         }
+        self.look_for_room(libs);
+        match self.advance(libs, recording) {
+            Err(e) if is_full(&e) => {
+                // Something else filled the disk meanwhile. What the journal
+                // has of the track stays, and it resumes from there.
+                if let Some(mut c) = self.current.take() {
+                    let _ = c.receiver.on_disconnect();
+                    self.no_room_for(libs, c.key.clone(), c.entry.offer.clone());
+                }
+                Ok(true)
+            }
+            r => r,
+        }
+    }
+
+    fn advance<L: Libraries<S>>(&mut self, libs: &mut L, recording: bool) -> io::Result<bool> {
         let mut progress = false;
         while let Some((root, item)) = self.done.front().cloned() {
             let msg = Msg::Done {
@@ -1361,7 +1448,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             && self
                 .queue
                 .iter()
-                .find(|(_, o)| !self.held(o))
+                .find(|(k, o)| !self.waits(k, o))
                 .is_some_and(|(k, _)| *k < c.key)
         {
             self.park_current(libs)?;

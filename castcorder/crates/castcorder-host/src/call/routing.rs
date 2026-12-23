@@ -282,6 +282,8 @@ impl Incoming {
     pub const HELD: &'static str = "held";
     /// Its device is not connected to this host.
     pub const OFFLINE: &'static str = "offline";
+    /// `state`: this disk has no room for it; it comes once there is.
+    pub const NO_ROOM: &'static str = "no-room";
 }
 
 /// What the call thread knows of transfers now, for the home: each track
@@ -295,6 +297,8 @@ pub struct LiveSync {
     pub connected: BTreeSet<String>,
     /// A take is recording: nothing is asked for until it stops.
     pub recording: bool,
+    /// (device, offered name) of what this disk has no room for.
+    pub no_room: BTreeSet<(String, String)>,
 }
 
 /// Every track a call folder still expects (offered and not verified, or
@@ -350,6 +354,7 @@ pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Inc
                     let p = (u.have * 100 / u.total.max(1)).min(99) as u8;
                     let state = match live.connected.contains(&o.device) {
                         true if live.recording => Incoming::HELD,
+                        true if live.no_room.contains(&key) => Incoming::NO_ROOM,
                         true => Incoming::QUEUED,
                         false => Incoming::OFFLINE,
                     };
@@ -936,6 +941,8 @@ impl<C: Clock + Clone> Call<C> {
             if let Some(d) = device {
                 live.connected.insert(d.to_string());
             }
+            live.no_room
+                .extend(p.without_room().map(|o| (o.device.clone(), o.name.clone())));
             if let Some((e, have, total)) = p.receiving() {
                 let pct = (have * 100 / total.max(1)).min(99) as u8;
                 live.receiving
@@ -1277,6 +1284,14 @@ mod tests {
         };
         assert_eq!(state("David"), (40, Incoming::RECEIVING));
         assert_eq!(state("greg"), (0, Incoming::QUEUED));
+
+        // This disk has no room for Greg's.
+        let greg = ("dev-greg".to_string(), "take0001-mic".to_string());
+        live.no_room.insert(greg);
+        let now = incoming_in_call(&dir, "2026-12-16", &live);
+        let t = now.iter().find(|t| t.participant == "greg").unwrap();
+        assert_eq!(t.state, Incoming::NO_ROOM);
+        live.no_room.clear();
 
         // A take records: neither moves until it stops.
         live.recording = true;

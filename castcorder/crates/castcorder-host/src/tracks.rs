@@ -63,6 +63,8 @@ pub struct Now<'a> {
     /// Who recorded the take, is connected and has not offered a track yet:
     /// the device is still finishing its files.
     pub finishing: &'a [String],
+    /// (device, offered name) of what this disk has no room for.
+    pub no_room: Option<&'a BTreeSet<(String, String)>>,
 }
 
 /// One take's tracks. Whoever is recording it gets a `Recording` row beside
@@ -101,7 +103,14 @@ pub fn take_tracks(
                     percent: (r.have.min(r.total) * 100 / r.total.max(1)).min(99) as u8,
                 }
             } else if now.connected.contains(&o.device) {
-                TrackState::Pending
+                let no_room = now
+                    .no_room
+                    .is_some_and(|n| n.contains(&(o.device.clone(), o.name.clone())));
+                if no_room {
+                    TrackState::NoRoom
+                } else {
+                    TrackState::Pending
+                }
             } else {
                 TrackState::Offline
             };
@@ -347,6 +356,22 @@ mod tests {
                 ("B:".into(), TrackState::Recording),
             ]
         );
+    }
+
+    #[test]
+    fn a_track_this_disk_has_no_room_for_says_so_while_its_device_is_here() {
+        let entries = vec![entry("B", "b-mic", SourceKind::Audio, "wav", false)];
+        let no_room: BTreeSet<_> = [("dev-B".to_string(), "b-mic".to_string())].into();
+        let state = |connected: &[String]| {
+            let now = Now {
+                connected,
+                no_room: Some(&no_room),
+                ..Now::default()
+            };
+            take_tracks(TakeId(1), &entries, now, None).tracks[0].state
+        };
+        assert_eq!(state(&all()), TrackState::NoRoom);
+        assert_eq!(state(&[]), TrackState::Offline);
     }
 
     #[test]
