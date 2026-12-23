@@ -403,6 +403,10 @@ pub enum SourceState {
     /// switch, for one); [`SourceState::Recording`] again once it does
     /// (appended).
     Silent,
+    /// It records, but keeps reaching full scale, where sound is cut off
+    /// and distorts; [`SourceState::Recording`] again once it stopped
+    /// (appended).
+    Clipping,
 }
 
 /// One participant's recording, as the track chip on their tile shows it.
@@ -437,6 +441,9 @@ pub enum RecorderState {
     Unavailable,
     /// It records, but a microphone of it gives no sound at all (appended).
     Silent,
+    /// It records, but a microphone of it is too loud and distorts
+    /// (appended).
+    Clipping,
 }
 
 /// One source of one device that cannot be recorded as the recording profile
@@ -1706,6 +1713,7 @@ mod tests {
         assert_eq!(encode(&SourceState::Lost), vec![1]);
         assert_eq!(encode(&SourceState::Unavailable), vec![2]);
         assert_eq!(encode(&SourceState::Silent), vec![3]);
+        assert_eq!(encode(&SourceState::Clipping), vec![4]);
         assert_eq!(
             encode(&Request::SourceAck(SourceAck {
                 take: TakeId(2),
@@ -1744,6 +1752,7 @@ mod tests {
         assert_eq!(encode(&RecorderState::MicLost), vec![3]);
         assert_eq!(encode(&RecorderState::Unavailable), vec![4]);
         assert_eq!(encode(&RecorderState::Silent), vec![5]);
+        assert_eq!(encode(&RecorderState::Clipping), vec![6]);
         assert_eq!(
             encode(&Event::Recorders(vec![Recorder {
                 participant: ParticipantId(3),

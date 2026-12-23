@@ -45,6 +45,16 @@ export async function silentMicChecks() {
   await G.evaluate(() => window.__micGain(0.3));
   const clear = await waitFor(async () => !(await banner(G)) && (await rollup()) === '2 of 2 recording', 'sound clears it', 15000).catch(() => false);
   check(clear, 'once it gives sound, both notes go: ' + await rollup());
+
+  // Turned up until it is cut off: the same places say so.
+  await G.evaluate(() => window.__micGain(3));
+  const loud = (p) => p.locator('#loud-mic').innerText({ timeout: 300 }).catch(() => '');
+  const hot = await waitFor(async () => /too loud/.test(await loud(G)) && (await rollup()) === '2 of 2 recording, 1 too loud', 'too loud is told', 15000).catch(() => false);
+  check(hot, 'a microphone that distorts is told to its guest and the producer: ' + await loud(G) + ' / ' + await rollup());
+  check((await P.locator('.tile-track[data-state="clipping"]').innerText().catch(() => '')).includes('Too loud'), 'on that guest\x27s tile');
+  await G.evaluate(() => window.__micGain(0.3));
+  const calm = await waitFor(async () => !(await loud(G)) && (await rollup()) === '2 of 2 recording', 'turning it down clears it', 35000).catch(() => false);
+  check(calm, 'turned down, both notes go: ' + await rollup());
   await G.click('#devices');
   await waitFor(async () => Number(await G.getAttribute('#dev-recorded [data-source="mic"] [role="meter"]', 'aria-valuenow')) > 50, 'its meter moves', 5000);
   check(true, 'the Devices dialog shows the level of what is recorded');

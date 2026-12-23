@@ -969,7 +969,10 @@ impl<C: Clock + Clone> Call<C> {
         if self.recorders.ack(id.0, &ack) {
             self.recorders_dirty = true;
             if ack.kind == SourceKind::Audio
-                && matches!(ack.state, SourceState::Recording | SourceState::Silent)
+                && matches!(
+                    ack.state,
+                    SourceState::Recording | SourceState::Silent | SourceState::Clipping
+                )
             {
                 self.expect_from(id, ack.take);
             }

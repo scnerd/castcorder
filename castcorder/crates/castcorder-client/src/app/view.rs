@@ -1052,6 +1052,7 @@ fn Call(ui: Ui) -> impl IntoView {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
                     <devices::SilentMic ui=ui/>
+                    <devices::LoudMic ui=ui/>
                     <recordings::SyncBanner ui=ui/>
                     <recordings::TakeToast ui=ui/>
                     <div class="stage">

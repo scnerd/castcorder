@@ -42,6 +42,7 @@ use castcorder_protocol::{
 use super::lifecycle::producer_request;
 
 use super::*;
+use crate::clipping::Clipping;
 use crate::session::source_track_name;
 use crate::silence::Silence;
 
@@ -123,6 +124,11 @@ pub(super) struct DeviceUi {
     silent: RwSignal<Vec<String>>,
     /// The banner about them was dismissed (until that list changes).
     silent_dismissed: RwSignal<bool>,
+    /// The recorded microphones that are too loud, by source.
+    loud: RwSignal<Vec<String>>,
+    /// The banner about them was dismissed (until a microphone changes: it
+    /// comes and goes with how loud people talk).
+    loud_dismissed: RwSignal<bool>,
 }
 
 impl DeviceUi {
@@ -141,6 +147,8 @@ impl DeviceUi {
             levels: RwSignal::new(BTreeMap::new()),
             silent: RwSignal::new(Vec::new()),
             silent_dismissed: RwSignal::new(false),
+            loud: RwSignal::new(Vec::new()),
+            loud_dismissed: RwSignal::new(false),
             status: RwSignal::new(String::new()),
         }
     }
@@ -464,7 +472,7 @@ async fn switch_mic(ui: Ui, epoch: u32) {
     put_mic_on_sender();
     apply_mute(ui);
     d.live_mic.set(label.clone());
-    forget_silence(ui, "mic");
+    forget_sound(ui, "mic");
     start_capture(ui, raw, epoch).await;
     if stale(epoch) {
         return;
@@ -562,36 +570,50 @@ thread_local! {
     static BACKUPS: RefCell<Vec<Backup>> = const { RefCell::new(Vec::new()) };
     /// The latest clock exchanges, replayed to a new backup worker.
     static CLOCK: RefCell<VecDeque<JsValue>> = const { RefCell::new(VecDeque::new()) };
-    /// How long each open microphone, by source, has given no sound.
-    static SILENCE: RefCell<BTreeMap<String, Silence>> = const { RefCell::new(BTreeMap::new()) };
+    /// Whether each open microphone, by source, gives no sound or too much.
+    static SOUND: RefCell<BTreeMap<String, Sound>> = const { RefCell::new(BTreeMap::new()) };
     /// The Devices dialog's signals, for the rows (set at init).
     static ROWS: Cell<Option<RwSignal<Vec<BackupRow>>>> = const { Cell::new(None) };
 }
 
+/// What one open microphone gives.
+#[derive(Default)]
+struct Sound {
+    silence: Silence,
+    clipping: Clipping,
+}
+
 /// A level from one recorded microphone (`mic` is the live one): its meter
-/// in the Devices dialog, and whether it gives any sound at all. A change is
+/// in the Devices dialog, and whether it gives no sound or too much. A change is
 /// told here, and during a take to the producers through the host.
 pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
     ui.devices.levels.update(|l| {
         l.insert(source.to_string(), peak);
     });
-    let changed = SILENCE.with(|s| {
+    let now = js_sys::Date::now();
+    let (silent, loud) = SOUND.with(|s| {
         let mut s = s.borrow_mut();
         if !s.contains_key(source) {
-            s.insert(source.to_string(), Silence::default());
+            s.insert(source.to_string(), Sound::default());
         }
-        s.get_mut(source)
-            .and_then(|x| x.push(peak, js_sys::Date::now()))
+        s.get_mut(source).map_or((None, None), |x| {
+            (x.silence.push(peak, now), x.clipping.push(peak, now))
+        })
     });
-    let Some(silent) = changed else {
-        return;
-    };
-    if silent {
-        warn!(source, "a microphone gives no sound");
-    } else {
-        info!(source, "a silent microphone gives sound");
+    match silent {
+        Some(true) => warn!(source, "a microphone gives no sound"),
+        Some(false) => info!(source, "a silent microphone gives sound"),
+        None => {}
     }
-    silence_changed(ui);
+    match loud {
+        Some(true) => warn!(source, "a microphone is too loud"),
+        Some(false) => info!(source, "a microphone is no longer too loud"),
+        None => {}
+    }
+    if silent.is_none() && loud.is_none() {
+        return;
+    }
+    sound_changed(ui);
     let take = if source == "mic" {
         with_engine(|e| e.recording)
     } else {
@@ -602,33 +624,41 @@ pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
     }
 }
 
-/// How a microphone that records stands: silent, or giving sound.
+/// How a microphone that records stands: silent, too loud, or fine.
 pub(super) fn mic_state(source: &str) -> SourceState {
-    if SILENCE.with(|s| s.borrow().get(source).is_some_and(Silence::is_silent)) {
-        SourceState::Silent
-    } else {
-        SourceState::Recording
-    }
+    SOUND.with(|s| match s.borrow().get(source) {
+        Some(x) if x.silence.is_silent() => SourceState::Silent,
+        Some(x) if x.clipping.is_loud() => SourceState::Clipping,
+        _ => SourceState::Recording,
+    })
 }
 
-/// `source` was opened anew or is gone: its silence is measured afresh.
-fn forget_silence(ui: Ui, source: &str) {
-    SILENCE.with(|s| s.borrow_mut().remove(source));
+/// `source` was opened anew or is gone: its sound is measured afresh.
+fn forget_sound(ui: Ui, source: &str) {
+    SOUND.with(|s| s.borrow_mut().remove(source));
+    ui.devices.loud_dismissed.set(false);
     ui.devices.levels.update(|l| {
         l.remove(source);
     });
-    silence_changed(ui);
+    sound_changed(ui);
 }
 
-/// Tell the banner which microphones are silent now.
-fn silence_changed(ui: Ui) {
-    let silent: Vec<String> = SILENCE.with(|s| {
-        s.borrow()
-            .iter()
-            .filter(|(_, x)| x.is_silent())
-            .map(|(k, _)| k.clone())
-            .collect()
-    });
+/// Tell the banners which microphones are silent or too loud now.
+fn sound_changed(ui: Ui) {
+    let which = |is: fn(&Sound) -> bool| -> Vec<String> {
+        SOUND.with(|s| {
+            s.borrow()
+                .iter()
+                .filter(|(_, x)| is(x))
+                .map(|(k, _)| k.clone())
+                .collect()
+        })
+    };
+    let loud = which(|x| x.clipping.is_loud());
+    if loud != ui.devices.loud.get_untracked() {
+        ui.devices.loud.set(loud);
+    }
+    let silent = which(|x| x.silence.is_silent());
     if silent != ui.devices.silent.get_untracked() {
         ui.devices.silent.set(silent);
         ui.devices.silent_dismissed.set(false);
@@ -644,27 +674,7 @@ pub(super) fn SilentMic(ui: Ui) -> impl IntoView {
         if d.silent_dismissed.get() {
             return None;
         }
-        let labels: Vec<String> = d
-            .silent
-            .get()
-            .iter()
-            .map(|s| {
-                let label = if s == "mic" {
-                    d.live_mic.get()
-                } else {
-                    let rows = d.backups.get();
-                    rows.iter()
-                        .find(|r| &r.source == s)
-                        .map(|r| r.label.clone())
-                        .unwrap_or_default()
-                };
-                if label.is_empty() {
-                    "your microphone".to_string()
-                } else {
-                    label
-                }
-            })
-            .collect();
+        let labels = mic_names(d, &d.silent.get());
         crate::silence::text(&labels, ui.take_started_us.get().is_some())
     };
     move || {
@@ -677,6 +687,48 @@ pub(super) fn SilentMic(ui: Ui) -> impl IntoView {
                 <button id="silent-mic-dismiss" class="btn" on:click=move |_| d.silent_dismissed.set(true)>"Dismiss"</button></div>
         })
     }
+}
+
+/// The banner for a microphone that is too loud: whoever talks into it hears
+/// nothing wrong, and by the time an editor does it cannot be repaired.
+#[component]
+pub(super) fn LoudMic(ui: Ui) -> impl IntoView {
+    let d = ui.devices;
+    let shown = move || {
+        (!d.loud_dismissed.get())
+            .then(|| crate::clipping::text(&mic_names(d, &d.loud.get())))
+            .flatten()
+    };
+    move || {
+        shown().map(|(head, more)| view! {
+            <div id="loud-mic" class="banner" role="alert"><super::view::Icon name="alert" small=true/>
+                <span><strong>{head}</strong>{more}</span>
+                <button id="loud-mic-dismiss" class="btn" on:click=move |_| d.loud_dismissed.set(true)>"Dismiss"</button></div>
+        })
+    }
+}
+
+/// The names of the open microphones `sources`, as people know them.
+fn mic_names(d: DeviceUi, sources: &[String]) -> Vec<String> {
+    sources
+        .iter()
+        .map(|s| {
+            let label = if s == "mic" {
+                d.live_mic.get()
+            } else {
+                let rows = d.backups.get();
+                rows.iter()
+                    .find(|r| &r.source == s)
+                    .map(|r| r.label.clone())
+                    .unwrap_or_default()
+            };
+            if label.is_empty() {
+                "your microphone".to_string()
+            } else {
+                label
+            }
+        })
+        .collect()
 }
 
 /// One recorded microphone's level in the Devices dialog.
@@ -1083,7 +1135,7 @@ fn remove_backup(ui: Ui, source: &str) {
 }
 
 fn finish_remove(ui: Ui, source: &str) {
-    forget_silence(ui, source);
+    forget_sound(ui, source);
     let gone = BACKUPS.with(|b| {
         let mut b = b.borrow_mut();
         let i = b.iter().position(|x| x.source == source)?;
@@ -1117,9 +1169,10 @@ pub(super) fn leave_backups(ui: Ui) {
             w.terminate();
         }
     }
-    SILENCE.with(|s| s.borrow_mut().clear());
+    SOUND.with(|s| s.borrow_mut().clear());
+    ui.devices.loud_dismissed.set(false);
     ui.devices.levels.set(BTreeMap::new());
-    silence_changed(ui);
+    sound_changed(ui);
     ui.devices.open.set(false);
     ui.devices.status.set(String::new());
     refresh_rows();

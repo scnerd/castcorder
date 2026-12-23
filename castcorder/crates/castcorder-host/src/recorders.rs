@@ -47,6 +47,8 @@ impl Person {
             RecorderState::MicLost
         } else if audio().any(|s| s == SourceState::Silent) {
             RecorderState::Silent
+        } else if audio().any(|s| s == SourceState::Clipping) {
+            RecorderState::Clipping
         } else if audio().any(|s| s == SourceState::Recording) {
             RecorderState::Recording
         } else {
@@ -138,12 +140,17 @@ impl Recorders {
             .collect()
     }
 
-    /// Participants whose microphone is lost or silent now (the tray's
-    /// "needs a look").
+    /// Participants whose microphone is lost, silent or too loud now (the
+    /// tray's "needs a look").
     pub fn mic_trouble(&self) -> usize {
         self.list()
             .iter()
-            .filter(|r| matches!(r.state, RecorderState::MicLost | RecorderState::Silent))
+            .filter(|r| {
+                matches!(
+                    r.state,
+                    RecorderState::MicLost | RecorderState::Silent | RecorderState::Clipping
+                )
+            })
             .count()
     }
 }
@@ -234,6 +241,24 @@ mod tests {
         // A silent backup is told too, beside a microphone that is heard.
         r.ack(1, &ack(3, "mic-2", SourceKind::Audio, SourceState::Silent));
         assert_eq!(r.list()[0].state, RecorderState::Silent);
+    }
+
+    #[test]
+    fn a_mic_that_is_too_loud_needs_a_look_but_a_silent_one_more() {
+        let mut r = Recorders::default();
+        r.joined(1, "Ann");
+        r.take_started(TakeId(3));
+        r.ack(1, &mic(3, SourceState::Clipping));
+        assert_eq!(r.list()[0].state, RecorderState::Clipping);
+        assert_eq!(r.mic_trouble(), 1);
+        r.ack(1, &ack(3, "mic-2", SourceKind::Audio, SourceState::Silent));
+        assert_eq!(r.list()[0].state, RecorderState::Silent);
+        r.ack(
+            1,
+            &ack(3, "mic-2", SourceKind::Audio, SourceState::Recording),
+        );
+        r.ack(1, &mic(3, SourceState::Recording));
+        assert_eq!(r.mic_trouble(), 0);
     }
 
     #[test]
