@@ -749,9 +749,7 @@ impl<C: Clock + Clone> Call<C> {
             return;
         }
         let dir = self.rooms.room_dir(&self.room_name);
-        if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(dir.join("room.json"), self.room.to_json()))
-        {
+        if let Err(e) = crate::rooms::save_room(&dir, &self.room) {
             warn!(room = %self.room_name, error = %e, "room.json not saved; devices and settings will not survive a restart");
         }
     }
