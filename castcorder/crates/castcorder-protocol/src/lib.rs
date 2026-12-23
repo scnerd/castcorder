@@ -399,6 +399,10 @@ pub enum SourceState {
     Lost,
     /// It cannot be recorded on this device (the call goes on).
     Unavailable,
+    /// It records, but gives no sound at all (a microphone muted on its own
+    /// switch, for one); [`SourceState::Recording`] again once it does
+    /// (appended).
+    Silent,
 }
 
 /// One participant's recording, as the track chip on their tile shows it.
@@ -431,6 +435,8 @@ pub enum RecorderState {
     MicLost,
     /// It cannot record its microphone at all this take.
     Unavailable,
+    /// It records, but a microphone of it gives no sound at all (appended).
+    Silent,
 }
 
 /// One source of one device that cannot be recorded as the recording profile
@@ -1699,6 +1705,7 @@ mod tests {
         assert_eq!(encode(&SourceState::Recording), vec![0]);
         assert_eq!(encode(&SourceState::Lost), vec![1]);
         assert_eq!(encode(&SourceState::Unavailable), vec![2]);
+        assert_eq!(encode(&SourceState::Silent), vec![3]);
         assert_eq!(
             encode(&Request::SourceAck(SourceAck {
                 take: TakeId(2),
@@ -1736,6 +1743,7 @@ mod tests {
         assert_eq!(encode(&RecorderState::Recording), vec![2]);
         assert_eq!(encode(&RecorderState::MicLost), vec![3]);
         assert_eq!(encode(&RecorderState::Unavailable), vec![4]);
+        assert_eq!(encode(&RecorderState::Silent), vec![5]);
         assert_eq!(
             encode(&Event::Recorders(vec![Recorder {
                 participant: ParticipantId(3),

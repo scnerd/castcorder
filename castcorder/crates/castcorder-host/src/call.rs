@@ -958,11 +958,13 @@ impl<C: Clock + Clone> Call<C> {
         }
         if ack.state != SourceState::Recording {
             warn!(guest = id.0, take = ack.take.0, source = %ack.source.0, kind = ?ack.kind,
-                state = ?ack.state, "a device's recorded source is not recording");
+                state = ?ack.state, "a device's recorded source needs a look");
         }
         if self.recorders.ack(id.0, &ack) {
             self.recorders_dirty = true;
-            if ack.kind == SourceKind::Audio && ack.state == SourceState::Recording {
+            if ack.kind == SourceKind::Audio
+                && matches!(ack.state, SourceState::Recording | SourceState::Silent)
+            {
                 self.expect_from(id, ack.take);
             }
         }
@@ -2034,7 +2036,7 @@ impl<C: Clock + Clone> Call<C> {
             syncing: self.pullers.values().filter(|p| !p.is_idle()).count() + self.syncing(),
             attention: self.device_disk().iter().filter(|d| d.low).count()
                 + self.unmet.len()
-                + self.recorders.mic_lost(),
+                + self.recorders.mic_trouble(),
         }
     }
 

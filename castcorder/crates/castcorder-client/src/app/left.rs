@@ -61,7 +61,7 @@ fn others(ui: Ui) -> Vec<String> {
     let me = ui.name.get_untracked();
     ui.takes
         .get_untracked()
-        .map(|s| crate::syncbanner::others(&s, me.trim()))
+        .map(|s| crate::syncbanner::others(&s, me.trim(), None))
         .unwrap_or_default()
         .into_iter()
         .map(|o| o.name)

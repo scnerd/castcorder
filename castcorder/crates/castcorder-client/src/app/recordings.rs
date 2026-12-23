@@ -210,24 +210,39 @@ pub(super) fn TakeToast(ui: Ui) -> impl IntoView {
     }
 }
 
+/// This device's tracks and where each stands: the track list (audio), and
+/// the video that waits for the host to pull it. Without the video a guest
+/// read "delivered" on every line while their camera's file was still here.
+fn my_rows(ui: Ui) -> Vec<(String, Delivery)> {
+    let mut listed: Vec<(String, bool)> = ui
+        .tracks
+        .get()
+        .into_iter()
+        .map(|t| (t.name, t.recording))
+        .collect();
+    listed.extend(ui.video_pending.get().into_iter().map(|n| (n, false)));
+    let progress: BTreeMap<String, u8> = ui.progress.get();
+    rows(&listed, &progress, &ui.delivered.get())
+}
+
 /// Every guest's own tracks and whether they reached the host.
 #[component]
 pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
-    let list = move || {
-        let listed: Vec<(String, bool)> = ui
-            .tracks
-            .get()
-            .into_iter()
-            .map(|t| (t.name, t.recording))
-            .collect();
-        let progress: BTreeMap<String, u8> = ui.progress.get();
-        rows(&listed, &progress, &ui.delivered.get())
-    };
+    let list = move || my_rows(ui);
     let relayed = move || {
         ui.participant
             .get()
             .parse::<u64>()
             .is_ok_and(|me| ui.relayed.get().contains(&me))
+    };
+    let worded = move || {
+        let rows = list();
+        let names: Vec<&str> = rows.iter().map(|(n, _)| n.as_str()).collect();
+        let words = crate::delivery::all_in_words(&names);
+        rows.into_iter()
+            .zip(words)
+            .map(|((n, d), w)| (n, d, w))
+            .collect::<Vec<_>>()
     };
     // A video track (or its timing) that has not reached the host while this
     // device's connection is relayed: the host will not pull it that way.
@@ -236,12 +251,13 @@ pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
             && crate::delivery::is_video_item(name)
             && matches!(d, Delivery::Waiting | Delivery::Uploading(_))
     };
-    let any_held =
-        move || relayed() && ui.video_pending.get() > 0 || list().iter().any(|(n, d)| held(n, *d));
+    let any_held = move || {
+        relayed() && !ui.video_pending.get().is_empty() || list().iter().any(|(n, d)| held(n, *d))
+    };
     view! {
         <h3>"Your recordings"</h3>
         <p id="video-relay-note" class="small warn-text" role="status" hidden=move || !any_held()
-            data-video-pending=move || ui.video_pending.get().to_string() data-relayed=move || relayed().to_string()>
+            data-video-pending=move || ui.video_pending.get().len().to_string() data-relayed=move || relayed().to_string()>
             "Your video is waiting: this connection goes through a relay server, and video is too large to send that way. "
             "It stays safe on this device and uploads by itself once your connection is direct. "
             "Your audio uploads as usual. Keep this page open, or come back to it in this same browser."
@@ -250,11 +266,10 @@ pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
            "each is removed here once the host has it. Keep this page open (or come back to it "
            "in this same browser) until every recording says delivered."</p>
         <ul id="your-recordings" class="list small">
-            <For each=list key=|(n, d)| format!("{n}{d:?}") let:row>
+            <For each=worded key=|(n, d, words)| format!("{n}{d:?}{words}") let:row>
                 <li data-name=row.0.clone() data-state=delivery_key(row.1)>
                     {
-                        let (name, d) = row.clone();
-                        let words = crate::delivery::in_words(&name);
+                        let (name, d, words) = row.clone();
                         move || if held(&name, d) {
                             format!("{words}: waiting for a direct connection")
                         } else {
@@ -267,20 +282,21 @@ pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
     }
 }
 
+/// The take recording now.
+fn recording_now(ui: Ui) -> Option<u32> {
+    ui.take_started_us.get()?;
+    match super::with_engine(|e| e.status) {
+        Some(TakeStatus::Recording { take, .. }) => Some(take.0),
+        _ => None,
+    }
+}
+
 /// The call view's banner while files are not yet with the host (David,
 /// 2026-12-16): this device's own, and for a producer everyone else's,
 /// in the main view rather than only in the Recordings panel.
 #[component]
 pub(super) fn SyncBanner(ui: Ui) -> impl IntoView {
-    let mine = move || {
-        let listed: Vec<(String, bool)> = ui
-            .tracks
-            .get()
-            .into_iter()
-            .map(|t| (t.name, t.recording))
-            .collect();
-        crate::syncbanner::mine(&rows(&listed, &ui.progress.get(), &ui.delivered.get()))
-    };
+    let mine = move || crate::syncbanner::mine(&my_rows(ui), recording_now(ui));
     let others = move || {
         if !ui.role.get().producer {
             return Vec::new();
@@ -288,7 +304,7 @@ pub(super) fn SyncBanner(ui: Ui) -> impl IntoView {
         let me = ui.name.get();
         ui.takes
             .get()
-            .map(|s| crate::syncbanner::others(&s, me.trim()))
+            .map(|s| crate::syncbanner::others(&s, me.trim(), recording_now(ui)))
             .unwrap_or_default()
     };
     let shown = move || mine().is_some() || !others().is_empty();

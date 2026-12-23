@@ -64,7 +64,12 @@ pub(super) fn watch(ui: Ui, raw: &MediaStream, epoch: u32) {
         let secs = ((js_sys::Date::now() - at) / 1000.0).round().max(0.0) as u64;
         warn!(take = take.0, secs, "microphone back after a system pause");
         if with_engine(|e| e.recording) == Some(take) {
-            super::rpc::ack_source(take, "mic", SourceKind::Audio, SourceState::Recording);
+            super::rpc::ack_source(
+                take,
+                "mic",
+                SourceKind::Audio,
+                super::devices::mic_state("mic"),
+            );
         }
         ui.notes.update(|v| v.push(mobile::paused_note(secs)));
     });

@@ -43,6 +43,7 @@ use super::lifecycle::producer_request;
 
 use super::*;
 use crate::session::source_track_name;
+use crate::silence::Silence;
 
 const PREFS_KEY: &str = "castcorder.devices";
 
@@ -90,7 +91,8 @@ pub(super) struct Device {
 pub(super) struct BackupRow {
     source: String,
     label: String,
-    /// `opening`, `ready`, `starting`, `recording` or `unavailable`.
+    /// `opening`, `ready`, `starting`, `recording`, `removing` or
+    /// `unavailable`.
     state: String,
     /// Why it cannot record (unavailable only).
     why: String,
@@ -115,6 +117,12 @@ pub(super) struct DeviceUi {
     live_mic: RwSignal<String>,
     /// What the last switch or backup did, in words.
     status: RwSignal<String>,
+    /// The latest peak of each recorded microphone, by source.
+    levels: RwSignal<BTreeMap<String, f64>>,
+    /// The recorded microphones that give no sound, by source.
+    silent: RwSignal<Vec<String>>,
+    /// The banner about them was dismissed (until that list changes).
+    silent_dismissed: RwSignal<bool>,
 }
 
 impl DeviceUi {
@@ -130,6 +138,9 @@ impl DeviceUi {
             open: RwSignal::new(false),
             backups: RwSignal::new(Vec::new()),
             live_mic: RwSignal::new(String::new()),
+            levels: RwSignal::new(BTreeMap::new()),
+            silent: RwSignal::new(Vec::new()),
+            silent_dismissed: RwSignal::new(false),
             status: RwSignal::new(String::new()),
         }
     }
@@ -453,6 +464,7 @@ async fn switch_mic(ui: Ui, epoch: u32) {
     put_mic_on_sender();
     apply_mute(ui);
     d.live_mic.set(label.clone());
+    forget_silence(ui, "mic");
     start_capture(ui, raw, epoch).await;
     if stale(epoch) {
         return;
@@ -550,8 +562,136 @@ thread_local! {
     static BACKUPS: RefCell<Vec<Backup>> = const { RefCell::new(Vec::new()) };
     /// The latest clock exchanges, replayed to a new backup worker.
     static CLOCK: RefCell<VecDeque<JsValue>> = const { RefCell::new(VecDeque::new()) };
+    /// How long each open microphone, by source, has given no sound.
+    static SILENCE: RefCell<BTreeMap<String, Silence>> = const { RefCell::new(BTreeMap::new()) };
     /// The Devices dialog's signals, for the rows (set at init).
     static ROWS: Cell<Option<RwSignal<Vec<BackupRow>>>> = const { Cell::new(None) };
+}
+
+/// A level from one recorded microphone (`mic` is the live one): its meter
+/// in the Devices dialog, and whether it gives any sound at all. A change is
+/// told here, and during a take to the producers through the host.
+pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
+    ui.devices.levels.update(|l| {
+        l.insert(source.to_string(), peak);
+    });
+    let changed = SILENCE.with(|s| {
+        let mut s = s.borrow_mut();
+        if !s.contains_key(source) {
+            s.insert(source.to_string(), Silence::default());
+        }
+        s.get_mut(source)
+            .and_then(|x| x.push(peak, js_sys::Date::now()))
+    });
+    let Some(silent) = changed else {
+        return;
+    };
+    if silent {
+        warn!(source, "a microphone gives no sound");
+    } else {
+        info!(source, "a silent microphone gives sound");
+    }
+    silence_changed(ui);
+    let take = if source == "mic" {
+        with_engine(|e| e.recording)
+    } else {
+        with_backup(source, |b| b.recording).flatten()
+    };
+    if let Some(take) = take {
+        ack_source(take, source, SourceKind::Audio, mic_state(source));
+    }
+}
+
+/// How a microphone that records stands: silent, or giving sound.
+pub(super) fn mic_state(source: &str) -> SourceState {
+    if SILENCE.with(|s| s.borrow().get(source).is_some_and(Silence::is_silent)) {
+        SourceState::Silent
+    } else {
+        SourceState::Recording
+    }
+}
+
+/// `source` was opened anew or is gone: its silence is measured afresh.
+fn forget_silence(ui: Ui, source: &str) {
+    SILENCE.with(|s| s.borrow_mut().remove(source));
+    ui.devices.levels.update(|l| {
+        l.remove(source);
+    });
+    silence_changed(ui);
+}
+
+/// Tell the banner which microphones are silent now.
+fn silence_changed(ui: Ui) {
+    let silent: Vec<String> = SILENCE.with(|s| {
+        s.borrow()
+            .iter()
+            .filter(|(_, x)| x.is_silent())
+            .map(|(k, _)| k.clone())
+            .collect()
+    });
+    if silent != ui.devices.silent.get_untracked() {
+        ui.devices.silent.set(silent);
+        ui.devices.silent_dismissed.set(false);
+    }
+}
+
+/// The banner for a microphone that gives no sound (nothing else in the call
+/// says so: its track records, and nobody hears it).
+#[component]
+pub(super) fn SilentMic(ui: Ui) -> impl IntoView {
+    let d = ui.devices;
+    let shown = move || {
+        if d.silent_dismissed.get() {
+            return None;
+        }
+        let labels: Vec<String> = d
+            .silent
+            .get()
+            .iter()
+            .map(|s| {
+                let label = if s == "mic" {
+                    d.live_mic.get()
+                } else {
+                    let rows = d.backups.get();
+                    rows.iter()
+                        .find(|r| &r.source == s)
+                        .map(|r| r.label.clone())
+                        .unwrap_or_default()
+                };
+                if label.is_empty() {
+                    "your microphone".to_string()
+                } else {
+                    label
+                }
+            })
+            .collect();
+        crate::silence::text(&labels, ui.take_started_us.get().is_some())
+    };
+    move || {
+        shown().map(|(head, more)| view! {
+            <div id="silent-mic" class="banner" role="alert"><super::view::Icon name="alert" small=true/>
+                <span><strong>{head}</strong>{more}</span>
+                <Show when=move || !d.open.get()>
+                    <button id="silent-mic-devices" class="btn" on:click=move |_| toggle_dialog(ui)>"Devices"</button>
+                </Show>
+                <button id="silent-mic-dismiss" class="btn" on:click=move |_| d.silent_dismissed.set(true)>"Dismiss"</button></div>
+        })
+    }
+}
+
+/// One recorded microphone's level in the Devices dialog.
+fn meter(ui: Ui, source: String) -> impl IntoView {
+    let level = move || {
+        let peak = ui.devices.levels.with(|l| l.get(&source).copied());
+        (crate::levels::norm_db(peak.unwrap_or(0.0)) * 100.0).round() as u32
+    };
+    let width = level.clone();
+    view! {
+        <div class="mic-meter dev-meter" role="meter" aria-label="Level" aria-valuemin="0" aria-valuemax="100"
+            aria-valuenow=move || level().to_string()>
+            <span style:width=move || format!("{}%", width())></span>
+        </div>
+    }
 }
 
 fn with_backup<R>(source: &str, f: impl FnOnce(&mut Backup) -> R) -> Option<R> {
@@ -611,6 +751,7 @@ fn refresh_rows() {
                 let (state, why) = match &x.capture {
                     None => ("opening", String::new()),
                     Some(Err(why)) => ("unavailable", why.clone()),
+                    Some(Ok(_)) if x.removing => ("removing", String::new()),
                     Some(Ok(_)) if x.starting => ("starting", String::new()),
                     Some(Ok(_)) if x.recording.is_some() => ("recording", String::new()),
                     Some(Ok(_)) => ("ready", String::new()),
@@ -868,6 +1009,7 @@ fn on_backup_message(ui: Ui, source: &str, d: &JsValue) {
         "ready" => {
             with_backup(source, |b| b.ready = true);
         }
+        "level" => heard(ui, source, num(d, "peak")),
         "source-ok" | "source-failed" => resolve_source(d),
         "recording" => {
             let take = with_backup(source, |b| {
@@ -876,7 +1018,7 @@ fn on_backup_message(ui: Ui, source: &str, d: &JsValue) {
             })
             .flatten();
             if let Some(take) = take {
-                ack_source(take, source, SourceKind::Audio, SourceState::Recording);
+                ack_source(take, source, SourceKind::Audio, mic_state(source));
             }
             refresh_rows();
         }
@@ -888,7 +1030,7 @@ fn on_backup_message(ui: Ui, source: &str, d: &JsValue) {
             })
             .unwrap_or(false);
             if removing {
-                finish_remove(source);
+                finish_remove(ui, source);
             }
             refresh_rows();
             // The storage worker offers the finished track (its own scan
@@ -916,8 +1058,12 @@ fn on_backup_message(ui: Ui, source: &str, d: &JsValue) {
 }
 
 /// Remove a backup: mid-take its segment is closed first.
-fn remove_backup(source: &str) {
+fn remove_backup(ui: Ui, source: &str) {
     let recording = with_backup(source, |b| {
+        ui.devices.status.set(format!(
+            "Backup microphone removed: {}. What it recorded is kept.",
+            b.label
+        ));
         info!(source, microphone = %b.label, "removing a backup microphone");
         if b.recording.is_some() {
             b.removing = true;
@@ -931,12 +1077,13 @@ fn remove_backup(source: &str) {
     })
     .unwrap_or(false);
     if !recording {
-        finish_remove(source);
+        finish_remove(ui, source);
     }
     refresh_rows();
 }
 
-fn finish_remove(source: &str) {
+fn finish_remove(ui: Ui, source: &str) {
+    forget_silence(ui, source);
     let gone = BACKUPS.with(|b| {
         let mut b = b.borrow_mut();
         let i = b.iter().position(|x| x.source == source)?;
@@ -970,6 +1117,9 @@ pub(super) fn leave_backups(ui: Ui) {
             w.terminate();
         }
     }
+    SILENCE.with(|s| s.borrow_mut().clear());
+    ui.devices.levels.set(BTreeMap::new());
+    silence_changed(ui);
     ui.devices.open.set(false);
     ui.devices.status.set(String::new());
     refresh_rows();
@@ -1094,9 +1244,10 @@ pub(super) fn DevicesDialog(ui: Ui) -> impl IntoView {
             <div class="section">
                 <span class="section-title">"Recorded on this computer"</span>
                 <ul id="dev-recorded" class="list">
-                    <li class="dev-row" data-source="mic" data-state="main">
+                    <li class="dev-row" class:rec=move || ui.take_started_us.get().is_some() data-source="mic" data-state="main">
                         <span class="dev-name">{move || { let l = d.live_mic.get(); if l.is_empty() { "Microphone".to_string() } else { l } }}</span>
                         <span class="small muted">"Main track (your live microphone)"</span>
+                        {meter(ui, "mic".to_string())}
                     </li>
                     <For each=move || d.backups.get() key=|r| (r.source.clone(), r.state.clone()) let:r>
                         {
@@ -1106,20 +1257,22 @@ pub(super) fn DevicesDialog(ui: Ui) -> impl IntoView {
                                 "ready" => "Records from the next take".to_string(),
                                 "starting" => "Starting".to_string(),
                                 "recording" => "Recording".to_string(),
+                                "removing" => "Finishing its track".to_string(),
                                 _ => format!("Cannot record here: {}", r.why),
                             };
                             view! {
-                                <li class="dev-row" class:warn=r.state == "unavailable" data-source=r.source.clone() data-state=r.state.clone()>
+                                <li class="dev-row" class:warn=r.state == "unavailable" class:rec=r.state == "recording" data-source=r.source.clone() data-state=r.state.clone()>
                                     <span class="dev-name">{r.label.clone()}</span>
-                                    <span class="small muted">{format!("Backup ({}): {shown}", r.source)}</span>
-                                    <button class="btn tiny outline dev-remove" on:click=move |_| remove_backup(&source)>"Remove"</button>
+                                    <span class="small muted">{format!("Backup: {shown}")}</span>
+                                    {meter(ui, r.source.clone())}
+                                    <button class="btn tiny outline dev-remove" disabled=r.state == "removing" on:click=move |_| remove_backup(ui, &source)>"Remove"</button>
                                 </li>
                             }
                         }
                     </For>
                 </ul>
-                <div class="row">
-                    <select id="dev-backup" on:change=move |ev| backup_pick.set(event_target_value(&ev))>
+                <div class="row dev-add" hidden=move || candidates().is_empty()>
+                    <select id="dev-backup" aria-label="Backup microphone" on:change=move |ev| backup_pick.set(event_target_value(&ev))>
                         <For each=candidates key=|x| x.id.clone() let:x>
                             {
                                 let value = x.id.clone();
@@ -1422,7 +1575,7 @@ pub(super) fn remote_change(ui: Ui, by: &str, change: SourceChange) {
             match name {
                 Some(name) => {
                     note("backup", format!("removed your backup microphone {name}"));
-                    remove_backup(&source);
+                    remove_backup(ui, &source);
                 }
                 None => warn!(source = %source, "a producer removed a backup that is not here"),
             }

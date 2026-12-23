@@ -168,7 +168,7 @@ export async function rejoinChecks({ rendezvous } = {}) {
   // it is told plainly to ask the host for the new link, not "Status unknown",
   // and is offered no Rejoin.
   await unfold(P); await P.click('#open-toggle');
-  await waitFor(async () => (await text(P, '#room-open')) === 'always open', 'the room is always open', 10000);
+  await waitFor(async () => P.isChecked('#open-toggle'), 'the room is always open', 10000);
   await leave(P);
   await waitFor(async () => !(await rooms()).live, 'the room empties for U', 20000);
   const U = await openGuest('RU', [], base, undefined, 'Una', '#' + frag);

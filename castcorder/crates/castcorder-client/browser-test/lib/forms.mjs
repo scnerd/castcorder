@@ -50,7 +50,7 @@ export async function formsChecks() {
   await P.locator('details:has(#new-password)').evaluateAll((l) => l.forEach((d) => { d.open = true; }));
   await P.fill('#new-password', 'swordfish');
   await P.press('#new-password', 'Enter');
-  await waitFor(async () => (await text(P, '#room-password')) === 'password set', 'the password is set', 8000);
+  await waitFor(async () => (await text(P, '#room-summary')).includes('password'), 'the password is set', 8000);
   const K = await openGuest('FK', [], base, undefined, 'Kim', '#' + frag);
   await K.press('#name', 'Enter');
   await K.waitForSelector('#password', { state: 'visible', timeout: 30000 });

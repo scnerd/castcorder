@@ -350,7 +350,7 @@ try {
   check(!(await P.isVisible('#video-relay-warning')) && !(await P.isVisible('#record-video-relay-note')),
     'no video warning while video recording is off');
   await P.click('#record-video');
-  await waitFor(async () => (await text(P, '#room-record-video')) === 'audio and video', 'the producer turned video recording on', 10000);
+  await waitFor(async () => P.isChecked('#record-video'), 'the producer turned video recording on', 10000);
   await waitFor(async () => await P.isVisible('#video-relay-warning'), 'the producer is warned about relayed video', 10000);
   const warn = await text(P, '#video-relay-warning');
   check(warn.includes('G') && warn.includes('relay server') && await P.isVisible('#record-video-relay-note'),

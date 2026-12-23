@@ -51,6 +51,7 @@ pub mod recorders;
 pub mod scope;
 pub mod session;
 pub mod signal;
+pub mod silence;
 pub mod syncbanner;
 pub mod takes;
 pub mod transcript;

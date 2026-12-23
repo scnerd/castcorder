@@ -225,6 +225,7 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
     let locked = move || room().is_some_and(|r| r.locked);
     let record_video = move || room().is_some_and(|r| r.record_video);
     let open = move || room().is_some_and(|r| r.open);
+    let has_password = move || room().is_some_and(|r| r.password);
     let new_password = RwSignal::new(String::new());
     let menu = RwSignal::new(None::<u64>);
     super::popups::register(
@@ -240,6 +241,7 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
         let typed = new_password.get_untracked();
         if !typed.is_empty() {
             act(RoomAction::SetPassword(Some(typed)));
+            new_password.set(String::new());
         }
     };
     let rows = move || room().map(|r| r.participants).unwrap_or_default();
@@ -319,42 +321,50 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
                 hidden=move || video_warning().is_none()>{move || video_warning().unwrap_or_default()}</p>
             <details class="fold" id="room-settings">
                 <summary><span>"Room settings"</span>
-                    <span class="small muted">{move || format!("{}{}{}",
+                    <span id="room-summary" class="small muted">{move || format!("{}{}{}",
                         if locked() { "Locked" } else { "Unlocked" },
-                        if room().is_some_and(|r| r.password) { ", password" } else { "" },
+                        if has_password() { ", password" } else { "" },
                         if open() { ", always open" } else { ", opens when a producer joins" })}</span></summary>
                 <div class="fold-body">
-                    <span class="small muted">
-                        <span id="room-locked">{move || if locked() { "locked" } else { "unlocked" }}</span>
-                        ", " <span id="room-password">{move || if room().is_some_and(|r| r.password) { "password set" } else { "no password" }}</span>
-                        ", " <span id="room-open">{move || if open() { "always open" } else { "producer-gated" }}</span>
-                    </span>
-                    <div class="row">
-                        <button id="lock" class="btn" on:click=move |_| act(RoomAction::Lock(!locked()))>
-                            {move || if locked() { "Unlock call" } else { "Lock call" }}</button>
-                        // Only the host machine may change whether the call is gated.
-                        <Show when=move || ui.role.get().host_machine>
-                            <button id="open-toggle" class="btn" on:click=move |_| act(RoomAction::SetOpen(!open()))>
-                                {move || if open() { "Require a producer" } else { "Always open" }}</button>
-                        </Show>
-                        <button id="regen-link" class="btn outline" on:click=move |_| act(RoomAction::RegenerateLink)>"New call link"</button>
-                    </div>
-                    <div class="row">
-                        <label class="sr-only" for="new-password">"New call password"</label>
-                        <input id="new-password" type="password" placeholder="Call password" prop:value=move || new_password.get()
+                    <label class="settings-line start">
+                        <input id="lock" type="checkbox" role="switch" class="switch"
+                            prop:checked=locked on:change=move |ev| act(RoomAction::Lock(event_target_checked(&ev)))/>
+                        <span class="settings-key">"Locked"</span>
+                    </label>
+                    <span class="small muted">"Only devices you trust can join."</span>
+                    // Only the host machine may change whether the call is gated.
+                    <Show when=move || ui.role.get().host_machine>
+                        <label class="settings-line start">
+                            <input id="open-toggle" type="checkbox" role="switch" class="switch"
+                                prop:checked=open on:change=move |ev| act(RoomAction::SetOpen(event_target_checked(&ev)))/>
+                            <span class="settings-key">"Always open"</span>
+                        </label>
+                        <span class="small muted">"Guests can come in before a producer is here. Off: they wait until one joins."</span>
+                    </Show>
+                    <label class="settings-line start">
+                        <input id="record-video" type="checkbox" role="switch" class="switch"
+                            prop:checked=record_video on:change=move |ev| act(RoomAction::SetRecordVideo(event_target_checked(&ev)))/>
+                        <span class="settings-key">"Record video"</span>
+                    </label>
+                    <span class="small muted">"Everyone's camera is recorded on their machine, beside their audio. A change applies from the next take."</span>
+                    <span class="small warn-text" id="record-video-relay-note"
+                        hidden=move || video_warning().is_none()>{move || video_warning().unwrap_or_default()}</span>
+                    <label class="settings-key" for="new-password">"Password"</label>
+                    <div class="row password-row">
+                        <input id="new-password" type="password" autocomplete="new-password"
+                            placeholder=move || if has_password() { "Set. Type to change it" } else { "None" }
+                            prop:value=move || new_password.get()
                             on:input=move |ev| new_password.set(event_target_value(&ev))
                             on:keydown=move |ev| if ev.key() == "Enter" { set_password() } />
                         <button id="set-password" class="btn" disabled=move || new_password.get().is_empty() on:click=move |_| set_password()>"Set"</button>
-                        <button id="clear-password" class="btn outline" on:click=move |_| act(RoomAction::SetPassword(None))>"Clear"</button>
+                        <Show when=has_password>
+                            <button id="clear-password" class="btn outline" on:click=move |_| act(RoomAction::SetPassword(None))>"Remove"</button>
+                        </Show>
                     </div>
-                    <span class="small">"Recording: " <span id="room-record-video">{move || if record_video() { "audio and video" } else { "audio only" }}</span>
-                        <span class="muted">" (changes apply from the next take)"</span></span>
-                    <span class="small warn-text" id="record-video-relay-note"
-                        hidden=move || video_warning().is_none()>{move || video_warning().unwrap_or_default()}</span>
                     <div class="row">
-                        <button id="record-video" class="btn" on:click=move |_| act(RoomAction::SetRecordVideo(!record_video()))>
-                            {move || if record_video() { "Stop recording video" } else { "Record video" }}</button>
+                        <button id="regen-link" class="btn outline" on:click=move |_| act(RoomAction::RegenerateLink)>"New call link"</button>
                     </div>
+                    <span class="small muted">"Links you gave out before stop working. People in the call stay."</span>
                     <ul id="profile-warnings" class="list">
                         <For each=move || ui.profile_warnings.get() key=|w| w.clone() let:w>
                             <li class="warn-text">{w}</li>
@@ -794,7 +804,7 @@ fn Call(ui: Ui) -> impl IntoView {
     // This device's video waits on a relayed connection (cast-btf): the host
     // does not pull video that way, and the track list holds audio only.
     let video_waiting = move || {
-        ui.video_pending.get() > 0
+        !ui.video_pending.get().is_empty()
             && ui
                 .participant
                 .get()
@@ -1022,6 +1032,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     {move || connection_note().map(|(head, more)| view! {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
+                    <devices::SilentMic ui=ui/>
                     <recordings::SyncBanner ui=ui/>
                     <recordings::TakeToast ui=ui/>
                     <div class="stage">
@@ -1308,7 +1319,7 @@ pub(super) fn App() -> impl IntoView {
         takes: RwSignal::new(None),
         progress: RwSignal::new(Default::default()),
         delivered: RwSignal::new(Default::default()),
-        video_pending: RwSignal::new(0),
+        video_pending: RwSignal::new(Vec::new()),
         sync: RwSignal::new(String::new()),
         sync_left: RwSignal::new(0),
         sync_done: RwSignal::new(String::new()),

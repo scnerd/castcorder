@@ -25,6 +25,19 @@ moves them under the new version (docs/release.md).
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
 
+- A microphone that gives no sound at all is said, before and during a take: to the person whose
+  it is, and to producers ("No sound" on that tile, "2 of 2 recording, 1 silent").
+
+- The Devices dialog shows the level of each recorded microphone, backups included. Removing a
+  backup mid-take no longer closes the dialog, and says what it recorded is kept.
+
+- Changing a microphone mid-take no longer raises "not with the host yet" for the rest of the take.
+
+- Your recordings lists camera tracks before they are sent, not only audio, and numbers the parts
+  of a track split mid-take.
+
+- Room settings in a call are switches with what each does, instead of buttons.
+
 - When a take ended while someone was disconnected, for one because the host restarted, they
   are told so when they are back, instead of talking on as if it still recorded.
 

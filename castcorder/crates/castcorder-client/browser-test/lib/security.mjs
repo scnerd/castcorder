@@ -69,17 +69,17 @@ export async function securityChecks() {
 
   // Gated or always open: only the host machine's page has the toggle; the
   // change shows on every producer's panel.
-  check((await text(C, '#room-open')) === 'producer-gated', 'the call starts producer-gated');
+  check((await text(C, '#room-summary')).includes('opens when a producer joins'), 'the call starts producer-gated');
   check((await C.locator('#open-toggle').count()) === 0, 'granted producer C has no gated/open toggle');
   await unfold(H); await H.click('#open-toggle');
-  await waitFor(async () => (await text(C, '#room-open')) === 'always open' && (await text(H, '#room-open')) === 'always open', 'call made always open for everyone', 10000);
+  await waitFor(async () => (await text(C, '#room-summary')).includes('always open') && (await text(H, '#room-summary')).includes('always open'), 'call made always open for everyone', 10000);
   await unfold(H); await H.click('#open-toggle');
-  await waitFor(async () => (await text(C, '#room-open')) === 'producer-gated' && (await text(H, '#room-open')) === 'producer-gated', 'call made producer-gated again', 10000);
+  await waitFor(async () => (await text(C, '#room-summary')).includes('opens when a producer joins') && (await text(H, '#room-summary')).includes('opens when a producer joins'), 'call made producer-gated again', 10000);
   check(true, 'host machine flipped open and gated; producer C saw both and has no toggle');
 
   // Lock: a new, untrusted device is refused.
   await unfold(H); await H.click('#lock');
-  await waitFor(async () => (await text(H, '#room-locked')) === 'locked', 'call locked', 10000);
+  await waitFor(async () => (await text(H, '#room-summary')).startsWith('Locked'), 'call locked', 10000);
   const D = await openGuest('D', [], withLan(HTTPS2, LIB2, 'security-test'));
   await D.click('#join');
   await waitFor(async () => (await state(D)) === 'the call is locked', 'D refused by the lock', 20000);
@@ -93,12 +93,12 @@ export async function securityChecks() {
   await waitFor(async () => (await text(H, '#call-notes')).includes('D tried to join'), 'H is told D tried to join the locked call', 10000);
   check(await H.isVisible('#call-notes'), 'locked call: the producer is told that D tried to join');
   await unfold(H); await H.click('#lock');
-  await waitFor(async () => (await text(H, '#room-locked')) === 'unlocked', 'call unlocked', 10000);
+  await waitFor(async () => (await text(H, '#room-summary')).startsWith('Unlocked'), 'call unlocked', 10000);
 
   // Password: wrong refused, right admitted.
   await unfold(H); await H.fill('#new-password', 'pw-1');
   await H.click('#set-password');
-  await waitFor(async () => (await text(H, '#room-password')) === 'password set', 'password set', 10000);
+  await waitFor(async () => (await text(H, '#room-summary')).includes('password'), 'password set', 10000);
   const E = await openGuest('E', [], withLan(HTTPS2, LIB2, 'security-test'));
   // No password field until the host asks for one (cast-n56.3).
   check(!(await E.isVisible('#password')), 'the lobby shows no password field before the call asks');

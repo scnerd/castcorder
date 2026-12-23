@@ -285,9 +285,9 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 .tile-track[data-state="recording"] { color: #fca5a5; }
 .tile-track[data-state="recording"] .dot { background: #dc2626; border-color: #dc2626; }
 .tile-track[data-state="mic-lost"], .tile-track[data-state="no-video"],
-.tile-track[data-state="unavailable"] { color: #fbbf24; }
+.tile-track[data-state="unavailable"], .tile-track[data-state="silent"] { color: #fbbf24; }
 .tile-track[data-state="mic-lost"] .dot, .tile-track[data-state="no-video"] .dot,
-.tile-track[data-state="unavailable"] .dot { background: #fbbf24; border-color: #fbbf24; }
+.tile-track[data-state="unavailable"] .dot, .tile-track[data-state="silent"] .dot { background: #fbbf24; border-color: #fbbf24; }
 /* Through a TURN relay (cast-9ok, rpc.rs and view.rs): a quiet badge at the top right. */
 .tile-relay { position: absolute; right: 10px; top: 10px; z-index: 2; padding: 4px 9px; border-radius: 999px;
   background: rgba(0, 0, 0, 0.6); color: #e8eaed; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -379,6 +379,17 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
   border-radius: 10px; background: var(--surface2); }
 .dev-row .dev-name { flex: 1 1 100%; font-weight: 600; overflow-wrap: anywhere; }
 .dev-row .small { flex: 1; }
+.dev-row.rec .small { color: var(--rec-text); }
+.dev-row .dev-name { color: var(--text); }
+.person:has(.psources[open]) { align-items: flex-start; }
+.psources label { display: flex; flex-direction: column; gap: 4px; }
+.psources .fold-body { gap: 8px; }
+.psources select { width: 100%; min-width: 0; }
+.password-row { flex-wrap: nowrap; }
+.password-row input { flex: 1; min-width: 0; }
+.dev-meter { width: 72px; }
+.dev-add { flex-wrap: wrap; }
+.dev-add select { flex: 1 1 100%; min-width: 0; }
 .dev-row.warn { border: 1px solid var(--warn-line); background: var(--warn-bg); }
 
 /* Phone-only dock items (cast-n56.7). */

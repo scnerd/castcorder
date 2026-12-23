@@ -72,7 +72,7 @@ try {
   await waitFor(async () => (await text(A, '#participant')).length > 0, 'A joined');
   await A.waitForSelector('#take-start', { timeout: 10000 });
   await unfold(A); await A.click('#record-video');
-  await waitFor(async () => (await text(A, '#room-record-video')) === 'audio and video', 'video recording on', 10000);
+  await waitFor(async () => A.isChecked('#record-video'), 'video recording on', 10000);
   for (let t = 1; t <= TAKES; t++) {
     const name = 'take' + String(t).padStart(2, '0');
     await waitFor(async () => (await text(A, '#camera-state')) === 'on', 'camera on before ' + name, 10000);
