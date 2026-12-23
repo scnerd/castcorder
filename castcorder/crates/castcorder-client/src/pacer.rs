@@ -5,8 +5,8 @@
 //! round trip grows, the browser's bandwidth estimate falls, and live audio
 //! and video degrade until co-hosts drop (David, 2026-12-09, once uploads
 //! started). The pacer lets the outbox send at a rate that follows the link:
-//! it grows slowly while the round trip stays near its floor, halves-ish
-//! (x0.6) the moment a queue builds. It is a token bucket plus
+//! it grows slowly while uploads use it and the round trip stays near its
+//! floor, and halves the moment a queue builds. It is a token bucket plus
 //! that controller, with no browser types, so it is tested here against a
 //! model link.
 
@@ -18,6 +18,9 @@ pub const MAX_RATE: f64 = 1024.0 * 1024.0;
 pub const START_RATE: f64 = 64.0 * 1024.0;
 /// Growth per second of calm (gentle: the queue it overshoots by is felt in the call).
 const GROW: f64 = 12.0 * 1024.0;
+/// The part of a second's allowance the uploads must have used for a calm
+/// round trip to count as room for more.
+const USED: f64 = 0.5;
 /// How much the round trip may exceed its floor before the uploads back off.
 const QUEUE_S: f64 = 0.04;
 /// The smallest burst the bucket allows, so one frame always fits.
@@ -32,6 +35,10 @@ pub struct Pacer {
     base_rtt: f64,
     seen: u64,
     share: f64,
+    /// Bytes sent since the last [`Pacer::observe`].
+    used: f64,
+    /// Whether another sender uses the rest of the rate.
+    elsewhere: bool,
 }
 
 impl Pacer {
@@ -44,6 +51,8 @@ impl Pacer {
             base_rtt: f64::INFINITY,
             seen: 0,
             share: 1.0,
+            used: 0.0,
+            elsewhere: false,
         }
     }
 
@@ -57,6 +66,13 @@ impl Pacer {
     /// the rest (cast-5udb.3).
     pub fn set_share(&mut self, share: f64) {
         self.share = share.clamp(0.0, 1.0);
+    }
+
+    /// Whether the install's delivery service is sending on this uplink too:
+    /// then a calm link says something about the rate although this page
+    /// sends little or nothing.
+    pub fn set_elsewhere(&mut self, sending: bool) {
+        self.elsewhere = sending;
     }
 
     /// How many times [`Pacer::observe`] has been called.
@@ -78,9 +94,21 @@ impl Pacer {
         self.tokens.max(0.0)
     }
 
+    /// `n` bytes are promised to a send on its way: nobody else gets them.
+    pub fn grant(&mut self, n: f64) {
+        self.tokens -= n;
+    }
+
+    /// A promise of `n` bytes ([`Pacer::grant`]) is over; what it sent is
+    /// counted by [`Pacer::spent`].
+    pub fn settle(&mut self, n: f64) {
+        self.tokens += n;
+    }
+
     /// `n` bytes were sent.
     pub fn spent(&mut self, n: f64) {
         self.tokens -= n;
+        self.used += n;
     }
 
     /// Once a second, from the connection's stats: the selected pair's round
@@ -88,6 +116,11 @@ impl Pacer {
     /// outgoing bitrate (bits per second, 0 if unknown).
     pub fn observe(&mut self, rtt_s: f64, available_bps: f64) {
         self.seen += 1;
+        // A calm link proves a rate only while the uploads use it. Growing
+        // between takes would start the next upload far above what the link
+        // carries, and every take's first seconds would fill the queue.
+        let tried = self.elsewhere || self.used >= USED * self.rate * self.share;
+        self.used = 0.0;
         if rtt_s > 0.0 {
             // The floor follows the lowest seen, rising slowly so a route
             // change does not pin the pacer at its minimum for good.
@@ -98,7 +131,7 @@ impl Pacer {
             };
             if rtt_s > self.base_rtt + QUEUE_S {
                 self.rate = (self.rate * 0.5).max(MIN_RATE);
-            } else {
+            } else if tried {
                 self.rate = (self.rate + GROW).min(MAX_RATE);
             }
         }
@@ -179,6 +212,7 @@ mod tests {
         let mut p = Pacer::new(0.0);
         p.observe(0.04, 0.0);
         let r0 = p.rate();
+        p.spent(r0);
         p.observe(0.04, 0.0);
         assert!(p.rate() > r0);
         let r1 = p.rate();
@@ -189,9 +223,47 @@ mod tests {
         }
         assert_eq!(p.rate(), MIN_RATE);
         for _ in 0..200 {
+            p.spent(p.rate());
             p.observe(0.04, 0.0);
         }
         assert_eq!(p.rate(), MAX_RATE);
+    }
+
+    /// A quiet stretch says nothing about what the link carries: the upload
+    /// after it starts no faster than the last one went.
+    // transfers: T6
+    #[test]
+    fn a_quiet_call_does_not_raise_the_rate() {
+        let mut p = Pacer::new(0.0);
+        for _ in 0..600 {
+            p.observe(0.04, 0.0);
+        }
+        assert_eq!(p.rate(), START_RATE, "ten quiet minutes");
+        p.set_share(0.5);
+        p.set_elsewhere(true);
+        p.observe(0.04, 0.0);
+        assert!(p.rate() > START_RATE, "the install's service is sending");
+        let r = p.rate();
+        p.set_elsewhere(false);
+        p.observe(0.04, 0.0);
+        assert_eq!(p.rate(), r);
+        p.spent(r * 0.4);
+        p.observe(0.04, 0.0);
+        assert!(p.rate() > r, "most of this page's half was used");
+    }
+
+    /// Requests on their way to the worker share one allowance: two asked for
+    /// at once used to get it twice, and the burst filled the uplink.
+    // transfers: T6
+    #[test]
+    fn a_promised_allowance_is_not_given_out_again() {
+        let mut p = Pacer::new(0.0);
+        let first = p.room(0.0);
+        p.grant(first);
+        assert_eq!(p.room(0.0), 0.0, "already promised");
+        p.settle(first);
+        p.spent(first / 2.0);
+        assert_eq!(p.room(0.0), first / 2.0, "what was not sent comes back");
     }
 
     #[test]

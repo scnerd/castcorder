@@ -157,7 +157,8 @@ Only these stop or delay a transfer. A new one needs a version bump (see above).
 ### T6. Uploads never starve a live call
 
 A device in a live call paces its uploads to the link (a token bucket that backs off when the
-round trip rises); out of a call it sends at full speed, and the host machine's own pages over
+round trip rises, and speeds up only while uploads use what it allows, so a quiet stretch does not
+make the next upload start too fast); out of a call it sends at full speed, and the host machine's own pages over
 loopback are never paced. Target: pacing is device-wide, so every upload of a device in any
 live call is paced, whichever host it goes to.
 
@@ -165,6 +166,8 @@ live call is paced, whichever host it goes to.
 - Checked by: `castcorder-client/src/pacer.rs::unpaced_uploads_fill_the_queue_and_paced_ones_do_not`,
   `castcorder-client/browser-test/journey.mjs`,
   `castcorder-client/src/pacer.rs::a_share_of_the_rate_refills_that_share`,
+  `castcorder-client/src/pacer.rs::a_quiet_call_does_not_raise_the_rate`,
+  `castcorder-client/src/pacer.rs::a_promised_allowance_is_not_given_out_again`,
   `castcorder-app/src/delivery.rs::in_a_call_the_service_sends_at_the_page_s_pace`,
   `castcorder-app/tests/sync_only.rs::the_install_holds_while_a_take_records_and_paces_in_a_call`
   (on an install the call window's page measures the link and reports it (upload_pace); it
