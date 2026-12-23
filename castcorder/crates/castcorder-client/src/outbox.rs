@@ -299,6 +299,8 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     list_locked().await?;
     let dir = tracks_dir().await?;
     let mut audio_busy = false;
+    // An audio track waits for its FLAC copy (at most `COPY_GRACE_MS`).
+    let mut copying = false;
     OUTBOX.with(|o| {
         o.borrow_mut()
             .get_or_insert_with(|| GuestOutbox::new(call, guest_config()));
@@ -374,6 +376,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             if js_sys::Date::now() - started < COPY_GRACE_MS {
                 h.close();
                 wav.close();
+                copying = true;
                 prepare_later();
                 continue;
             }
@@ -480,7 +483,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     // Audio before video: while an audio track is in use elsewhere, no video
     // is offered (the host pulls what it is offered first), for a bounded
     // number of passes.
-    if !audio_busy || HOLDS.get() >= VIDEO_HOLDS {
+    if copying {
+        info!("an audio track waits for its FLAC copy; video held back this pass");
+    } else if !audio_busy || HOLDS.get() >= VIDEO_HOLDS {
         HOLDS.set(0);
         add_video_tracks(&dir).await?;
     } else {
