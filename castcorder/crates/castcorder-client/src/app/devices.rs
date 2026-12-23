@@ -42,6 +42,7 @@ use castcorder_protocol::{
 use super::lifecycle::producer_request;
 
 use super::*;
+use crate::mutedtalk::MutedTalk;
 use crate::session::source_track_name;
 use castcorder_core::micsound::{Hearing, Sound};
 use castcorder_core::spill::Spill;
@@ -133,6 +134,10 @@ pub(super) struct DeviceUi {
     spill: RwSignal<bool>,
     /// The banner about it was dismissed (until a microphone changes).
     spill_dismissed: RwSignal<bool>,
+    /// This person talks while muted ([`crate::mutedtalk`]).
+    muted_talk: RwSignal<bool>,
+    /// Its banner was dismissed (until they unmute).
+    muted_talk_dismissed: RwSignal<bool>,
 }
 
 impl DeviceUi {
@@ -155,6 +160,8 @@ impl DeviceUi {
             loud_dismissed: RwSignal::new(false),
             spill: RwSignal::new(false),
             spill_dismissed: RwSignal::new(false),
+            muted_talk: RwSignal::new(false),
+            muted_talk_dismissed: RwSignal::new(false),
             status: RwSignal::new(String::new()),
         }
     }
@@ -579,6 +586,7 @@ thread_local! {
     /// Whether each open microphone, by source, gives no sound or too much.
     /// The live microphone against what the page plays of the others.
     static SPILL: RefCell<Spill> = RefCell::new(Spill::default());
+    static MUTED_TALK: RefCell<MutedTalk> = RefCell::new(MutedTalk::default());
     /// For what the meters' loop finds (set at init).
     static UI: Cell<Option<Ui>> = const { Cell::new(None) };
     static SOUND: RefCell<BTreeMap<String, Sound>> = const { RefCell::new(BTreeMap::new()) };
@@ -596,6 +604,14 @@ pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
     let now = js_sys::Date::now();
     if source == "mic" {
         spill_changed(ui, SPILL.with(|s| s.borrow_mut().recorded(peak, now)));
+        let muted = ui.muted.get_untracked();
+        let talk = MUTED_TALK.with(|m| m.borrow_mut().heard(peak, muted, now));
+        if talk != ui.devices.muted_talk.get_untracked() {
+            ui.devices.muted_talk.set(talk);
+        }
+        if !muted && ui.devices.muted_talk_dismissed.get_untracked() {
+            ui.devices.muted_talk_dismissed.set(false);
+        }
     }
     let changed = SOUND.with(|s| {
         let mut s = s.borrow_mut();
@@ -630,6 +646,7 @@ fn tell_host(source: &str) {
 pub(super) fn played(peak: f64) {
     let now = js_sys::Date::now();
     let changed = SPILL.with(|s| s.borrow_mut().played(peak, now));
+    MUTED_TALK.with(|m| m.borrow_mut().played(peak, now));
     if let Some(ui) = UI.get() {
         spill_changed(ui, changed);
     }
@@ -755,6 +772,27 @@ pub(super) fn SpillMic(ui: Ui) -> impl IntoView {
                 <div id="spill-mic" class="banner" role="alert"><super::view::Icon name="alert" small=true/>
                     <span><strong>{head}</strong>{more}</span>
                     <button id="spill-mic-dismiss" class="btn" on:click=move |_| d.spill_dismissed.set(true)>"Dismiss"</button></div>
+            }
+        })
+    }
+}
+
+/// The banner for someone who talks while muted.
+#[component]
+pub(super) fn MutedTalking(ui: Ui) -> impl IntoView {
+    let d = ui.devices;
+    move || {
+        (d.muted_talk.get() && ui.muted.get() && !d.muted_talk_dismissed.get()).then(|| {
+            let more = if ui.take_started_us.get().is_some() {
+                " The others can't hear you. Your track still records what you say."
+            } else {
+                " The others can't hear you."
+            };
+            view! {
+                <div id="muted-talking" class="banner" role="alert"><super::view::Icon name="alert" small=true/>
+                    <span><strong>"You're muted."</strong>{more}</span>
+                    <button id="muted-talking-unmute" class="btn" on:click=move |_| super::media::toggle_mute(ui)>"Unmute"</button>
+                    <button id="muted-talking-dismiss" class="btn" on:click=move |_| d.muted_talk_dismissed.set(true)>"Dismiss"</button></div>
             }
         })
     }

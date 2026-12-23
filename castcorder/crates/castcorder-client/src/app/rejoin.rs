@@ -680,7 +680,7 @@ pub(super) fn MyRooms(ui: Ui) -> impl IntoView {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CallAction {
     None,
-    /// It is the room's current call: Rejoin this call.
+    /// It is the room's current call, where Rejoin lands.
     Current,
     /// A producer, the room not live: Continue this call.
     Continue,
@@ -782,7 +782,9 @@ fn RoomCard(
                     </Show>
                     <span class="call-actions">
                         <Show when=move || action() == CallAction::Current>
-                            <button class="btn tiny rejoin-call" on:click=go>"Rejoin this call"</button>
+                            // The room's own button goes here: a second one read as
+                            // another choice.
+                            <span class="small muted rejoin-here">"Rejoin continues this call"</span>
                         </Show>
                         <Show when=move || action() == CallAction::Continue>
                             <button class="btn tiny continue-call" on:click=go>"Continue this call"</button>
