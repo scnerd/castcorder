@@ -1,8 +1,10 @@
 //! Loose audio files in, edited tracks out (I2).
 
+mod marked;
 mod render;
 mod source;
 
+pub use marked::copy_with_markers;
 pub use render::{Placed, Track, render};
 pub use source::{Format, Source};
 

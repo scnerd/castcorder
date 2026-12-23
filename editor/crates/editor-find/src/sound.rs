@@ -63,6 +63,16 @@ impl Levels {
         Span::new(0, self.db.len() as i64 * self.step)
     }
 
+    /// Everything that stands out from the background: speech, breaths and bumps.
+    pub fn sounds(&self, hearing: &Hearing) -> Vec<Span> {
+        match self.typical([self.everything()].into_iter(), 0.1) {
+            Some(background) => {
+                self.above(background + hearing.breath_above_background, self.step, 0)
+            }
+            None => Vec::new(),
+        }
+    }
+
     /// Stretches louder than `threshold`, bridging gaps shorter than `bridge` samples and then
     /// dropping what is shorter than `shortest`.
     pub(crate) fn above(&self, threshold: f64, bridge: i64, shortest: i64) -> Vec<Span> {

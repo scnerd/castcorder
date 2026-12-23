@@ -53,8 +53,10 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **J4** Clips can be made to start a little earlier and end a little later, with the outermost part
   faded, so that no edge is abrupt. How much is show style, and none by default. What a clip already
-  played keeps its level. An edge stops halfway to the next clip on its track, at the ends of its
-  file, and short of a cut, so nothing that was cut comes back. Joins and music are left as they are.
+  played keeps its level. The fade falls in silence where there is any within reach: an edge stops
+  short of a breath or a bump, or goes on until it is over. An edge also stops halfway to the next
+  clip on its track, at the ends of its file, and short of a cut, so nothing that was cut comes
+  back. Joins and music are left as they are.
 
 ### Pauses
 
@@ -71,11 +73,18 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **I1** An Audition session goes in and a cut copy comes out. Everything the cuts do not touch is
   preserved. The original session is never written to.
+
 - **I2** Loose audio files go in and edited tracks come out, one per input track, so the tool is
   useful without Audition.
+
 - **I4** A cut copy carries a marker for each cut, saying what was taken out and how long the gap was
   and is. Markers for what was found and left alone say why. Both can be turned off.
+
 - **I3** Handoffs are always new files. An existing file is never overwritten.
+
+- **I5** Markers can also go into the audio, so that they follow their clip through later edits. A
+  recording is never written to: the cut copy plays WAV copies that hold the same samples and the
+  markers.
 
 ### Finding ums
 

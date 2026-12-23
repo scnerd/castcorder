@@ -1,6 +1,6 @@
 //! Real files in a temporary folder. The audio is made up.
 
-use editor_audio::{AudioError, Placed, Source, Track, render};
+use editor_audio::{AudioError, Placed, Source, Track, copy_with_markers, render};
 use editor_core::{ClipKind, Cut, CutList, Span};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use std::path::{Path, PathBuf};
@@ -279,4 +279,54 @@ fn flac_reads_the_same_as_the_wav_it_came_from() {
     let wav = read(&fixtures.join("tone-24bit-stereo.wav"));
     assert!(wav.len() > 1000);
     assert_eq!(wav, read(&fixtures.join("tone-24bit-stereo.flac")));
+}
+
+/// The chunks of a RIFF list, by name.
+fn chunks(mut bytes: &[u8]) -> Vec<(String, &[u8])> {
+    let mut found = Vec::new();
+    while bytes.len() >= 8 {
+        let name = String::from_utf8(bytes[..4].to_vec()).unwrap();
+        let length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        found.push((name, &bytes[8..8 + length]));
+        bytes = &bytes[(8 + length + length % 2).min(bytes.len())..];
+    }
+    assert!(bytes.is_empty(), "the lengths add up");
+    found
+}
+
+#[test]
+fn i5_a_marked_copy_has_the_same_sound_and_the_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    for (bits, channels, frames) in [(16, 1, 5001), (24, 1, 5001), (24, 2, 5000), (32, 1, 5000)] {
+        let original = dir.path().join(format!("{bits}-{channels}.wav"));
+        wav(&original, spec(bits, channels), frames, 5);
+        let before = std::fs::read(&original).unwrap();
+        let new = original.with_extension("marked.wav");
+        let markers = [
+            (4000, "Um left"),
+            (12, "Pause cut"),
+            (9_000_000, "past the end"),
+        ];
+        copy_with_markers(&original, &new, &markers).unwrap();
+
+        assert_eq!(read(&new), read(&original), "{bits} bits");
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        let bytes = std::fs::read(&new).unwrap();
+        let length = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        assert_eq!(length + 8, bytes.len());
+        let all = chunks(&bytes[12..]);
+        let body = |name: &str| all.iter().find(|(n, _)| n == name).unwrap().1;
+        let number = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let cue = body("cue ");
+        assert_eq!(number(cue, 0), 2);
+        assert_eq!((number(cue, 4), number(cue, 24)), (1, 12));
+        assert_eq!((number(cue, 28), number(cue, 48)), (2, 4000));
+        let names: Vec<_> = (chunks(&body("LIST")[4..]).iter())
+            .map(|(_, b)| (number(b, 0), String::from_utf8(b[4..].to_vec()).unwrap()))
+            .collect();
+        assert_eq!(names, [(1, "Pause cut\0".into()), (2, "Um left\0".into())]);
+
+        let again = copy_with_markers(&original, &new, &markers);
+        assert!(matches!(again, Err(AudioError::Exists { .. })));
+    }
 }

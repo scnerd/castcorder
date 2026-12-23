@@ -10,7 +10,9 @@ mod cut;
 mod markers;
 mod splice;
 
-use editor_core::{Clip, ClipKind, CutList, EdgeStyle, Fades, Span, TimelineError, soften};
+use editor_core::{
+    Clip, ClipKind, CutList, EdgeStyle, Fades, Recording, Span, TimelineError, soften,
+};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -141,27 +143,25 @@ impl Session {
     /// Lets every speech clip start a little earlier and end a little later, faded (J4). Takes the
     /// cuts that are about to be made, so that nothing they remove comes back.
     ///
-    /// `length` gives the length of an audio file in samples, from [`SessionClip::file`].
-    pub fn soften<E>(
+    /// `recordings` has every audio file that speech clips play, by [`SessionClip::file`]. A track
+    /// with a file that is not in it is left alone.
+    pub fn soften(
         &mut self,
         style: &EdgeStyle,
         cuts: &CutList,
-        mut length: impl FnMut(&str) -> Result<i64, E>,
-    ) -> Result<(), E> {
+        recordings: &HashMap<String, Recording>,
+    ) {
         for track in &mut self.tracks {
-            let speech = |c: &SessionClip| c.clip.kind == ClipKind::Speech;
-            if !track.clips.iter().any(speech) {
+            let known = track.clips.iter().map(|c| recordings.get(&c.file));
+            let Some(known) = known.collect::<Option<Vec<&Recording>>>() else {
                 continue;
-            }
+            };
             let clips: Vec<Clip> = track.clips.iter().map(|c| c.clip).collect();
-            let lengths: Vec<i64> =
-                (track.clips.iter().map(|c| length(&c.file))).collect::<Result<_, E>>()?;
-            let softened = soften(&clips, &lengths, cuts, style, self.rate);
+            let softened = soften(&clips, &known, cuts, style, self.rate);
             for (clip, soft) in track.clips.iter_mut().zip(softened) {
                 clip.clip = soft;
             }
         }
-        Ok(())
     }
 
     /// The session's text with the cuts made and the markers added.

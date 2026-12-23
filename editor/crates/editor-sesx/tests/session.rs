@@ -1,7 +1,7 @@
 //! Sessions made up by [`Made`], in the structure Audition writes (docs/sesx.md), then read back
 //! with a reader of the tests' own that shares nothing with the code under test but the parser.
 
-use editor_core::{Cut, CutList, EdgeStyle};
+use editor_core::{Cut, CutList, EdgeStyle, Recording};
 use editor_sesx::{Session, SesxError, write_beside};
 use proptest::prelude::*;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -725,11 +725,12 @@ fn j4_clips_reach_further_out_and_fade_in_the_shape_they_had() {
         fade: 0.25,
     };
     let cuts = CutList::new([cut(260_000, 300_000, 4_000)]).unwrap();
-    let length = |file: &str| -> Result<i64, String> {
-        assert!(file.ends_with("0.wav"), "music is left as it is");
-        Ok(1_000_000)
+    let ann = Recording {
+        length: 1_000_000,
+        sounds: vec![],
     };
-    session.soften(&style, &cuts, length).unwrap();
+    let recordings = [(r"C:\Example\0.wav".to_owned(), ann)].into();
+    session.soften(&style, &cuts, &recordings);
     let cut = session.cut(&cuts, &[]).unwrap();
     check_consistent(&cut);
     let doc = xml(&cut);

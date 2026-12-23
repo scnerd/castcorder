@@ -445,18 +445,24 @@ proptest! {
         cuts in cut_lists(),
         extend in 0..900i64,
         spare in 0..900i64,
+        sounds in prop::collection::vec((0..60_000i64, 1..2000i64), 0..30),
     ) {
+        let sounds: Vec<Span> = sounds.iter().map(|(at, long)| Span::new(*at, at + long)).collect();
         let style = EdgeStyle { extend: extend as f64 / 1000.0, fade: extend as f64 / 2000.0 };
         let lengths: Vec<i64> =
             clips.iter().map(|c| c.source_start + c.at.len() + spare).collect();
-        let soft = soften(&clips, &lengths, &cuts, &style, 1000);
+        let files: Vec<Recording> = (lengths.iter())
+            .map(|length| Recording { length: *length, sounds: sounds.clone() })
+            .collect();
+        let files: Vec<&Recording> = files.iter().collect();
+        let soft = soften(&clips, &files, &cuts, &style, 1000);
         for ((was, now), length) in clips.iter().zip(&soft).zip(&lengths) {
             if was.kind == ClipKind::Music {
                 prop_assert_eq!(was, now);
                 continue;
             }
             let (head, tail) = (was.at.start - now.at.start, now.at.end - was.at.end);
-            prop_assert!((0..=extend).contains(&head) && (0..=extend).contains(&tail));
+            prop_assert!((0..=2 * extend).contains(&head) && (0..=2 * extend).contains(&tail));
             prop_assert_eq!(was.source_start - now.source_start, head);
             prop_assert!(now.at.start >= 0 && now.source_start >= 0);
             prop_assert!(now.source_start + now.at.len() <= *length);
@@ -482,7 +488,11 @@ fn j4_a_clip_alone_gets_all_of_it() {
         fade: 0.25,
     };
     let start = clips[0].source_start;
-    let soft = soften(&clips, &[1_000_000], &CutList::default(), &style, 1000)[0];
+    let quiet = Recording {
+        length: 1_000_000,
+        sounds: vec![],
+    };
+    let soft = soften(&clips, &[&quiet], &CutList::default(), &style, 1000)[0];
     assert_eq!(soft.at, Span::new(5000 - 500.min(start), 6500));
     assert_eq!(soft.fades.fade_out, 250);
 }
@@ -511,4 +521,30 @@ fn q1_a_smaller_cut_is_made_where_the_whole_one_does_not_fit() {
     let cut = propose_pause(&pause(1500), &curve, &JOIN, 1000).unwrap();
     assert!((1300..1500).contains(&cut.removed()));
     assert_eq!(propose_pause(&pause(600), &curve, &JOIN, 1000), None);
+}
+
+#[test]
+fn j4_an_edge_fades_in_silence_and_not_in_a_breath() {
+    // Everything below counts from the end of the clip, at 1000 samples a second.
+    let clip = speech(5000, 6000);
+    let after = clip.source_start + 1000;
+    let style = EdgeStyle {
+        extend: 0.5,
+        fade: 0.25,
+    };
+    let tail = |sounds: &[(i64, i64)]| {
+        let recording = Recording {
+            length: 1_000_000,
+            sounds: (sounds.iter())
+                .map(|(from, to)| Span::new(after + from, after + to))
+                .collect(),
+        };
+        let soft = soften(&[clip], &[&recording], &CutList::default(), &style, 1000);
+        soft[0].at.end - 6000
+    };
+    assert_eq!(tail(&[]), 500);
+    assert_eq!(tail(&[(50, 200)]), 500, "over before the fade");
+    assert_eq!(tail(&[(400, 700)]), 400, "stops short of it");
+    assert_eq!(tail(&[(50, 600)]), 850, "waits for it to end");
+    assert_eq!(tail(&[(0, 5000)]), 500, "there is no silence");
 }

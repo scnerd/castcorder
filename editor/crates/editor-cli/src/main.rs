@@ -55,7 +55,9 @@
 //! your own next to `model` if it suits the show better.
 
 use editor_audio::{Placed, Source, Track, render};
-use editor_core::{ClipKind, Cut, CutList, EdgeStyle, JoinStyle, Kind, PauseCurve, Span};
+use editor_core::{
+    ClipKind, Cut, CutList, EdgeStyle, JoinStyle, Kind, PauseCurve, Recording, Span,
+};
 use editor_find::{Hearing, Levels, Reason, Room, Speaker, Word};
 use editor_sesx::{Session, write_beside};
 use editor_words::{Listener, PROMPT};
@@ -279,6 +281,9 @@ fn main() -> ExitCode {
     }
 }
 
+/// How much of a file is read at a time.
+const BLOCK: i64 = 1 << 16;
+
 fn samples(seconds: f64, rate: u32) -> i64 {
     (seconds * f64::from(rate)).round() as i64
 }
@@ -291,14 +296,41 @@ fn report(cuts: &CutList, rate: u32) {
     );
 }
 
+/// What the ends of clips need to know of an audio file.
+fn recording(path: &Path, hearing: &Hearing) -> Result<Recording, Box<dyn Error>> {
+    let mut source = Source::open(path)?;
+    let mut levels = Levels::new(source.format().rate);
+    hear(&mut source, &mut levels)?;
+    Ok(Recording {
+        length: source.frames(),
+        sounds: levels.sounds(hearing),
+    })
+}
+
+/// Reads a whole file's loudness.
+fn hear(source: &mut Source, levels: &mut Levels) -> Result<(), Box<dyn Error>> {
+    let channels = usize::from(source.format().channels);
+    let mut samples = Vec::new();
+    for from in (0..source.frames()).step_by(BLOCK as usize) {
+        source.read(
+            Span::new(from, (from + BLOCK).min(source.frames())),
+            &mut samples,
+        )?;
+        let mono: Vec<f64> = samples
+            .chunks(channels)
+            .map(|frame| frame.iter().sum::<f64>() / channels as f64)
+            .collect();
+        levels.push(&mono);
+    }
+    Ok(())
+}
+
 /// Reads one speaker's files into a single run of loudness, quiet where there is no file.
 fn listen(files: &[PlanFile], base: &Path, rate: u32) -> Result<Levels, Box<dyn Error>> {
-    const BLOCK: i64 = 1 << 16;
     let mut files: Vec<&PlanFile> = files.iter().collect();
     files.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut levels = Levels::new(rate);
     let mut at = 0;
-    let mut samples = Vec::new();
     for file in files {
         let mut source = Source::open(&base.join(&file.path))?;
         let format = source.format();
@@ -314,18 +346,7 @@ fn listen(files: &[PlanFile], base: &Path, rate: u32) -> Result<Levels, Box<dyn 
             levels.push(&vec![0.0; quiet as usize]);
             at += quiet;
         }
-        for from in (0..source.frames()).step_by(BLOCK as usize) {
-            source.read(
-                Span::new(from, (from + BLOCK).min(source.frames())),
-                &mut samples,
-            )?;
-            let channels = usize::from(format.channels);
-            let mono: Vec<f64> = samples
-                .chunks(channels)
-                .map(|frame| frame.iter().sum::<f64>() / channels as f64)
-                .collect();
-            levels.push(&mono);
-        }
+        hear(&mut source, &mut levels)?;
         at += source.frames();
     }
     Ok(levels)
@@ -499,16 +520,16 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
     let found = plan.found(base)?;
     let cuts = plan.cuts(&found, session.rate())?;
     if let Some(edges) = &plan.edges {
-        // Many clips share a file, and a FLAC file is unpacked whole to open it.
-        let mut lengths = HashMap::new();
-        session.soften(edges, &cuts, |file| {
-            if let Some(length) = lengths.get(file) {
-                return Ok(*length);
+        let speech = session.tracks().iter().filter(|t| !is_music(&t.name));
+        let mut recordings = HashMap::new();
+        for clip in speech.flat_map(|t| &t.clips) {
+            if !recordings.contains_key(&clip.file) {
+                let recording = recording(Path::new(&clip.file), &plan.hearing)
+                    .map_err(|error| format!("{}: {error}", clip.file))?;
+                recordings.insert(clip.file.clone(), recording);
             }
-            let source = Source::open(Path::new(file)).map_err(|e| format!("{file}: {e}"))?;
-            lengths.insert(file.to_owned(), source.frames());
-            Ok::<_, String>(source.frames())
-        })?;
+        }
+        session.soften(edges, &cuts, &recordings);
     }
     let markers = plan.markers(&found);
     let markers: Vec<(i64, &str)> = markers

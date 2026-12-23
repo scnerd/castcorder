@@ -10,7 +10,7 @@ mod style;
 mod timeline;
 
 pub use cut::{Cut, CutError, CutList, Span};
-pub use edges::{EdgeStyle, soften};
+pub use edges::{EdgeStyle, Recording, soften};
 pub use pause::{Pause, PauseCurve, propose_pause};
 pub use review::{Decision, Kind, Proposal, Review, ReviewError, Suggestion, SuggestionId};
 pub use style::{JoinStyle, Surroundings, propose_cut};
