@@ -17,6 +17,8 @@ Terms from Castcorder's [CONTEXT.md](../CONTEXT.md) (Call, Take, Track, Aligned 
 **Confidence**: How sure the app is that a suggestion is what it claims to be (this is an um). _Avoid_: score (alone)
 **Cleanliness**: How likely the join is to be inaudible if the suggestion is accepted. A certain um can still make a bad cut. _Avoid_: quality
 **Pause Curve**: The setting that maps each pause's length to its new length. _Avoid_: silence threshold
+**Gap**: The time from the end of what is said before a cut to the start of what is said after it, by anyone. Ums, breaths and silence are part of it. _Avoid_: silence, pause (a gap may have an um in it)
+**Pause**: A gap long enough to notice, whatever is in it. _Avoid_: silence, dead air
 **Distraction**: How much an um stands out to a listener, driven mainly by how often that person has been saying it nearby. Separate from Confidence and Cleanliness. _Avoid_: severity
 **Show Style**: The settings that make a show sound like itself: how readily ums, breaths and pauses are cut, and how joins are crossfaded. Belongs to a show, never global. _Avoid_: preset, profile
 **Fast Pass**: Going through proposed cuts one after another, hearing a second or two around each, before then after, and deciding. The full listen-through happens in the audio editor. _Avoid_: review, listen-through

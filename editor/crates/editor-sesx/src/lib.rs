@@ -10,7 +10,7 @@ mod cut;
 mod markers;
 mod splice;
 
-use editor_core::{Clip, ClipKind, CutList, Fades, Span, TimelineError};
+use editor_core::{Clip, ClipKind, CutList, EdgeStyle, Fades, Span, TimelineError, soften};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -136,6 +136,32 @@ impl Session {
     /// The audio tracks, in the session's order.
     pub fn tracks(&self) -> &[SessionTrack] {
         &self.tracks
+    }
+
+    /// Lets every speech clip start a little earlier and end a little later, faded (J4). Takes the
+    /// cuts that are about to be made, so that nothing they remove comes back.
+    ///
+    /// `length` gives the length of an audio file in samples, from [`SessionClip::file`].
+    pub fn soften<E>(
+        &mut self,
+        style: &EdgeStyle,
+        cuts: &CutList,
+        mut length: impl FnMut(&str) -> Result<i64, E>,
+    ) -> Result<(), E> {
+        for track in &mut self.tracks {
+            let speech = |c: &SessionClip| c.clip.kind == ClipKind::Speech;
+            if !track.clips.iter().any(speech) {
+                continue;
+            }
+            let clips: Vec<Clip> = track.clips.iter().map(|c| c.clip).collect();
+            let lengths: Vec<i64> =
+                (track.clips.iter().map(|c| length(&c.file))).collect::<Result<_, E>>()?;
+            let softened = soften(&clips, &lengths, cuts, style, self.rate);
+            for (clip, soft) in track.clips.iter_mut().zip(softened) {
+                clip.clip = soft;
+            }
+        }
+        Ok(())
     }
 
     /// The session's text with the cuts made and the markers added.

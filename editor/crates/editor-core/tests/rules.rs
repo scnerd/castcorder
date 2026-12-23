@@ -16,8 +16,9 @@ fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
 fn proposal(cut: Cut) -> Proposal {
     Proposal {
         cut,
-        speaker: "A".into(),
-        reason: "um".into(),
+        kind: Kind::Um,
+        speaker: Some("A".into()),
+        gap: Span::new(cut.cut_out - 100, cut.cut_in + 100),
         confidence: 0.9,
         cleanliness: 0.8,
     }
@@ -358,4 +359,138 @@ fn malformed_cuts_are_refused() {
             "{bad:?}"
         );
     }
+}
+
+const JOIN: JoinStyle = JoinStyle {
+    fade_share: 0.6,
+    min_fade: 0.15,
+    max_fade: 1.0,
+    before_next: 0.1,
+    pause: 0.8,
+};
+
+#[test]
+fn q1_the_curve_leaves_short_pauses_and_holds_long_ones_down() {
+    let curve = PauseCurve {
+        leave: 1.0,
+        share: 0.5,
+        longest: 1.6,
+    };
+    for (length, target) in [(0.4, 0.4), (1.0, 1.0), (2.0, 1.5), (9.0, 1.6)] {
+        assert_eq!(curve.target(length), target);
+    }
+}
+
+#[test]
+fn q1_a_generous_fade_comes_before_keeping_a_breath() {
+    let curve = PauseCurve {
+        leave: 1.0,
+        share: 0.0,
+        longest: 1.0,
+    };
+    // At 1000 samples a second. With one breath in the middle, 2 s have to go.
+    let pause = |breath| Pause {
+        at: Span::new(0, 3000),
+        breaths: vec![breath],
+        kept: vec![],
+    };
+    let roomy = propose_pause(&pause(Span::new(2700, 2900)), &curve, &JOIN, 1000).unwrap();
+    assert_eq!((roomy.removed(), roomy.fade), (2000, 600));
+    assert!(roomy.reach().end <= 2700, "the breath stays");
+
+    let split = propose_pause(&pause(Span::new(1400, 1600)), &curve, &JOIN, 1000).unwrap();
+    assert_eq!((split.removed(), split.fade), (2000, 600));
+    assert!(split.outgoing().end <= 1400 && split.incoming().start >= 1600);
+
+    // The same sound, but one that has to stay: now the cut fits on one side of it only, and
+    // cannot get there.
+    let mut fixed = pause(Span::new(1400, 1600));
+    fixed.kept = std::mem::take(&mut fixed.breaths);
+    let cut = propose_pause(&fixed, &curve, &JOIN, 1000).unwrap();
+    assert!(cut.removed() < 2000 && !cut.reach().overlaps(Span::new(1400, 1600)));
+}
+
+proptest! {
+    #[test]
+    fn q1_a_shortened_pause_is_never_too_short_and_no_sound_is_split(
+        length in 1..8000i64,
+        sounds in prop::collection::vec((0..8000i64, 1..600i64, any::<bool>()), 0..5),
+        leave in 0.3..2.0f64,
+        share in 0.0..1.0f64,
+        longest in 0.3..2.0f64,
+    ) {
+        let curve = PauseCurve { leave, share, longest };
+        let spans = |keep: bool| -> Vec<Span> {
+            let own = sounds.iter().filter(|s| s.2 == keep);
+            own.map(|(at, long, _)| Span::new(*at, at + long)).collect()
+        };
+        let pause = Pause { at: Span::new(0, length), breaths: spans(false), kept: spans(true) };
+        if let Some(cut) = propose_pause(&pause, &curve, &JOIN, 1000) {
+            prop_assert!(cut.check().is_ok());
+            prop_assert!(cut.reach().start >= 0 && cut.reach().end <= length);
+            let target = curve.target(length as f64 / 1000.0) * 1000.0;
+            prop_assert!((length - cut.removed()) as f64 >= target - 1.0);
+            for sound in pause.breaths.iter().chain(&pause.kept) {
+                prop_assert!(!sound.overlaps(cut.outgoing()) && !sound.overlaps(cut.incoming()));
+            }
+            for sound in &pause.kept {
+                prop_assert!(!sound.overlaps(cut.reach()));
+            }
+        }
+    }
+
+    #[test]
+    fn j4_softer_edges_add_only_what_was_never_cut(
+        clips in clips(),
+        cuts in cut_lists(),
+        extend in 0..900i64,
+        spare in 0..900i64,
+    ) {
+        let style = EdgeStyle { extend: extend as f64 / 1000.0, fade: extend as f64 / 2000.0 };
+        let lengths: Vec<i64> =
+            clips.iter().map(|c| c.source_start + c.at.len() + spare).collect();
+        let soft = soften(&clips, &lengths, &cuts, &style, 1000);
+        for ((was, now), length) in clips.iter().zip(&soft).zip(&lengths) {
+            if was.kind == ClipKind::Music {
+                prop_assert_eq!(was, now);
+                continue;
+            }
+            let (head, tail) = (was.at.start - now.at.start, now.at.end - was.at.end);
+            prop_assert!((0..=extend).contains(&head) && (0..=extend).contains(&tail));
+            prop_assert_eq!(was.source_start - now.source_start, head);
+            prop_assert!(now.at.start >= 0 && now.source_start >= 0);
+            prop_assert!(now.source_start + now.at.len() <= *length);
+            prop_assert!(now.fades.fade_in <= was.fades.fade_in + head);
+            for added in [Span::new(now.at.start, was.at.start), Span::new(was.at.end, now.at.end)] {
+                let clear = |other: Span| added.is_empty() || !added.overlaps(other);
+                prop_assert!(cuts.as_slice().iter().all(|c| clear(c.reach())));
+                for (other, wide) in clips.iter().zip(&soft).filter(|(o, _)| o.at != was.at) {
+                    let inside = other.at.start >= was.at.start && other.at.end <= was.at.end;
+                    prop_assert!(inside || clear(other.at));
+                    prop_assert!(inside || clear(wide.at) || other.at.overlaps(was.at));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn j4_a_clip_alone_gets_all_of_it() {
+    let clips = [speech(5000, 6000)];
+    let style = EdgeStyle {
+        extend: 0.5,
+        fade: 0.25,
+    };
+    let start = clips[0].source_start;
+    let soft = soften(&clips, &[1_000_000], &CutList::default(), &style, 1000)[0];
+    assert_eq!(soft.at, Span::new(5000 - 500.min(start), 6500));
+    assert_eq!(soft.fades.fade_out, 250);
+}
+
+#[test]
+fn q2_the_gap_follows_the_edit_on_screen() {
+    let (mut review, ids) = review(&[cut(1000, 1500, 0)]);
+    assert_eq!(review.gap(ids[0]), Ok((700, 200)));
+    review.adjust(ids[0], cut(1000, 1300, 0)).unwrap();
+    assert_eq!(review.gap(ids[0]), Ok((700, 400)));
 }

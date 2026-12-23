@@ -1,12 +1,12 @@
 use crate::{Cut, Span};
 use serde::{Deserialize, Serialize};
 
-/// How a show likes its um cuts joined (J1). All lengths are in seconds.
+/// How a show likes its cuts joined (J1). All lengths are in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinStyle {
-    /// Fade length as a share of the shorter quiet side of the um. A tight um may take a larger
-    /// share, to reach `min_fade`.
+    /// Fade length as a share of the shorter quiet side of an um, or of what is left of a pause. A
+    /// tight um may take a larger share, to reach `min_fade`.
     pub fade_share: f64,
     /// Shorter than this is not worth proposing (J3).
     pub min_fade: f64,
@@ -14,7 +14,7 @@ pub struct JoinStyle {
     pub max_fade: f64,
     /// Quiet between the end of the fade and the next word.
     pub before_next: f64,
-    /// Total pause between the words on either side, once cut.
+    /// Total pause between the words on either side of an um, once cut.
     pub pause: f64,
 }
 

@@ -29,6 +29,11 @@
 //! }
 //! ```
 //!
+//! With `"edges": { "extend": 0.5, "fade": 0.25 }`, every clip in the session also starts and ends
+//! that much further out, with the outermost part faded. `"found": "found.json"` makes every cut
+//! that `find` proposed, each with a marker that says what it did; add `"mark_left": true` for a
+//! marker on everything it left alone too, saying why, or `"mark_cuts": false` for none on cuts.
+//!
 //! To find ums, say how the show likes its joins and which Whisper model to listen with, a file
 //! from whisper.cpp under its own name:
 //!
@@ -40,14 +45,18 @@
 //! }
 //! ```
 //!
+//! Add `"pauses": { "leave": 1.2, "share": 0.2, "longest": 1.5 }` to shorten long pauses too: ones
+//! up to `leave` are left alone, `share` of any time past that is kept, and none stays longer than
+//! `longest`. Give any music tracks as well, because a pause with music under it is left alone.
+//!
 //! Listening takes a while, so if a track names a `words` file, the words are kept there and used
 //! again next time. It holds `[{ "text": "Um,", "start": 61.4, "end": 61.7, "confidence": 0.9 }]`,
 //! and one made some other way will do too. Whisper keeps ums because its `prompt` has some; give
 //! your own next to `model` if it suits the show better.
 
 use editor_audio::{Placed, Source, Track, render};
-use editor_core::{ClipKind, Cut, CutList, JoinStyle, Span};
-use editor_find::{Hearing, Levels, Reason, Speaker, Word, find_ums};
+use editor_core::{ClipKind, Cut, CutList, EdgeStyle, JoinStyle, Kind, PauseCurve, Span};
+use editor_find::{Hearing, Levels, Reason, Room, Speaker, Word};
 use editor_sesx::{Session, write_beside};
 use editor_words::{Listener, PROMPT};
 use serde::{Deserialize, Serialize};
@@ -66,10 +75,22 @@ struct Plan {
     cuts: Vec<PlanCut>,
     #[serde(default)]
     markers: Vec<PlanMarker>,
+    /// What `find` wrote. Every cut in it is made.
+    found: Option<PathBuf>,
+    #[serde(default = "yes")]
+    mark_cuts: bool,
+    #[serde(default)]
+    mark_left: bool,
+    edges: Option<EdgeStyle>,
     style: Option<JoinStyle>,
+    pauses: Option<PauseCurve>,
     #[serde(default)]
     hearing: Hearing,
     whisper: Option<PlanWhisper>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -91,12 +112,33 @@ impl Plan {
         Ok(Source::open(&base.join(&first.path))?.format().rate)
     }
 
-    fn cuts(&self, rate: u32) -> Result<CutList, Box<dyn Error>> {
-        Ok(CutList::new(self.cuts.iter().map(|cut| Cut {
+    fn cuts(&self, found: &Report, rate: u32) -> Result<CutList, Box<dyn Error>> {
+        let cuts = self
+            .cuts
+            .iter()
+            .chain(found.proposed.iter().map(|p| &p.cut));
+        Ok(CutList::new(cuts.map(|cut| Cut {
             cut_out: samples(cut.cut_out, rate),
             cut_in: samples(cut.cut_in, rate),
             fade: samples(cut.fade, rate),
         }))?)
+    }
+
+    fn found(&self, base: &Path) -> Result<Report, Box<dyn Error>> {
+        Ok(match &self.found {
+            Some(path) => serde_json::from_str(&std::fs::read_to_string(base.join(path))?)?,
+            None => Report::default(),
+        })
+    }
+
+    /// The plan's own markers, then the ones that say what `find` did.
+    fn markers(&self, found: &Report) -> Vec<(f64, String)> {
+        let own = self.markers.iter().map(|m| (m.at, m.name.clone()));
+        let cuts = found.proposed.iter().filter(|_| self.mark_cuts);
+        let left = found.dropped.iter().filter(|_| self.mark_left);
+        own.chain(cuts.map(|p| (p.cut.cut_out, p.explain())))
+            .chain(left.map(|d| (d.start, d.explain())))
+            .collect()
     }
 }
 
@@ -125,30 +167,68 @@ struct PlanWord {
     confidence: f32,
 }
 
-/// What `find` writes: the proposals, cleanest first, and why each other um is not one.
-#[derive(Serialize)]
+/// What `find` writes: the proposals, cleanest first, and why each other um or pause is not one.
+#[derive(Default, Deserialize, Serialize)]
 struct Report {
     proposed: Vec<Proposed>,
     dropped: Vec<Dropped>,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Dropped {
-    speaker: String,
+    kind: Kind,
+    speaker: Option<String>,
     start: f64,
     end: f64,
     reason: Reason,
 }
 
-#[derive(Serialize)]
+impl Dropped {
+    fn explain(&self) -> String {
+        let why = match self.reason {
+            Reason::NotHeard => "no sound there",
+            Reason::JoinedToWord => "runs into a word",
+            Reason::LastSound => "nothing said after it",
+            Reason::SomeoneElse => "someone else is talking",
+            Reason::NoRoom => "no room for a fade",
+            Reason::Breath => "a breath is in the way",
+            Reason::Collides => "too close to another cut",
+            Reason::Music => "music under it",
+        };
+        format!("{} left: {why}", name(self.kind, self.speaker.as_deref()))
+    }
+}
+
+#[derive(Deserialize, Serialize)]
 struct Proposed {
-    speaker: String,
-    reason: String,
-    cut_out: f64,
-    cut_in: f64,
-    fade: f64,
+    kind: Kind,
+    speaker: Option<String>,
+    #[serde(flatten)]
+    cut: PlanCut,
+    /// From what is said before to what is said after, as recorded and with this one cut made.
+    gap_before: f64,
+    gap_after: f64,
     confidence: f32,
     cleanliness: f32,
+}
+
+impl Proposed {
+    fn explain(&self) -> String {
+        format!(
+            "{} cut: gap {:.1} s to {:.1} s",
+            name(self.kind, self.speaker.as_deref()),
+            self.gap_before,
+            self.gap_after
+        )
+    }
+}
+
+fn name(kind: Kind, speaker: Option<&str>) -> String {
+    let what = match kind {
+        Kind::Um => "Um",
+        Kind::Pause => "Pause",
+    };
+    speaker.map_or(what.into(), |who| format!("{what} ({who})"))
 }
 
 #[derive(Deserialize, Default)]
@@ -167,7 +247,7 @@ struct PlanFile {
     at: f64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct PlanCut {
     cut_out: f64,
@@ -322,8 +402,17 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
         listener: None,
     };
     let mut speakers = Vec::new();
+    let mut music = Vec::new();
     for track in plan.tracks {
         if matches!(track.kind, PlanKind::Music) {
+            for file in &track.files {
+                let start = samples(file.at, rate);
+                let source = Source::open(&base.join(&file.path))?;
+                if source.format().rate != rate {
+                    return Err("every file must have the same sample rate".into());
+                }
+                music.push(Span::new(start, start + source.frames()));
+            }
             continue;
         }
         let words = scribe.words(&track)?;
@@ -341,16 +430,29 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
         });
     }
     let seconds = |samples: i64| samples as f64 / f64::from(rate);
-    let found = find_ums(&speakers, &style, &plan.hearing, rate);
+    let room = Room::listen(speakers, &plan.hearing, rate);
+    let mut found = room.ums(&style);
+    if let Some(curve) = &plan.pauses {
+        let pauses = room.pauses(&found.proposals, &music, curve, &style);
+        found.proposals.extend(pauses.proposals);
+        found.dropped.extend(pauses.dropped);
+        found
+            .proposals
+            .sort_by(|a, b| b.cleanliness.total_cmp(&a.cleanliness));
+    }
     let proposed = found
         .proposals
         .into_iter()
         .map(|p| Proposed {
+            kind: p.kind,
             speaker: p.speaker,
-            reason: p.reason,
-            cut_out: seconds(p.cut.cut_out),
-            cut_in: seconds(p.cut.cut_in),
-            fade: seconds(p.cut.fade),
+            cut: PlanCut {
+                cut_out: seconds(p.cut.cut_out),
+                cut_in: seconds(p.cut.cut_in),
+                fade: seconds(p.cut.fade),
+            },
+            gap_before: seconds(p.gap.len()),
+            gap_after: seconds(p.gap.len() - p.cut.removed()),
             confidence: p.confidence,
             cleanliness: p.cleanliness,
         })
@@ -359,6 +461,7 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
         .dropped
         .into_iter()
         .map(|d| Dropped {
+            kind: d.kind,
             speaker: d.speaker,
             start: seconds(d.at.start),
             end: seconds(d.at.end),
@@ -368,32 +471,42 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
     let written = Report { proposed, dropped };
     let mut file = std::fs::File::create_new(report)?;
     serde_json::to_writer_pretty(&mut file, &written)?;
-    println!(
-        "{} cuts proposed, {} ums left alone",
-        written.proposed.len(),
-        written.dropped.len()
-    );
+    for (kind, what) in [(Kind::Um, "ums"), (Kind::Pause, "long pauses")] {
+        println!(
+            "{what}: {} to cut, {} left alone",
+            written.proposed.iter().filter(|p| p.kind == kind).count(),
+            written.dropped.iter().filter(|d| d.kind == kind).count()
+        );
+    }
     Ok(())
 }
 
 fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error>> {
+    let base = plan.parent().unwrap_or(Path::new(""));
     let plan = Plan::read(plan)?;
     if !plan.tracks.is_empty() {
         return Err("a session has its own tracks; leave `tracks` out of the plan".into());
     }
     let is_music = |track: &str| plan.music.iter().any(|m| m == track);
-    let session = Session::parse(&std::fs::read_to_string(original)?, is_music)?;
+    let mut session = Session::parse(&std::fs::read_to_string(original)?, is_music)?;
     // A misspelt name would let the music be sliced.
     for name in &plan.music {
         if !session.tracks().iter().any(|t| t.name == *name) {
             return Err(format!("the session has no track called {name:?}").into());
         }
     }
-    let cuts = plan.cuts(session.rate())?;
-    let markers: Vec<(i64, &str)> = plan
-        .markers
+    let found = plan.found(base)?;
+    let cuts = plan.cuts(&found, session.rate())?;
+    if let Some(edges) = &plan.edges {
+        session.soften(edges, &cuts, |file| match Source::open(Path::new(file)) {
+            Ok(source) => Ok(source.frames()),
+            Err(error) => Err(format!("{file}: {error}")),
+        })?;
+    }
+    let markers = plan.markers(&found);
+    let markers: Vec<(i64, &str)> = markers
         .iter()
-        .map(|m| (cuts.map(samples(m.at, session.rate())), m.name.as_str()))
+        .map(|(at, name)| (cuts.map(samples(*at, session.rate())), name.as_str()))
         .collect();
     write_beside(original, new, &session.cut(&cuts, &markers)?)?;
     println!("{}", new.display());
@@ -404,11 +517,11 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
 fn tracks(plan: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
     let base = plan.parent().unwrap_or(Path::new(""));
     let plan = Plan::read(plan)?;
-    if !plan.music.is_empty() || !plan.markers.is_empty() {
-        return Err("`music` and `markers` in a plan are for sessions only".into());
+    if !plan.music.is_empty() || !plan.markers.is_empty() || plan.edges.is_some() {
+        return Err("`music`, `markers` and `edges` in a plan are for sessions only".into());
     }
     let rate = plan.rate(base)?;
-    let cuts = plan.cuts(rate)?;
+    let cuts = plan.cuts(&plan.found(base)?, rate)?;
     let tracks: Vec<Track> = plan
         .tracks
         .into_iter()

@@ -1,7 +1,7 @@
 //! Made-up tracks: tones for voice, soft noise for breath, softer noise for the room.
 
-use editor_core::{JoinStyle, Proposal, Span};
-use editor_find::{Hearing, Levels, Reason, Speaker, Word, find_ums, is_um};
+use editor_core::{JoinStyle, Kind, PauseCurve, Proposal, Span};
+use editor_find::{Found, Hearing, Levels, Reason, Room, Speaker, Word, is_um};
 
 const RATE: u32 = 16_000;
 
@@ -54,12 +54,16 @@ fn speaker(name: &str, gain: f64, length: f64, sounds: &[(&str, f64, f64)]) -> S
     }
 }
 
+fn listen(speakers: &[Speaker]) -> Room {
+    Room::listen(speakers.to_vec(), &Hearing::default(), RATE)
+}
+
 fn find(speakers: &[Speaker]) -> Vec<Proposal> {
-    find_ums(speakers, &STYLE, &Hearing::default(), RATE).proposals
+    listen(speakers).ums(&STYLE).proposals
 }
 
 fn dropped(speakers: &[Speaker]) -> Vec<Reason> {
-    let found = find_ums(speakers, &STYLE, &Hearing::default(), RATE);
+    let found = listen(speakers).ums(&STYLE);
     found.dropped.iter().map(|d| d.reason).collect()
 }
 
@@ -88,7 +92,7 @@ fn f2_an_um_with_quiet_around_it_is_proposed_in_the_style_asked_for() {
             (2.4 - seconds(cut.removed()) - 0.8).abs() < 0.02,
             "0.8 s of pause left"
         );
-        assert_eq!(found[0].speaker, "Ann");
+        assert_eq!(found[0].speaker.as_deref(), Some("Ann"));
     }
 }
 
@@ -224,7 +228,7 @@ fn proposals_never_collide_and_the_cleaner_one_stays() {
         ("yes", 4.05, 5.0),
     ];
     let ann = [speaker("Ann", 1.0, 10.0, &sounds)];
-    let found = find_ums(&ann, &STYLE, &Hearing::default(), RATE);
+    let found = listen(&ann).ums(&STYLE);
     assert_eq!(found.proposals.len(), 1);
     assert_eq!(found.dropped.len(), 1);
     assert_eq!(found.dropped[0].reason, Reason::Collides);
@@ -255,4 +259,84 @@ fn ums_are_known_by_any_spelling() {
     for word in ["umbrella", "huh", "a", "", "...", "hmm", "hum", "uh-huh"] {
         assert!(!is_um(word), "{word}");
     }
+}
+
+const CURVE: PauseCurve = PauseCurve {
+    leave: 1.5,
+    share: 0.0,
+    longest: 1.0,
+};
+
+fn pauses(speakers: &[Speaker], music: &[Span]) -> Found {
+    let room = listen(speakers);
+    let ums = room.ums(&STYLE).proposals;
+    room.pauses(&ums, music, &CURVE, &STYLE)
+}
+
+/// What is left of a proposal's gap, in seconds.
+fn left(proposal: &Proposal) -> f64 {
+    seconds(proposal.gap.len() - proposal.cut.removed())
+}
+
+#[test]
+fn q1_a_pause_is_only_long_if_nobody_says_anything() {
+    let ann = speaker("Ann", 1.0, 20.0, &[("so", 1.0, 2.0), ("yes", 10.0, 11.0)]);
+    let alone = pauses(std::slice::from_ref(&ann), &[]).proposals;
+    assert_eq!(alone.len(), 1);
+    assert_eq!((alone[0].kind, &alone[0].speaker), (Kind::Pause, &None));
+    assert!((seconds(alone[0].gap.len()) - 8.0).abs() < 0.02);
+    assert!((left(&alone[0]) - 1.0).abs() < 0.02);
+
+    // Ben's reply leaves a pause of 1.4 s, which is fine, and one of 5.6 s, which is not.
+    let ben = speaker("Ben", 0.3, 20.0, &[("right", 3.4, 4.4)]);
+    let both = pauses(&[ann, ben], &[]).proposals;
+    assert_eq!(both.len(), 1);
+    assert!((seconds(both[0].gap.start) - 4.4).abs() < 0.02);
+    assert!((left(&both[0]) - 1.0).abs() < 0.02);
+}
+
+#[test]
+fn q2_ums_and_breaths_are_part_of_the_gap() {
+    // A worked example: 1 s of silence, an um, 1.5 s with a breath in it.
+    let ann = speaker(
+        "Ann",
+        1.0,
+        10.0,
+        &[
+            ("so", 1.0, 2.0),
+            ("um", 3.0, 3.5),
+            ("~", 4.0, 4.4),
+            ("yes", 5.0, 6.0),
+        ],
+    );
+    let ums = find(std::slice::from_ref(&ann));
+    assert_eq!(ums.len(), 1);
+    assert!((seconds(ums[0].gap.len()) - 3.0).abs() < 0.02);
+    // The um's own cut sees to the pause, so there is no second cut in it.
+    let rest = pauses(&[ann], &[]);
+    assert!(rest.proposals.is_empty() && rest.dropped.is_empty());
+}
+
+#[test]
+fn q1_a_pause_is_shortened_around_an_um_that_stays() {
+    // Pressed against the word before it, so it cannot be cut, but it is not a word either.
+    let ann = speaker(
+        "Ann",
+        1.0,
+        10.0,
+        &[("so", 1.0, 2.0), ("um", 2.1, 2.5), ("yes", 6.0, 7.0)],
+    );
+    let found = pauses(&[ann], &[]).proposals;
+    assert_eq!(found.len(), 1);
+    assert!((seconds(found[0].gap.len()) - 4.0).abs() < 0.02);
+    assert!(seconds(found[0].cut.outgoing().start) >= 2.49);
+    assert!((left(&found[0]) - 1.0).abs() < 0.02);
+}
+
+#[test]
+fn q1_a_pause_with_music_under_it_is_left_alone() {
+    let ann = speaker("Ann", 1.0, 20.0, &[("so", 1.0, 2.0), ("yes", 10.0, 11.0)]);
+    let found = pauses(&[ann], &[Span::new(at(9.0), at(15.0))]);
+    assert!(found.proposals.is_empty());
+    assert_eq!(found.dropped[0].reason, Reason::Music);
 }

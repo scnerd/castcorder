@@ -1,0 +1,118 @@
+use crate::ums::is_um;
+use crate::{Hearing, Reason, Speaker, Word};
+use editor_core::{Span, Surroundings};
+
+/// A track split into voice, breath and quiet.
+#[derive(Default)]
+pub(crate) struct Heard {
+    /// Words at the level of speech.
+    pub(crate) voice: Vec<Span>,
+    /// Softer sounds that run into or out of a word.
+    pub(crate) edges: Vec<Span>,
+    /// Softer sounds that stand apart.
+    pub(crate) breaths: Vec<Span>,
+    /// The longest softer sound that can be the end of an um rather than a breath.
+    longest_tail: i64,
+}
+
+impl Heard {
+    /// Hears nothing on a track that says nothing.
+    pub(crate) fn listen(speaker: &Speaker, hearing: &Hearing, rate: u32) -> Self {
+        let levels = &speaker.levels;
+        let samples = |seconds: f64| (seconds * f64::from(rate)) as i64;
+        // Word times take in some quiet, so the usual level is taken well above the middle.
+        let usual = levels.typical(speaker.words.iter().map(|w| w.at), 0.75);
+        let background = levels.typical([levels.everything()].into_iter(), 0.1);
+        let (Some(usual), Some(background)) = (usual, background) else {
+            return Self::default();
+        };
+        let voice_level = usual - hearing.voice_below_usual;
+        let breath_level = background + hearing.breath_above_background;
+        let voice = levels.above(
+            voice_level,
+            samples(hearing.bridge),
+            samples(hearing.shortest_voice),
+        );
+        let mut edges = Vec::new();
+        let mut breaths = Vec::new();
+        if breath_level < voice_level {
+            for sound in levels.above(breath_level, levels.step(), 0) {
+                for soft in sound.without(&voice) {
+                    if voice
+                        .iter()
+                        .any(|w| w.end == soft.start || w.start == soft.end)
+                    {
+                        edges.push(soft);
+                    } else if soft.len() >= samples(hearing.shortest_breath) {
+                        breaths.push(soft);
+                    }
+                }
+            }
+        }
+        Self {
+            voice,
+            edges,
+            breaths,
+            longest_tail: samples(hearing.longest_tail),
+        }
+    }
+
+    pub(crate) fn surroundings(&self, words: &[Word], um: usize) -> Result<Surroundings, Reason> {
+        let own = self.sound_of(&words[um]).ok_or(Reason::NotHeard)?;
+        let um_voice = self.voice[own];
+        let shared = words.iter().enumerate().any(|(i, word)| {
+            i != um && word.at.overlaps(um_voice) && self.sound_of(word) == Some(own)
+        });
+        if shared {
+            return Err(Reason::JoinedToWord);
+        }
+        let next_word_start = self.voice.get(own + 1).ok_or(Reason::LastSound)?.start;
+        let previous_word_end = own.checked_sub(1).map_or(0, |i| self.voice[i].end);
+        // The faint ends of the words on either side are kept with them, like a breath, so no fade
+        // may cross them. They do not make the pause any shorter: how long it sounds depends on
+        // the words. What runs out of the um goes with it, so a fade may cross that, unless it
+        // reaches a word or is long enough to be a breath.
+        let is_tail = |e: &Span| {
+            let runs_out = e.start == um_voice.end && e.end != next_word_start;
+            let runs_in = e.end == um_voice.start && e.start != previous_word_end;
+            (runs_out || runs_in) && e.len() <= self.longest_tail
+        };
+        let room = Span::new(previous_word_end, next_word_start);
+        Ok(Surroundings {
+            previous_word_end,
+            um: um_voice,
+            next_word_start,
+            breaths: (self.breaths.iter())
+                .chain(self.edges.iter().filter(|e| !is_tail(e)))
+                .copied()
+                .filter(|b| b.overlaps(room))
+                .collect(),
+        })
+    }
+
+    /// Everything said that is not an um. Laughs and the like count, as the transcript need not have them.
+    pub(crate) fn content(&self, words: &[Word]) -> Vec<Span> {
+        let mut only_ums = vec![None; self.voice.len()];
+        for word in words {
+            if let Some(voice) = self.sound_of(word) {
+                let um = is_um(&word.text);
+                only_ums[voice] = Some(only_ums[voice].unwrap_or(true) && um);
+            }
+        }
+        let said = self.voice.iter().zip(only_ums);
+        said.filter(|(_, um)| *um != Some(true))
+            .map(|(voice, _)| *voice)
+            .collect()
+    }
+
+    /// The voice that a word is: the stretch it shares the most time with.
+    fn sound_of(&self, word: &Word) -> Option<usize> {
+        let shared = |v: &Span| v.end.min(word.at.end) - v.start.max(word.at.start);
+        self.voice
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.overlaps(word.at))
+            .max_by_key(|(_, v)| shared(v))
+            .map(|(i, _)| i)
+    }
+}

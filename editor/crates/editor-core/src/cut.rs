@@ -30,6 +30,25 @@ impl Span {
     pub const fn overlaps(self, other: Self) -> bool {
         self.start < other.end && other.start < self.end
     }
+
+    /// The parts that none of `others` cover, in time order.
+    pub fn without(self, others: &[Self]) -> Vec<Self> {
+        let mut others: Vec<Self> = others
+            .iter()
+            .copied()
+            .filter(|o| o.overlaps(self))
+            .collect();
+        others.sort_by_key(|o| o.start);
+        let mut parts = Vec::new();
+        let mut from = self.start;
+        for other in others {
+            parts.push(Self::new(from, other.start));
+            from = from.max(other.end);
+        }
+        parts.push(Self::new(from, self.end));
+        parts.retain(|p| !p.is_empty());
+        parts
+    }
 }
 
 /// Removes `cut_out..cut_in` from the episode and joins the two sides with a crossfade (T1).
@@ -139,6 +158,11 @@ impl CutList {
     /// Total time removed.
     pub fn removed(&self) -> i64 {
         self.0.iter().map(|c| c.removed()).sum()
+    }
+
+    /// How long a stretch of the recording lasts in the edited episode.
+    pub fn length(&self, of: Span) -> i64 {
+        self.map(of.end) - self.map(of.start)
     }
 
     /// Where a moment in the recording lands in the edited episode. A removed moment lands on the

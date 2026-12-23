@@ -127,6 +127,9 @@ fn f2_ums_are_found_and_the_result_can_be_cut_as_it_is() {
     let cut = |name: &str| found["proposed"][0][name].as_f64().unwrap();
     assert!(cut("cut_out") > 2.5 && cut("cut_out") < 3.5);
     assert!(cut("cut_in") > 3.9 && cut("cut_in") < 4.9);
+    assert!((cut("gap_before") - 2.4).abs() < 0.03);
+    assert!((cut("gap_after") - 0.8).abs() < 0.03);
+    assert_eq!(found["proposed"][0]["kind"], "um");
     let kept = 6.0 + 1.0 - (cut("cut_in") - cut("cut_out"));
 
     let cuts = format!(
@@ -176,4 +179,38 @@ fn f1_a_track_without_words_needs_a_model_to_listen_with() {
     let model = r#", "whisper": { "model": "ggml-none.bin" }"#;
     assert!(fails_with("ann.json", model).contains("ggml-none.bin"));
     assert!(fails_with("nowhere/ann.json", model).contains("no folder"));
+}
+
+#[test]
+fn a_session_is_cut_as_found_and_its_markers_say_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("show.sesx");
+    let text = r#"<sesx><session sampleRate="1000" duration="90000"><tracks>
+      <audioTrack id="1"><trackParameters><name>Ann</name></trackParameters></audioTrack>
+    </tracks><xmpMetadata><![CDATA[<x xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:d="http://ns.adobe.com/xmp/1.0/DynamicMedia/"><r:li r:parseType="Resource"><d:trackType>Cue</d:trackType><d:frameRate>f1000</d:frameRate></r:li></x>]]></xmpMetadata></session><files/></sesx>"#;
+    std::fs::write(&original, text).unwrap();
+    let found = r#"{ "proposed": [
+        { "kind": "um", "speaker": "Ann", "cut_out": 1.0, "cut_in": 3.0, "fade": 0.5,
+          "gap_before": 2.9, "gap_after": 0.9, "confidence": 1, "cleanliness": 0.8 },
+        { "kind": "pause", "speaker": null, "cut_out": 10.0, "cut_in": 15.0, "fade": 0.5,
+          "gap_before": 6.0, "gap_after": 1.0, "confidence": 1, "cleanliness": 0.8 }],
+      "dropped": [
+        { "kind": "um", "speaker": "Ann", "start": 20.0, "end": 20.4, "reason": "breath" }] }"#;
+    std::fs::write(dir.path().join("found.json"), found).unwrap();
+    let plan = dir.path().join("plan.json");
+    let cut = |name: &str, rest: &str| {
+        let new = dir.path().join(name);
+        std::fs::write(&plan, format!(r#"{{ "found": "found.json" {rest} }}"#)).unwrap();
+        let done = run("session", &[&plan, &original, &new]);
+        assert!(done.status.success(), "{done:?}");
+        std::fs::read_to_string(&new).unwrap()
+    };
+    let usual = cut("usual.sesx", "");
+    assert!(usual.contains("duration=\"83000\""));
+    assert!(usual.contains("Um (Ann) cut: gap 2.9 s to 0.9 s"));
+    assert!(usual.contains("Pause cut: gap 6.0 s to 1.0 s"));
+    assert!(!usual.contains("left"));
+    let other = cut("other.sesx", r#", "mark_cuts": false, "mark_left": true"#);
+    assert!(other.contains("Um (Ann) left: a breath is in the way"));
+    assert!(!other.contains("Pause cut"));
 }

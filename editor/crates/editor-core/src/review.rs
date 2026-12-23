@@ -18,16 +18,29 @@ pub enum Decision {
     Rejected,
 }
 
+/// What a suggestion takes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// An um or an uh.
+    Um,
+    /// Part of a pause.
+    Pause,
+}
+
 /// A cut that something thinks is worth making.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Proposal {
     /// The suggested edit.
     pub cut: Cut,
-    /// Who is speaking.
-    pub speaker: String,
-    /// Shown to the person, such as "um".
-    pub reason: String,
-    /// How sure it is that this is what `reason` says, 0 to 1.
+    /// What it takes out.
+    pub kind: Kind,
+    /// Who is speaking, or `None` if nobody is.
+    pub speaker: Option<String>,
+    /// From the end of what is said before it to the start of what is said after it, by anyone.
+    /// Ums, breaths and silence say nothing (Q2).
+    pub gap: Span,
+    /// How sure it is that this is what `kind` says, 0 to 1.
     pub confidence: f32,
     /// How likely the join is to be inaudible, 0 to 1.
     pub cleanliness: f32,
@@ -186,6 +199,20 @@ impl Review {
     /// The edit as it stands: every accepted cut.
     pub fn cuts(&self) -> Result<CutList, CutError> {
         CutList::new(self.accepted().map(|s| s.cut))
+    }
+
+    /// How long the gap around a suggestion is as recorded, and how long with this edit and every
+    /// other accepted cut made (Q2). The edit itself counts whether it is accepted or not, so the
+    /// second number follows the edges as they are dragged.
+    pub fn gap(&self, id: SuggestionId) -> Result<(i64, i64), ReviewError> {
+        let this = self.get(id).ok_or(ReviewError::Unknown)?;
+        let gap = this.proposal.gap;
+        let others = self
+            .accepted()
+            .filter(|s| s.id != id && !s.cut.reach().overlaps(this.cut.reach()))
+            .map(|s| s.cut);
+        let cuts = CutList::new(others.chain([this.cut]))?;
+        Ok((gap.len(), cuts.length(gap)))
     }
 
     /// Markers with their place in the edited episode.

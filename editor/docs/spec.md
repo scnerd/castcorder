@@ -48,12 +48,29 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **J3** If there is no room for a fade the style allows, the cut is not proposed. Neither is one that would
   collide with a cleaner one. Every um left alone says why.
 
+- **J4** Clips can be made to start a little earlier and end a little later, with the outermost part
+  faded, so that no edge is abrupt. How much is show style, and none by default. What a clip already
+  played keeps its level. An edge stops halfway to the next clip on its track, at the ends of its
+  file, and short of a cut, so nothing that was cut comes back. Joins and music are left as they are.
+
+### Pauses
+
+- **Q1** A pause is a stretch in which nobody on any track says anything. One longer than the show
+  likes is shortened with a single cut, never past what the **pause curve** asks for. Breaths in it
+  stay or go whole. A pause with music under it is left alone. So is one that an um is cut from:
+  that cut already shortens it.
+- **Q2** The **gap** around a cut runs from the end of what is said before it to the start of what is
+  said after it, by anyone. Ums, breaths and silence are part of the gap. It is known both as
+  recorded and as cut, and follows the edges as they are dragged.
+
 ### In and out
 
 - **I1** An Audition session goes in and a cut copy comes out. Everything the cuts do not touch is
   preserved. The original session is never written to.
 - **I2** Loose audio files go in and edited tracks come out, one per input track, so the tool is
   useful without Audition.
+- **I4** A cut copy carries a marker for each cut, saying what was taken out and how long the gap was
+  and is. Markers for what was found and left alone say why. Both can be turned off.
 - **I3** Handoffs are always new files. An existing file is never overwritten.
 
 ### Finding ums
@@ -69,6 +86,8 @@ Rules carry an id so tests can name them. Never reuse an id.
   cut, then take accept or reject. The order is a setting.
 - **P2** Cut-out, cut-in and fade length can always be dragged on the waveform. There is no adjust
   mode to enter.
+- **P3** The gap as recorded and as cut is measured out on the two waveforms. This can be turned off.
+- **P4** The fast pass is one way of using the tool, not the only one.
 
 ## Waiting on a person
 
@@ -77,7 +96,8 @@ Built as settings or behind a small interface, so an answer changes a value rath
 | Open                                          | Now                                   | Settled by                            |
 | --------------------------------------------- | ------------------------------------- | ------------------------------------- |
 | Default fade style                            | Measured from finished sessions       | Listening to the test edit            |
-| Whether Audition loads a cut session cleanly  | Checked by reading the file back only | Opening the test edit                 |
+| Default pause curve                           | Measured from finished sessions       | Listening to the test edit            |
+| Whether Audition draws markers in place       | It opens cut sessions and keeps them  | A look at the test edit               |
 | Whether ums pressed against a word are hidden | A setting                             | The first real fast pass              |
 | An um while someone else is talking           | Not proposed                          | Later: silence that one track instead |
 | False starts                                  | Not found yet                         | A reliable way to tell them apart     |
@@ -91,7 +111,7 @@ code: no disk, audio, network or clock. The other crates are adapters around it,
 | Crate          | Job                                                                    |
 | -------------- | ---------------------------------------------------------------------- |
 | `editor-core`  | Cuts, timeline, suggestions, decisions, style                          |
-| `editor-find`  | Turns ums in a transcript into cuts worth proposing                    |
+| `editor-find`  | Turns ums and long pauses into cuts worth proposing                    |
 | `editor-words` | Has Whisper write down what is said, ums included                      |
 | `editor-audio` | Reads WAV and FLAC, writes edited tracks                               |
 | `editor-sesx`  | Reads an Audition session, writes a cut copy ([format notes](sesx.md)) |

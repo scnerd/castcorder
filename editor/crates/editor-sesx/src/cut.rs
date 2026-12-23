@@ -1,6 +1,6 @@
 use crate::splice::Edits;
 use crate::{SessionTrack, SesxError, child, named, number};
-use editor_core::{CutList, Edge, Piece, arrange};
+use editor_core::{Clip, ClipKind, CutList, Edge, Piece, arrange};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
@@ -21,10 +21,10 @@ pub(crate) fn cut(
     cuts: &CutList,
     edits: &mut Edits,
 ) -> Result<(), SesxError> {
-    if cuts.as_slice().is_empty() {
+    let session = child(doc.root_element(), "session")?;
+    if cuts.as_slice().is_empty() && !softened(session, tracks)? {
         return Ok(());
     }
-    let session = child(doc.root_element(), "session")?;
     refuse_track_automation(session)?;
 
     let mut placed: HashMap<(i64, i64), Placed> = HashMap::new();
@@ -40,8 +40,32 @@ pub(crate) fn cut(
             })?;
         }
     }
-    let duration = number(session, "duration")?;
-    edits.set(session, "duration", duration - cuts.removed())
+    let duration = number(session, "duration")? - cuts.removed();
+    // Softening can move the last edge out past the end.
+    let ends = tracks.iter().flat_map(|t| &t.clips);
+    let ends = ends.filter(|c| c.clip.kind == ClipKind::Speech);
+    let last = ends.map(|c| cuts.map(c.clip.at.end)).max().unwrap_or(0);
+    edits.set(session, "duration", duration.max(last))
+}
+
+/// Whether any clip is no longer where the session has it.
+fn softened(session: Node, tracks: &[SessionTrack]) -> Result<bool, SesxError> {
+    for (node, track) in named(session, "audioTrack").zip(tracks) {
+        for clip in named(node, "audioClip") {
+            let id = number(clip, "id")?;
+            if let Some(known) = track.clips.iter().find(|c| c.id == id)
+                && moved(clip, &known.clip)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn moved(node: Node, clip: &Clip) -> Result<bool, SesxError> {
+    let was = (number(node, "startPoint")?, number(node, "endPoint")?);
+    Ok(was != (clip.at.start, clip.at.end))
 }
 
 /// Clip automation counts from the start of the clip's file, so it moves with the clip. How
@@ -100,14 +124,17 @@ fn cut_track(
     let nodes: Vec<Node> = named(node, "audioClip").collect();
     let layers = layers(&nodes, &by_clip)?;
     for clip in &nodes {
-        let own = &by_clip[&number(*clip, "id")?];
+        let id = number(*clip, "id")?;
+        let own = &by_clip[&id];
+        let known = track.clips.iter().find(|c| c.id == id);
+        let moved = known.map_or(Ok(false), |c| moved(*clip, &c.clip))?;
         copies(doc, *clip, own.len(), edits, |i, copy| {
             let (id, piece) = own[i];
             let length = piece.at.len();
             copy.set(*clip, "id", id)?;
             copy.set(*clip, "startPoint", piece.at.start)?;
             copy.set(*clip, "endPoint", piece.at.end)?;
-            if (piece.start, piece.end) != (Edge::Original, Edge::Original) {
+            if moved || (piece.start, piece.end) != (Edge::Original, Edge::Original) {
                 copy.set(*clip, "sourceInPoint", piece.source_start)?;
                 copy.set(*clip, "sourceOutPoint", piece.source_start + length)?;
             }
@@ -138,11 +165,16 @@ fn cut_track(
 
             if let Edge::Join { fade } = piece.start {
                 set_fade(copy, child(*clip, "fadeIn")?, 0, fade, FADE_IN_SHAPE)?;
+            } else if moved {
+                // Longer than it was, in the shape it had.
+                let fade_in = child(*clip, "fadeIn")?;
+                copy.set(fade_in, "startPoint", 0)?;
+                copy.set(fade_in, "endPoint", clips[piece.clip].fades.fade_in)?;
             }
             let fade_out = child(*clip, "fadeOut")?;
             if let Edge::Join { fade } = piece.end {
                 set_fade(copy, fade_out, length - fade, length, FADE_OUT_SHAPE)?;
-            } else if own.len() > 1 || piece.start != Edge::Original {
+            } else if moved || own.len() > 1 || piece.start != Edge::Original {
                 // Still the clip's own fade, but measured from this piece's start.
                 let fade = clips[piece.clip].fades.fade_out;
                 copy.set(fade_out, "startPoint", length - fade)?;

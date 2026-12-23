@@ -1,7 +1,7 @@
 //! Sessions made up by [`Made`], in the structure Audition writes (docs/sesx.md), then read back
 //! with a reader of the tests' own that shares nothing with the code under test but the parser.
 
-use editor_core::{Cut, CutList};
+use editor_core::{Cut, CutList, EdgeStyle};
 use editor_sesx::{Session, SesxError, write_beside};
 use proptest::prelude::*;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -701,4 +701,50 @@ fn stale_fade_points_past_the_end_of_a_clip_are_no_fade() {
     // A cut close to the end would be refused if the clip were fading there.
     let cuts = CutList::new([cut(97_000, 98_000, 1000)]).unwrap();
     check_consistent(&session.cut(&cuts, &[]).unwrap());
+}
+
+#[test]
+fn j4_clips_reach_further_out_and_fade_in_the_shape_they_had() {
+    let made = Made {
+        tracks: vec![
+            (
+                "Ann",
+                vec![
+                    clip(100_000, 50_000, 60_000),
+                    clip(200_000, 50_000, 160_000),
+                ],
+            ),
+            ("Music", vec![clip(100_000, 50_000, 60_000)]),
+        ],
+        ..Made::default()
+    };
+    let text = made.text();
+    let mut session = session(&text).unwrap();
+    let style = EdgeStyle {
+        extend: 0.5,
+        fade: 0.25,
+    };
+    let cuts = CutList::new([cut(260_000, 300_000, 4_000)]).unwrap();
+    let length = |file: &str| -> Result<i64, String> {
+        assert!(file.ends_with("0.wav"), "music is left as it is");
+        Ok(1_000_000)
+    };
+    session.soften(&style, &cuts, length).unwrap();
+    let cut = session.cut(&cuts, &[]).unwrap();
+    check_consistent(&cut);
+    let doc = xml(&cut);
+    let clips: Vec<Node> = all(&doc, "audioClip").collect();
+    let place =
+        |c: Node| ["startPoint", "endPoint", "sourceInPoint", "sourceOutPoint"].map(|n| int(c, n));
+    assert_eq!(place(clips[0]), [76_000, 174_000, 36_000, 134_000]);
+    // The cut is only 8000 samples past the second clip.
+    assert_eq!(place(clips[1]), [176_000, 258_000, 136_000, 218_000]);
+    assert_eq!(place(clips[2]), [100_000, 150_000, 60_000, 110_000]);
+    let fade = |c: Node, which: &'static str| {
+        let fade = c.children().find(|n| n.has_tag_name(which)).unwrap();
+        ["startPoint", "endPoint", "shape"].map(|n| int(fade, n))
+    };
+    assert_eq!(fade(clips[0], "fadeIn"), [0, 12_000, 7]);
+    assert_eq!(fade(clips[0], "fadeOut"), [86_000, 98_000, 8]);
+    assert_eq!(fade(clips[1], "fadeOut"), [74_000, 82_000, 8]);
 }
