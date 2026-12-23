@@ -144,12 +144,15 @@ pub(super) fn relayout() {
         set_style(
             &stage,
             &format!(
-                "grid-template-columns: repeat({}, {:.0}px); grid-auto-rows: {:.0}px;",
-                g.cols, g.w, g.h
+                "grid-template-columns: repeat({}, {:.1}px); grid-auto-rows: {:.0}px;",
+                2 * g.cols,
+                ((g.w - GAP) / 2.0).max(0.0),
+                g.h
             ),
         );
-        for t in &tiles {
-            set_style(t, "");
+        for (i, t) in tiles.iter().enumerate() {
+            let at = layout::half_column(tiles.len() as u32, g.cols, i as u32);
+            set_style(t, &format!("grid-column: {at} / span 2;"));
         }
         return;
     };

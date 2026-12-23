@@ -535,6 +535,9 @@ struct Ui {
     chat_error: RwSignal<String>,
     /// The last producer request's result.
     producer_result: RwSignal<String>,
+    /// Why the host refused what this producer just asked, until dismissed
+    /// or the next thing they ask is done.
+    refused: RwSignal<Option<String>>,
     /// The last debug request's result.
     debug_result: RwSignal<String>,
     /// Whether this guest wants its camera on, and what it is doing

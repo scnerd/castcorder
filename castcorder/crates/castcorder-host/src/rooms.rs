@@ -34,6 +34,8 @@ use castcorder_port_clock::Clock;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use crate::person::write_atomic;
+
 /// Each call's metadata file, in its folder.
 pub const CALL_META: &str = "call.json";
 
@@ -137,11 +139,10 @@ pub fn read_meta(call_dir: &Path) -> Option<CallMeta> {
     serde_json::from_str(&text).ok()
 }
 
-/// Write a file whole: a temporary beside it, then a rename.
-fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+/// Save a room's settings and people (`room.json`).
+pub(crate) fn save_room(room_dir: &Path, room: &crate::room::Room) -> io::Result<()> {
+    std::fs::create_dir_all(room_dir)?;
+    write_atomic(&room_dir.join("room.json"), &room.to_json())
 }
 
 /// Write a call's metadata.
@@ -463,6 +464,42 @@ mod tests {
             "2026-12-16"
         );
         let _ = std::fs::remove_dir_all(&room);
+    }
+
+    /// Whoever has the old file open goes on reading it whole: it is replaced,
+    /// never emptied and filled again (a CI run read `room.json` empty; a host
+    /// that stopped there would have lost the room's people and password).
+    #[cfg(unix)]
+    #[test]
+    fn a_rooms_files_are_replaced_whole() {
+        use std::io::Read;
+        let dir = tmp("whole");
+        let rest = |mut f: std::fs::File| {
+            let mut s = String::new();
+            f.read_to_string(&mut s).unwrap();
+            s
+        };
+        let mut room = crate::room::Room::new(false);
+        save_room(&dir, &room).unwrap();
+        let old = std::fs::File::open(dir.join("room.json")).unwrap();
+        room.set_title("The Show").unwrap();
+        save_room(&dir, &room).unwrap();
+        assert!(!rest(old).contains("The Show"));
+        let now = std::fs::read_to_string(dir.join("room.json")).unwrap();
+        assert!(now.contains("The Show"));
+
+        let first = crate::rendezvous::call_secret(&dir).unwrap();
+        let old = std::fs::File::open(dir.join("call-secret")).unwrap();
+        let shared = crate::rendezvous::SharedSecrets::default();
+        crate::rendezvous::regenerate_secret(&dir, "r", &shared).unwrap();
+        assert_eq!(rest(old).trim(), first.encode());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

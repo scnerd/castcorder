@@ -174,7 +174,11 @@ export async function personAction(page, name, cls) {
 
 // Open the People panel's folded sections (Room settings, Calls in this
 // room, Connection details) before using a control inside them.
-export const unfold = (page) => page.evaluate(() => { for (const d of document.querySelectorAll('details.fold')) d.open = true; });
+// They are drawn once the host sent the room, a moment after joining.
+export const unfold = async (page) => {
+  await page.waitForSelector('#room-settings', { state: 'attached', timeout: 5000 }).catch(() => {});
+  await page.evaluate(() => { for (const d of document.querySelectorAll('details.fold')) d.open = true; });
+};
 
 // The proof of a call secret a guest shows the rendezvous to be given relay
 // credentials (`?proof=`): HKDF-SHA256 of the secret's bytes, as

@@ -118,6 +118,7 @@ import { lateCameraChecks } from './lib/latecamera.mjs';
 import { leaveTakeChecks } from './lib/leavetake.mjs';
 import { missingChecks } from './lib/missing.mjs';
 import { hostOffChecks } from './lib/hostoff.mjs';
+import { newCallChecks } from './lib/newcall.mjs';
 import { silentMicChecks } from './lib/silentmic.mjs';
 import { formsChecks } from './lib/forms.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
@@ -412,6 +413,7 @@ try {
   if (FULL && want('leavetake')) await section(leaveTakeChecks);
   if (FULL && want('missing')) await section(missingChecks);
   if (FULL && want('hostoff')) await section(hostOffChecks);
+  if (FULL && want('newcall')) await section(newCallChecks);
   if (FULL && want('silentmic')) await section(silentMicChecks);
   if (FULL && want('forms')) await section(formsChecks);
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);

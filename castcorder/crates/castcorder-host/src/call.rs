@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -445,6 +446,9 @@ pub struct Call<C: Clock = SystemClock> {
     convert: Option<mpsc::Sender<(FsStorage, Vec<String>, bool)>>,
     /// Each take's aligned tracks, as the align thread reports them.
     aligned: crate::tracks::Aligned,
+    /// Counts the calls opened: takes number alike across calls, so a take of
+    /// the last one aligned after everyone moved on is not this one's.
+    call_epoch: Arc<AtomicU64>,
     /// Whether takes aligned in an earlier run were read into `aligned`.
     aligned_seeded: bool,
     /// Who recorded each take of the open call, read from its folder when
@@ -543,19 +547,20 @@ fn spawn_converter() -> mpsc::Sender<(FsStorage, Vec<String>, bool)> {
 /// Requests for a take already queued are merged; a take whose tracks keep
 /// arriving is aligned again after each.
 ///
-/// A job: the take, its folder, whether it is the open call's, and whether
-/// its room keeps WAVs once their FLAC verifies (`Call::keep_wav_for`).
-type AlignJob = (TakeId, FsStorage, bool, bool);
+/// A job: the take, its folder, which opening of a call it is of (`None`:
+/// another call's; see `Call::call_epoch`), and whether its room keeps WAVs once their FLAC verifies (`Call::keep_wav_for`).
+type AlignJob = (TakeId, FsStorage, Option<u64>, bool);
 
 fn spawn_aligner(
     cfg: castcorder_align::AlignConfig,
     aligned: crate::tracks::Aligned,
+    epoch: Arc<AtomicU64>,
 ) -> mpsc::Sender<AlignJob> {
     let (tx, rx) = mpsc::channel::<AlignJob>();
     let spawned = thread::Builder::new().name("align".into()).spawn(move || {
         while let Ok(first) = rx.recv() {
             // Keyed by the take's folder: other calls' takes number alike.
-            let mut jobs: BTreeMap<std::path::PathBuf, (u32, FsStorage, bool, bool)> =
+            let mut jobs: BTreeMap<std::path::PathBuf, (u32, FsStorage, Option<u64>, bool)> =
                 BTreeMap::new();
             jobs.insert(
                 first.1.root().to_path_buf(),
@@ -564,7 +569,7 @@ fn spawn_aligner(
             while let Ok((t, d, open, keep)) = rx.try_recv() {
                 jobs.insert(d.root().to_path_buf(), (t.0, d, open, keep));
             }
-            for (_, (take, dir, open, keep_wav)) in jobs {
+            for (_, (take, dir, of, keep_wav)) in jobs {
                 // The host's own recorder finalises its timing file just
                 // after the take stops; give it a moment.
                 for _ in 0..50 {
@@ -592,7 +597,9 @@ fn spawn_aligner(
                         // Only the open call's takes are tracked in memory
                         // (take numbers repeat across calls); another call's
                         // are read from their folder when it opens.
-                        if open && let Ok(mut a) = aligned.lock() {
+                        if let Ok(mut a) = aligned.lock()
+                            && of == Some(epoch.load(Ordering::SeqCst))
+                        {
                             a.insert(
                                 take,
                                 s.tracks
@@ -608,7 +615,7 @@ fn spawn_aligner(
                 // Another call's take, once all in: every track as FLAC too, beside
                 // its WAV (cast-4yhj). The open call's tracks are converted as
                 // each lands, by the convert thread (cast-5nbd).
-                if !open
+                if of.is_none()
                     && castcorder_core::library::read_entries(&dir)
                         .is_ok_and(|e| castcorder_align::ready(&e))
                 {
@@ -703,6 +710,7 @@ impl<C: Clock + Clone> Call<C> {
             local_busy: Default::default(),
             convert: None,
             aligned: Default::default(),
+            call_epoch: Arc::default(),
             aligned_seeded: false,
             expected: BTreeMap::new(),
             tracks_sent: BTreeMap::new(),
@@ -741,9 +749,7 @@ impl<C: Clock + Clone> Call<C> {
             return;
         }
         let dir = self.rooms.room_dir(&self.room_name);
-        if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|()| std::fs::write(dir.join("room.json"), self.room.to_json()))
-        {
+        if let Err(e) = crate::rooms::save_room(&dir, &self.room) {
             warn!(room = %self.room_name, error = %e, "room.json not saved; devices and settings will not survive a restart");
         }
     }
@@ -1380,7 +1386,11 @@ impl<C: Clock + Clone> Call<C> {
     /// Align each take once its guests' audio tracks and timing metadata
     /// are all verified, and again when a late track arrives.
     pub fn with_alignment(mut self, cfg: castcorder_align::AlignConfig) -> Self {
-        self.align = Some(spawn_aligner(cfg, self.aligned.clone()));
+        self.align = Some(spawn_aligner(
+            cfg,
+            self.aligned.clone(),
+            self.call_epoch.clone(),
+        ));
         self.convert = Some(spawn_converter());
         self
     }
@@ -1427,6 +1437,7 @@ impl<C: Clock + Clone> Call<C> {
     /// their tracks are in.
     fn align_completed(&mut self, takes: Vec<TakeId>) {
         let keep_wav = self.keep_wav_for(&self.room_name.clone());
+        let epoch = self.call_epoch.load(Ordering::SeqCst);
         let Some(tx) = &self.align else {
             return;
         };
@@ -1445,7 +1456,7 @@ impl<C: Clock + Clone> Call<C> {
             let ready = library.entries(take).map(|e| castcorder_align::usable(&e));
             match (ready, library.take_dir(take)) {
                 (Ok(true), Ok(dir)) => {
-                    if tx.send((take, dir.clone(), true, keep_wav)).is_err() {
+                    if tx.send((take, dir.clone(), Some(epoch), keep_wav)).is_err() {
                         warn!(take = take.0, "align thread gone; take not aligned");
                     }
                 }
@@ -1630,7 +1641,7 @@ impl<C: Clock + Clone> Call<C> {
         match (ready, library.take_dir(take)) {
             (Ok(true), Ok(dir)) => {
                 info!(call = %key, take = take.0, "aligning a take of another call");
-                if tx.send((take, dir.clone(), false, keep_wav)).is_err() {
+                if tx.send((take, dir.clone(), None, keep_wav)).is_err() {
                     warn!(take = take.0, "align thread gone; take not aligned");
                 }
             }

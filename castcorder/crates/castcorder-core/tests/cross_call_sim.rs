@@ -228,6 +228,92 @@ fn an_old_calls_tracks_land_in_that_call_and_a_foreign_one_stays_on_the_device()
     assert_eq!(pending, ["t-foreign-1-mic"]);
 }
 
+/// Everyone moves into a new call while a track of the last one is under way
+/// and another waits: both go on into the call they were recorded in, without
+/// being offered again, and a take of the new call files into the new one.
+#[test]
+fn a_new_call_leaves_what_is_under_way_going_into_the_last_one() {
+    let root = SimDisk::new(41).subdir("room").unwrap();
+    let mut open = Library::open(&root, OLD, cfg()).unwrap();
+    open.admit(DEVICE).unwrap();
+    let guest = SimDisk::new(42);
+    let mut outbox: GuestOutbox<SimFile> = GuestOutbox::new("host", cfg());
+    let add = |outbox: &mut GuestOutbox<SimFile>, name: &str, take, size, seed| {
+        let file = format!("{name}.wav");
+        let mut f = guest.open(&file).unwrap();
+        f.write_at(0, &data(seed, size)).unwrap();
+        f.sync().unwrap();
+        let o = offer(name, take, SourceKind::Audio);
+        outbox.add(o, guest.open(&file).unwrap()).unwrap();
+    };
+    add(&mut outbox, "t-old-1-mic", 1, 900 * 1024, 1);
+    add(&mut outbox, "t-old-2-mic", 2, 100 * 1024, 2);
+    let (mut g, h) = mem_link(None, None);
+    let mut puller = Puller::new(OLD, "Alice", h);
+    for o in outbox.pending() {
+        puller.offer(&mut open, &o).unwrap();
+    }
+    let mut confirmed: Vec<String> = Vec::new();
+    for _ in 0..4 {
+        confirmed.extend(
+            outbox
+                .pump(&mut g, MAX_BUFFERED)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.name),
+        );
+        puller.poll(&mut open, false).unwrap();
+    }
+    assert!(
+        confirmed.is_empty() && puller.receiving().is_some(),
+        "take 1 is under way"
+    );
+
+    let mut others = BTreeMap::from([(OLD.to_string(), open)]);
+    let mut open = Library::open(&root, NOW, cfg()).unwrap();
+    open.admit(DEVICE).unwrap();
+    puller.moved(OLD, NOW);
+    assert!(puller.files_by_key());
+    add(&mut outbox, "t-now-1-mic", 1, 50 * 1024, 3);
+    let pending = outbox.pending();
+    let now = pending.iter().find(|o| o.name == "t-now-1-mic").unwrap();
+    puller.offer(&mut open, now).unwrap();
+    for _ in 0..40_000 {
+        confirmed.extend(
+            outbox
+                .pump(&mut g, MAX_BUFFERED)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.name),
+        );
+        let mut set = CallSet {
+            open: Some(&mut open),
+            open_key: Some(NOW),
+            others: &mut others,
+        };
+        puller.poll(&mut set, false).unwrap();
+        if confirmed.len() == 3 && puller.is_idle() {
+            break;
+        }
+    }
+    confirmed.sort();
+    assert_eq!(confirmed, ["t-now-1-mic", "t-old-1-mic", "t-old-2-mic"]);
+    assert_eq!(puller.take_completed().len(), 1);
+    assert_eq!(puller.take_completed_elsewhere().len(), 2);
+    assert!(!puller.files_by_key());
+    for (call, take, name, size, seed) in [
+        (OLD, 1, "t-old-1-mic", 900 * 1024, 1),
+        (OLD, 2, "t-old-2-mic", 100 * 1024, 2),
+        (NOW, 1, "t-now-1-mic", 50 * 1024, 3),
+    ] {
+        let mut lib = Library::open(&root, call, cfg()).unwrap();
+        let entry = lib.entry(TakeId(take), DEVICE, name).unwrap().unwrap();
+        assert!(entry.verified, "{name}");
+        let dir = lib.take_dir(TakeId(take)).unwrap();
+        assert_eq!(contents(dir, &entry.file), data(seed, size), "{name}");
+    }
+}
+
 #[test]
 fn membership_survives_a_restart_and_a_torn_append() {
     let disk = SimDisk::new(13);

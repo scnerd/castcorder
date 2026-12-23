@@ -1190,6 +1190,36 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
         })
     }
 
+    /// The guest moved from the open call (`key` in [`CallSet::others`]) into
+    /// `call`: what it still delivers of the old one goes on, filed by key
+    /// from here, whatever of it is queued, under way or just done.
+    pub fn moved(&mut self, key: &str, call: impl Into<String>) {
+        self.call = call.into();
+        let keyed = |mut k: QueueKey| {
+            k.5.get_or_insert_with(|| key.to_string());
+            k
+        };
+        self.queue = std::mem::take(&mut self.queue)
+            .into_iter()
+            .map(|(k, o)| (keyed(k), o))
+            .collect();
+        if let Some(c) = &mut self.current {
+            c.key = keyed(c.key.clone());
+            c.call.get_or_insert_with(|| key.to_string());
+        }
+        let done = std::mem::take(&mut self.completed);
+        self.completed_elsewhere
+            .extend(done.into_iter().map(|e| (key.to_string(), e)));
+    }
+
+    /// Whether anything is queued or under way for a call filed by key: its
+    /// library must stay open.
+    pub fn files_by_key(&self) -> bool {
+        !self.completed_elsewhere.is_empty()
+            || self.queue.keys().any(|k| k.5.is_some())
+            || self.current.as_ref().is_some_and(|c| c.call.is_some())
+    }
+
     /// Whether the channel is closed (drop the puller with [`disconnect`](Self::disconnect)).
     pub fn is_closed(&self) -> bool {
         self.closed

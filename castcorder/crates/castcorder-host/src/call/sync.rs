@@ -288,23 +288,30 @@ impl<C: Clock + Clone> Call<C> {
             .collect()
     }
 
-    /// Before the open call closes or another opens: while sync-only
-    /// connections may be filing into it, keep its library under its key,
+    /// Before the open call closes or another opens: while something may
+    /// still be filed into it, keep its library under its key,
     /// so one library serves its folder.
     pub(super) fn park_open(&mut self) {
         let library = self.library.take();
         if let (Some(library), Some(call)) = (library, &self.call_id)
-            && !self.syncers.is_empty()
+            && self.files_by_key()
         {
             self.elsewhere
                 .insert(format!("{}/{call}", self.room_name), library);
         }
     }
 
-    /// Drop other calls' libraries unless a sync-only connection may still
-    /// be filing into them.
+    /// Whether anyone may still be filing into calls by key: a sync-only
+    /// connection, or a guest delivering tracks of another call than the open
+    /// one (everyone moved to a new call before theirs were in).
+    fn files_by_key(&self) -> bool {
+        !self.syncers.is_empty() || self.pullers.values().any(Puller::files_by_key)
+    }
+
+    /// Drop other calls' libraries unless something may still be filed into
+    /// them.
     pub(super) fn forget_elsewhere(&mut self) {
-        if self.syncers.is_empty() {
+        if !self.files_by_key() {
             self.elsewhere.clear();
         }
     }

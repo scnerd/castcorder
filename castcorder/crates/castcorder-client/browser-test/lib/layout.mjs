@@ -69,6 +69,17 @@ export async function layoutChecks() {
   check(!grid.tiles.some((t, i) => grid.tiles.slice(i + 1).some((u) => overlap(t, u))), 'no tiles overlap');
   check(a.h > 180, 'beside two panels, three tiles are larger than the old 180 px strips: ' + JSON.stringify(a));
 
+  // Two above one: the last row sits in the middle.
+  await P.setViewportSize({ width: 1800, height: 800 });
+  const two = await waitFor(async () => {
+    const b = await boxes(P);
+    return b.tiles.length === 3 && Math.abs(b.tiles[0].y - b.tiles[1].y) < 2 && b.tiles[2].y > b.tiles[0].y + 50 ? b : null;
+  }, 'two tiles above one', 10000, 600);
+  const last = two.tiles[2];
+  check(Math.abs(last.x + last.w / 2 - (two.tiles[0].x + two.tiles[1].x + two.tiles[1].w) / 2) < 3,
+    'a last row that is not full sits in the middle: ' + JSON.stringify(two.tiles));
+  await P.setViewportSize({ width: 1280, height: 800 });
+
   // Pin L1: large, the others small in a strip.
   const l1 = grid.tiles.find((t) => t.key.startsWith('L1'));
   check(!!l1, 'L1 has a tile: ' + JSON.stringify(grid.tiles.map((t) => t.key)));
@@ -108,5 +119,11 @@ export async function layoutChecks() {
   await waitFor(async () => P.evaluate(() => !document.querySelector('.stage').getAttribute('style')
     && !document.querySelector('.stage').classList.contains('fitted')), 'a phone-width page drops the fitted layout', 5000);
   check(true, 'a phone-width page keeps the phone layout');
+  const clear = await P.evaluate(() => {
+    const own = document.querySelector('.stage > .tile').getBoundingClientRect();
+    const level = document.querySelector('#remote .tile:last-child .tile-level').getBoundingClientRect();
+    return level.width > 0 && level.right <= own.left;
+  });
+  check(clear, 'the own picture on a phone leaves the last person\x27s level in sight');
   console.log('layout: grid ' + Math.round(a.w) + 'x' + Math.round(a.h) + ', pinned ' + Math.round(big.w) + 'x' + Math.round(big.h));
 }
