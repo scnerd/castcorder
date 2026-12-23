@@ -93,6 +93,11 @@ pub struct Hearing {
     pub voice_below_usual: f64,
     /// Voice shorter than this is a click.
     pub shortest_voice: f64,
+    /// A sound that no transcribed word touches is a loud breath, not voice, if it is at least this
+    /// many decibels under the speaker's usual level and no longer than `longest_breath`.
+    pub breath_below_usual: f64,
+    /// See `breath_below_usual`.
+    pub longest_breath: f64,
     /// Quiet shorter than this, inside voice, is part of a word.
     pub bridge: f64,
     /// A breath is quieter than voice, but at least this many decibels over the background.
@@ -109,6 +114,8 @@ impl Default for Hearing {
         Self {
             voice_below_usual: 18.0,
             shortest_voice: 0.05,
+            breath_below_usual: 12.0,
+            longest_breath: 0.8,
             bridge: 0.08,
             breath_above_background: 10.0,
             shortest_breath: 0.08,

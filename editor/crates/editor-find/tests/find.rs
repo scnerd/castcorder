@@ -340,3 +340,43 @@ fn q1_a_pause_with_music_under_it_is_left_alone() {
     assert!(found.proposals.is_empty());
     assert_eq!(found.dropped[0].reason, Reason::Music);
 }
+
+/// Ann with a sound at 3.6 s, after an um, that no transcript mentions.
+fn with_an_unknown_sound(level: f64) -> Speaker {
+    let sounds = [
+        ("so", 1.0, 2.0),
+        ("um", 3.0, 3.4),
+        ("?", 3.9, 4.3),
+        ("yes", 4.8, 6.0),
+    ];
+    let mut samples = vec![0.0; at(10.0) as usize];
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let time = seconds(i as i64);
+        let loud = sounds
+            .iter()
+            .find(|(_, from, to)| (*from..*to).contains(&time));
+        let gain = loud.map_or(0.0005, |(text, ..)| if *text == "?" { level } else { 0.3 });
+        *sample = gain * (i as f64 * 0.1).sin();
+    }
+    let mut ann = speaker("Ann", 1.0, 10.0, &sounds);
+    ann.words.remove(2);
+    ann.levels = Levels::new(RATE);
+    ann.levels.push(&samples);
+    ann
+}
+
+#[test]
+fn q2_a_loud_breath_is_not_something_said() {
+    // 16 dB under her voice: a breath. The gap runs past it, and the cut takes it whole or leaves
+    // it whole.
+    let breath = find(&[with_an_unknown_sound(0.047)]);
+    assert!((seconds(breath[0].gap.len()) - 2.8).abs() < 0.03);
+    assert!(left(&breath[0]) < 1.05, "{}", left(&breath[0]));
+    let sound = Span::new(at(3.9), at(4.3));
+    let cut = breath[0].cut;
+    assert!(!cut.outgoing().overlaps(sound) && !cut.incoming().overlaps(sound));
+    // As loud as her voice: a laugh, or a word that was missed. It stays.
+    let laugh = find(&[with_an_unknown_sound(0.25)]);
+    assert!((seconds(laugh[0].gap.len()) - 1.9).abs() < 0.03);
+    assert!(!laugh[0].cut.reach().overlaps(sound));
+}

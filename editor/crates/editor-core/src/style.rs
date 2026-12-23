@@ -33,8 +33,10 @@ pub struct Surroundings {
 
 /// Places a cut around an um the way `style` asks, or returns `None` if no acceptable fade fits.
 ///
-/// It gives up fade length only when it must: for each length, longest first, it looks for the
-/// place nearest the style's preferred one that touches neither the um nor a breath.
+/// For each fade length, longest first, it looks for the place nearest the style's preferred one
+/// that touches neither the um nor a breath. It gives up as much as half the fade if that gets the
+/// pause down to about what the style asks for, as when a breath would otherwise stay in, and
+/// beyond that only what it must.
 pub fn propose_cut(around: &Surroundings, style: &JoinStyle, rate: u32) -> Option<Cut> {
     let samples = |seconds: f64| (seconds * f64::from(rate)).round() as i64;
     let step = i64::from(rate / 200).max(1);
@@ -46,6 +48,9 @@ pub fn propose_cut(around: &Surroundings, style: &JoinStyle, rate: u32) -> Optio
         .max(shortest)
         .min(samples(style.max_fade));
 
+    let whole = around.next_word_start - around.previous_word_end;
+    let near_enough = samples(style.pause * 1.25);
+    let mut generous = None;
     let mut fade = longest;
     while fade >= shortest {
         let incoming = place(
@@ -61,16 +66,23 @@ pub fn propose_cut(around: &Surroundings, style: &JoinStyle, rate: u32) -> Optio
             let quiet_after = after.end - incoming.end;
             let preferred = before.start + samples(style.pause) - quiet_after - fade;
             if let Some(outgoing) = place(before, fade, preferred, step, &around.breaths) {
-                return Some(Cut {
+                let cut = Cut {
                     cut_out: outgoing.start + fade / 2,
                     cut_in: incoming.start + fade / 2,
                     fade,
-                });
+                };
+                let first = *generous.get_or_insert(cut);
+                if fade * 2 < longest {
+                    return Some(first);
+                }
+                if whole - cut.removed() <= near_enough {
+                    return Some(cut);
+                }
             }
         }
         fade -= step;
     }
-    None
+    generous
 }
 
 /// The stretch of `fade` samples inside `room`, clear of breaths, that starts nearest `preferred`.

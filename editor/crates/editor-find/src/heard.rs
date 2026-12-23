@@ -28,16 +28,23 @@ impl Heard {
         };
         let voice_level = usual - hearing.voice_below_usual;
         let breath_level = background + hearing.breath_above_background;
-        let voice = levels.above(
-            voice_level,
-            samples(hearing.bridge),
-            samples(hearing.shortest_voice),
-        );
+        let (mut breaths, voice): (Vec<Span>, Vec<Span>) = levels
+            .above(
+                voice_level,
+                samples(hearing.bridge),
+                samples(hearing.shortest_voice),
+            )
+            .into_iter()
+            .partition(|sound| {
+                let level = levels.typical([*sound].into_iter(), 0.5);
+                sound.len() <= samples(hearing.longest_breath)
+                    && level.is_some_and(|level| level <= usual - hearing.breath_below_usual)
+                    && !speaker.words.iter().any(|word| word.at.overlaps(*sound))
+            });
         let mut edges = Vec::new();
-        let mut breaths = Vec::new();
         if breath_level < voice_level {
             for sound in levels.above(breath_level, levels.step(), 0) {
-                for soft in sound.without(&voice) {
+                for soft in sound.without(&[&voice[..], &breaths[..]].concat()) {
                     if voice
                         .iter()
                         .any(|w| w.end == soft.start || w.start == soft.end)

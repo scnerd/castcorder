@@ -44,7 +44,8 @@ Rules carry an id so tests can name them. Never reuse an id.
   track already lay on top of each other, the longest one sets the fade and the others keep the
   edges they had.
 - **J2** A proposed fade does not cross a known audible breath. A breath is kept whole or removed
-  whole. The faint end of the um itself is not a breath.
+  whole. The faint end of the um itself is not a breath. A sound no transcribed word
+  touches is a breath only if it is short and well under the speaker's usual level.
 - **J3** If there is no room for a fade the style allows, the cut is not proposed. Neither is one that would
   collide with a cleaner one. Every um left alone says why.
 
