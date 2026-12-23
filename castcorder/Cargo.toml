@@ -87,6 +87,13 @@ tracing-subscriber = { version = "0.3", default-features = false, features = [
   "std",
 ] }
 
+# The call page (crates/castcorder-client/index.html): release without the
+# function names, which were 22 of its 27 MB. Every guest downloads them, and
+# Cloudflare refuses a file over 25 MiB. A panic still says its file and line.
+[profile.page]
+inherits = "release"
+strip = "symbols"
+
 # Aligned-track rendering is a windowed-sinc per output sample: unoptimised it
 # makes the synthetic tests slow.
 [profile.dev.package.castcorder-align]
