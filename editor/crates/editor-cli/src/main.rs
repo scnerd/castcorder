@@ -30,9 +30,11 @@
 //! ```
 //!
 //! With `"edges": { "extend": 0.5, "fade": 0.25 }`, every clip in the session also starts and ends
-//! that much further out, with the outermost part faded. `"found": "found.json"` makes every cut
-//! that `find` proposed, each with a marker that says what it did; add `"mark_left": true` for a
-//! marker on everything it left alone too, saying why, or `"mark_cuts": false` for none on cuts.
+//! about that much further out, with the outermost part faded in silence. `"found": "found.json"`
+//! makes every cut that `find` proposed. Each gets a marker that says what it did, and each um
+//! left alone gets one that says why, unless `"mark_cuts"` or `"mark_left"` is `false`. With
+//! `"markers_in_files": true` they go on the clips and not on the session, so that they follow
+//! later edits: the new session then plays copies of the recordings, made beside it.
 //!
 //! To find ums, say how the show likes its joins and which Whisper model to listen with, a file
 //! from whisper.cpp under its own name:
@@ -54,15 +56,15 @@
 //! and one made some other way will do too. Whisper keeps ums because its `prompt` has some; give
 //! your own next to `model` if it suits the show better.
 
-use editor_audio::{Placed, Source, Track, render};
+use editor_audio::{Placed, Source, Track, copy_with_markers, render};
 use editor_core::{
     ClipKind, Cut, CutList, EdgeStyle, JoinStyle, Kind, PauseCurve, Recording, Span,
 };
-use editor_find::{Hearing, Levels, Reason, Room, Speaker, Word};
-use editor_sesx::{Session, write_beside};
+use editor_find::{DOUBTFUL, Hearing, Levels, Reason, Room, Speaker, Word};
+use editor_sesx::{Mark, Session, mark_file, write_beside};
 use editor_words::{Listener, PROMPT};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -82,8 +84,10 @@ struct Plan {
     found: Option<PathBuf>,
     #[serde(default = "yes")]
     mark_cuts: bool,
-    #[serde(default)]
+    #[serde(default = "yes")]
     mark_left: bool,
+    #[serde(default)]
+    markers_in_files: bool,
     edges: Option<EdgeStyle>,
     style: Option<JoinStyle>,
     pauses: Option<PauseCurve>,
@@ -134,14 +138,35 @@ impl Plan {
         })
     }
 
-    /// The plan's own markers, then the ones that say what `find` did.
-    fn markers(&self, found: &Report) -> Vec<(f64, String)> {
-        let own = self.markers.iter().map(|m| (m.at, m.name.clone()));
-        let cuts = found.proposed.iter().filter(|_| self.mark_cuts);
-        let left = found.dropped.iter().filter(|_| self.mark_left);
-        own.chain(cuts.map(|p| (p.cut.cut_out, p.explain())))
-            .chain(left.map(|d| (d.start, d.explain())))
-            .collect()
+    /// The plan's own markers, then the ones that say what `find` did, by the time and the track
+    /// they are about.
+    fn marks(&self, found: &Report, cuts: &CutList, rate: u32) -> Vec<Mark> {
+        let own = self.markers.iter().map(|m| Mark {
+            at: samples(m.at, rate),
+            track: None,
+            name: m.name.clone(),
+        });
+        let made = found.proposed.iter().filter(|_| self.mark_cuts);
+        let made = made.map(|p| Mark {
+            // The last moment before the cut that is sure to be kept.
+            at: samples(p.cut.cut_out, rate) - samples(p.cut.fade, rate) / 2 - 1,
+            track: p.speaker.clone(),
+            name: p.explain(),
+        });
+        let left = found.dropped.iter().filter(|d| {
+            self.mark_left && d.kind == Kind::Um && !matches!(d.reason, Reason::NotHeard)
+        });
+        let left = left.map(|d| Mark {
+            at: samples(d.start, rate),
+            track: d.speaker.clone(),
+            name: d.explain(),
+        });
+        // Inside a cut there is nothing to put a marker on.
+        let kept = |mark: &Mark| {
+            let mut cuts = cuts.as_slice().iter();
+            !cuts.any(|c| (c.cut_out..c.cut_in).contains(&mark.at))
+        };
+        own.chain(made).chain(left.filter(kept)).collect()
     }
 }
 
@@ -217,8 +242,13 @@ struct Proposed {
 
 impl Proposed {
     fn explain(&self) -> String {
+        let check = if self.confidence <= DOUBTFUL {
+            " (check: takes out a sound)"
+        } else {
+            ""
+        };
         format!(
-            "{} cut: gap {:.1} s to {:.1} s",
+            "{} cut: gap {:.1} s to {:.1} s{check}",
             name(self.kind, self.speaker.as_deref()),
             self.gap_before,
             self.gap_after
@@ -453,15 +483,10 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
     }
     let seconds = |samples: i64| samples as f64 / f64::from(rate);
     let room = Room::listen(speakers, &plan.hearing, rate);
-    let mut found = room.ums(&style);
-    if let Some(curve) = &plan.pauses {
-        let pauses = room.pauses(&found.proposals, &music, curve, &style);
-        found.proposals.extend(pauses.proposals);
-        found.dropped.extend(pauses.dropped);
-        found
-            .proposals
-            .sort_by(|a, b| b.cleanliness.total_cmp(&a.cleanliness));
-    }
+    let found = match &plan.pauses {
+        Some(curve) => room.everything(&music, curve, &style),
+        None => room.ums(&style),
+    };
     let proposed = found
         .proposals
         .into_iter()
@@ -531,15 +556,78 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
         }
         session.soften(edges, &cuts, &recordings);
     }
-    let markers = plan.markers(&found);
-    let markers: Vec<(i64, &str)> = markers
+    let mut marks = plan.marks(&found, &cuts, session.rate());
+    if plan.markers_in_files {
+        let placed = session.place(marks);
+        marks = placed.elsewhere;
+        session.play_copies(copies(&placed.in_files, new)?);
+    }
+    let markers: Vec<(i64, &str)> = marks
         .iter()
-        .map(|(at, name)| (cuts.map(samples(*at, session.rate())), name.as_str()))
+        .map(|mark| (cuts.map(mark.at), mark.name.as_str()))
         .collect();
     write_beside(original, new, &session.cut(&cuts, &markers)?)?;
     println!("{}", new.display());
     report(&cuts, session.rate());
     Ok(())
+}
+
+/// Copies each recording to lie beside the new session, with its markers where Audition keeps them:
+/// for a FLAC, in an `.xmp` file beside it. The recordings themselves are only read (I5).
+fn copies(
+    files: &BTreeMap<String, Vec<(i64, String)>>,
+    session: &Path,
+) -> Result<HashMap<String, PathBuf>, Box<dyn Error>> {
+    let folder = std::path::absolute(session)?;
+    let folder = folder.parent().ok_or("the new session has no folder")?;
+    let stem = |path: &Path| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    // Everything is checked before anything is written.
+    let mut planned = Vec::new();
+    let mut taken = HashSet::new();
+    for (file, markers) in files {
+        let from = PathBuf::from(file);
+        let kind = from
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let name = format!("{} - {}.{kind}", stem(&from), stem(session));
+        let to = folder.join(&name);
+        if !taken.insert(name.to_lowercase()) {
+            return Err(format!("two recordings would both be copied to {name}").into());
+        }
+        for path in [session.to_owned(), to.clone(), to.with_extension("xmp")] {
+            if path.exists() {
+                return Err(format!("{} already exists", path.display()).into());
+            }
+        }
+        planned.push((file, from, to, markers));
+    }
+    let mut copies = HashMap::new();
+    for (file, from, to, markers) in planned {
+        let markers: Vec<(i64, &str)> = markers.iter().map(|(at, n)| (*at, n.as_str())).collect();
+        if to
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
+        {
+            let beside = from.with_extension("xmp");
+            let known = beside.exists().then(|| std::fs::read_to_string(&beside));
+            let known = known.transpose()?;
+            let rate = Source::open(&from)?.format().rate;
+            let xmp = mark_file(known.as_deref(), rate, &markers)?;
+            std::fs::copy(&from, &to)?;
+            std::fs::write(to.with_extension("xmp"), xmp)?;
+        } else {
+            copy_with_markers(&from, &to, &markers)?;
+        }
+        copies.insert(file.clone(), to);
+    }
+    Ok(copies)
 }
 
 fn tracks(plan: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {

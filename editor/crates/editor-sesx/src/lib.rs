@@ -10,14 +10,16 @@ mod cut;
 mod markers;
 mod splice;
 
+pub use markers::mark_file;
+
 use editor_core::{
     Clip, ClipKind, CutList, EdgeStyle, Fades, Recording, Span, TimelineError, soften,
 };
 use roxmltree::{Document, Node, ParsingOptions};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Why a session could not be read or cut.
@@ -65,12 +67,33 @@ pub struct SessionTrack {
     pub clips: Vec<SessionClip>,
 }
 
+/// Something to say about a moment of the recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    /// When, in the uncut recording. It should be a moment that is kept.
+    pub at: i64,
+    /// Whose track it is about, by the track's name.
+    pub track: Option<String>,
+    /// What to say.
+    pub name: String,
+}
+
+/// Where marks go so that they follow their clip (I5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// For each audio file, by [`SessionClip::file`]: samples from its start, and what to say.
+    pub in_files: BTreeMap<String, Vec<(i64, String)>>,
+    /// Marks for moments when no speech clip plays. These have to stay on the session.
+    pub elsewhere: Vec<Mark>,
+}
+
 /// An Audition session. Holding one never locks or changes the file it came from.
 #[derive(Debug, Clone)]
 pub struct Session {
     text: String,
     rate: u32,
     tracks: Vec<SessionTrack>,
+    copies: HashMap<String, PathBuf>,
 }
 
 impl Session {
@@ -127,6 +150,7 @@ impl Session {
             text: text.to_owned(),
             rate,
             tracks,
+            copies: HashMap::new(),
         })
     }
 
@@ -164,6 +188,43 @@ impl Session {
         }
     }
 
+    /// Finds the clip each mark belongs on: one of its own track if that plays then, or else any
+    /// speech clip that does.
+    pub fn place(&self, marks: Vec<Mark>) -> Placement {
+        let mut placed = Placement::default();
+        for mark in marks {
+            let playing = |track: &&SessionTrack| {
+                let clips = track.clips.iter();
+                let mut speech = clips.filter(|c| c.clip.kind == ClipKind::Speech);
+                speech
+                    .find(|c| (c.clip.at.start..c.clip.at.end).contains(&mark.at))
+                    .cloned()
+            };
+            let own = |t: &&SessionTrack| Some(&t.name) == mark.track.as_ref();
+            let on = (self.tracks.iter().filter(own))
+                .chain(&self.tracks)
+                .find_map(|t| playing(&t));
+            match on {
+                Some(on) => {
+                    let at = on.clip.source_start + mark.at - on.clip.at.start;
+                    placed
+                        .in_files
+                        .entry(on.file)
+                        .or_default()
+                        .push((at, mark.name));
+                }
+                None => placed.elsewhere.push(mark),
+            }
+        }
+        placed
+    }
+
+    /// Has clips play copies instead, from [`SessionClip::file`] to the copy's full path. A copy
+    /// must hold the same samples and lie in the folder the session is written to.
+    pub fn play_copies(&mut self, copies: HashMap<String, PathBuf>) {
+        self.copies = copies;
+    }
+
     /// The session's text with the cuts made and the markers added.
     ///
     /// `markers` are in the edited episode's time, as [`editor_core::Review::markers`] gives them.
@@ -171,6 +232,16 @@ impl Session {
         let doc = document(&self.text)?;
         let mut edits = splice::Edits::default();
         cut::cut(&doc, &self.tracks, cuts, &mut edits)?;
+        for file in named(doc.root_element(), "file") {
+            let copy = file
+                .attribute("absolutePath")
+                .and_then(|f| self.copies.get(f));
+            if let Some(copy) = copy {
+                let name = copy.file_name().unwrap_or_default();
+                edits.set(file, "absolutePath", escape(&copy.to_string_lossy()))?;
+                edits.set(file, "relativePath", escape(&name.to_string_lossy()))?;
+            }
+        }
         markers::rewrite(&doc, self.rate, cuts, markers, &mut edits)?;
         Ok(edits.apply(&self.text))
     }
@@ -249,6 +320,12 @@ fn document(text: &str) -> Result<Document<'_>, SesxError> {
         ..ParsingOptions::default()
     };
     Ok(Document::parse_with_options(text, options)?)
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
 }
 
 fn missing(what: impl Into<String>) -> SesxError {

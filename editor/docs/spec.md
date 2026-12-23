@@ -63,11 +63,16 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **Q1** A pause is a stretch in which nobody on any track says anything. One longer than the show
   likes is shortened with a single cut, never past what the **pause curve** asks for. Breaths in it
   stay or go whole. A pause with music under it is left alone. So is one that an um is cut from:
-  that cut already shortens it. Once the um is rejected, its
+  that cut is made wide
+  enough to shorten it, or gets a second one beside it. Once the um is rejected, its
   pause is looked at like any other.
+
 - **Q2** The **gap** around a cut runs from the end of what is said before it to the start of what is
   said after it, by anyone. Ums, breaths and silence are part of the gap. It is known both as
   recorded and as cut, and follows the edges as they are dragged.
+
+- **Q3** A cut that takes out a sound which may have been a word is never proposed with much
+  confidence, and its marker says to check it.
 
 ### In and out
 

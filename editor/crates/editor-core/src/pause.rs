@@ -35,6 +35,10 @@ pub struct Pause {
     pub breaths: Vec<Span>,
     /// Sounds this cut may not take out, such as an um that is decided on by itself.
     pub kept: Vec<Span>,
+    /// A sound this cut has to take out, such as the um it is for.
+    pub gone: Option<Span>,
+    /// How much of the pause other cuts already take out. Their reach belongs in `kept`.
+    pub removed: i64,
 }
 
 /// Shortens a pause with a single cut, or returns `None` if the curve leaves it alone or no cut
@@ -49,14 +53,18 @@ pub fn propose_pause(
     rate: u32,
 ) -> Option<Cut> {
     let samples = |seconds: f64| (seconds * f64::from(rate)).round() as i64;
-    let target = curve.target(pause.at.len() as f64 / f64::from(rate));
-    let wanted = pause.at.len() - samples(target);
+    let left = pause.at.len() - pause.removed;
+    let target = curve.target(left as f64 / f64::from(rate));
+    let wanted = left - samples(target);
     if wanted <= 0 {
         return None;
     }
     let shortest = samples(style.min_fade).max(1);
     let longest = samples((target * style.fade_share).min(style.max_fade)).max(shortest);
-    let sounds: Vec<Span> = pause.breaths.iter().chain(&pause.kept).copied().collect();
+    let sounds: Vec<Span> = (pause.breaths.iter().chain(&pause.kept))
+        .chain(&pause.gone)
+        .copied()
+        .collect();
     let quiet = pause.at.without(&sounds);
     let latest_end = pause.at.end - samples(style.before_next);
 
@@ -68,6 +76,9 @@ pub fn propose_pause(
                 if out.len() < fade
                     || into.len() < fade
                     || pause.kept.iter().any(|k| k.overlaps(between))
+                    || pause
+                        .gone
+                        .is_some_and(|g| g.start < out.end || g.end > into.start)
                 {
                     continue;
                 }

@@ -393,6 +393,8 @@ fn q1_a_generous_fade_comes_before_keeping_a_breath() {
         at: Span::new(0, 3000),
         breaths: vec![breath],
         kept: vec![],
+        gone: None,
+        removed: 0,
     };
     let roomy = propose_pause(&pause(Span::new(2700, 2900)), &curve, &JOIN, 1000).unwrap();
     assert_eq!((roomy.removed(), roomy.fade), (2000, 600));
@@ -424,7 +426,7 @@ proptest! {
             let own = sounds.iter().filter(|s| s.2 == keep);
             own.map(|(at, long, _)| Span::new(*at, at + long)).collect()
         };
-        let pause = Pause { at: Span::new(0, length), breaths: spans(false), kept: spans(true) };
+        let pause = Pause { at: Span::new(0, length), breaths: spans(false), kept: spans(true), gone: None, removed: 0 };
         if let Some(cut) = propose_pause(&pause, &curve, &JOIN, 1000) {
             prop_assert!(cut.check().is_ok());
             prop_assert!(cut.reach().start >= 0 && cut.reach().end <= length);
@@ -517,6 +519,8 @@ fn q1_a_smaller_cut_is_made_where_the_whole_one_does_not_fit() {
         at: Span::new(0, 5000),
         breaths: vec![],
         kept: vec![Span::new(50, 1500), Span::new(1500 + clear, 4950)],
+        gone: None,
+        removed: 0,
     };
     let cut = propose_pause(&pause(1500), &curve, &JOIN, 1000).unwrap();
     assert!((1300..1500).contains(&cut.removed()));

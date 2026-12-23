@@ -54,6 +54,18 @@ add the first marker we declare the session's own rate: the number is then right
 goes by the declared rate or always counts samples. Audition 27 keeps that rate and number; where
 it draws the marker is not yet confirmed.
 
+Those are session markers, which stay put when clips move. **Clip markers** belong to the audio file
+and follow every clip that plays it. For a FLAC, Audition 25.3 keeps them in `NAME.xmp` beside
+`NAME.flac`, in the same kind of list, with `startTime` in samples from the start of the file. Seen.
+For a WAV we write `cue ` and `LIST adtl` chunks, which is the common way; not seen from Audition.
+
+## Files and groups
+
+- `file` has a `mediaHandler` and `importerPrivateSettings` that depend on the format, so a copy of a
+  recording keeps its format. Seen.
+- In a finished edit a clip group is nearly always one stretch between two cuts, on every track. We
+  put every piece in the group its clip was in.
+
 ## Checked in Audition
 
 Audition 27.0.1 opened a cut copy from `editor-sesx` without complaint, and the backup it wrote on

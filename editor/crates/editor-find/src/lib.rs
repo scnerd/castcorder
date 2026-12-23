@@ -9,6 +9,7 @@ mod room;
 mod sound;
 mod ums;
 
+pub use pauses::DOUBTFUL;
 pub use room::Room;
 pub use sound::{Hearing, Levels};
 pub use ums::{Dropped, Found, Reason, Speaker, Word, is_um};

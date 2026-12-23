@@ -123,6 +123,9 @@ impl Room {
                 }
             }
         }
+        for (_, proposal) in &mut candidates {
+            self.doubt(proposal);
+        }
         candidates.sort_by(|(_, a), (_, b)| b.cleanliness.total_cmp(&a.cleanliness));
         for (at, proposal) in candidates {
             let mut kept: Vec<Cut> = found.proposals.iter().map(|p| p.cut).collect();

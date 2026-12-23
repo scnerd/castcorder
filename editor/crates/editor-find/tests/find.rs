@@ -1,7 +1,7 @@
 //! Made-up tracks: tones for voice, soft noise for breath, softer noise for the room.
 
-use editor_core::{JoinStyle, Kind, PauseCurve, Proposal, Span};
-use editor_find::{Found, Hearing, Levels, Reason, Room, Speaker, Word, is_um};
+use editor_core::{CutList, JoinStyle, Kind, PauseCurve, Proposal, Span};
+use editor_find::{DOUBTFUL, Found, Hearing, Levels, Reason, Room, Speaker, Word, is_um};
 
 const RATE: u32 = 16_000;
 
@@ -405,4 +405,50 @@ fn q2_a_word_said_softly_is_still_something_said() {
         },
     );
     assert!((gap(&ann) - 1.9).abs() < 0.03, "a word");
+}
+
+#[test]
+fn q1_an_um_in_a_long_pause_takes_the_pause_with_it() {
+    let sound = |sounds: &[(&str, f64, f64)]| {
+        let room = listen(&[speaker("Ann", 1.0, 20.0, sounds)]);
+        room.everything(&[], &CURVE, &STYLE).proposals
+    };
+    // A breath right before the um and one well after it keep the um's own cut narrow.
+    let one = [
+        ("so", 1.0, 2.0),
+        ("~", 4.3, 4.8),
+        ("um", 5.0, 5.4),
+        ("~", 5.7, 6.1),
+        ("yes", 8.0, 9.0),
+    ];
+    let found = sound(&one);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, Kind::Um);
+    assert!(found[0].cut.cut_out < at(5.0) && found[0].cut.cut_in > at(5.4));
+    assert!(left(&found[0]) < 1.05, "{}", left(&found[0]));
+
+    // Two ums far apart, each with its own cut: what is still long between them gets a third.
+    let two = [
+        ("so", 1.0, 2.0),
+        ("um", 3.0, 3.4),
+        ("um", 9.0, 9.4),
+        ("yes", 10.4, 11.0),
+    ];
+    let found = sound(&two);
+    let gap = found[0].gap;
+    let removed: i64 = found.iter().map(|p| p.cut.removed()).sum();
+    assert!(seconds(gap.len() - removed) <= 1.6, "{found:?}");
+    assert!(CutList::new(found.iter().map(|p| p.cut)).is_ok());
+}
+
+#[test]
+fn q3_a_cut_that_may_take_out_a_word_is_not_sure_of_itself() {
+    let ann = with_an_unknown_sound(0.047);
+    let room = listen(&[ann]);
+    let found = room.everything(&[], &CURVE, &STYLE).proposals;
+    let cut = found[0].cut;
+    let takes_it = Span::new(cut.cut_out, cut.cut_in).overlaps(Span::new(at(3.9), at(4.3)));
+    assert!(takes_it && found[0].confidence <= DOUBTFUL);
+    let plain = find(&[speaker("Ann", 1.0, 10.0, &UM)]);
+    assert!(plain[0].confidence > DOUBTFUL);
 }

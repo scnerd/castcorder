@@ -209,8 +209,77 @@ fn a_session_is_cut_as_found_and_its_markers_say_why() {
     assert!(usual.contains("duration=\"83000\""));
     assert!(usual.contains("Um (Ann) cut: gap 2.9 s to 0.9 s"));
     assert!(usual.contains("Pause cut: gap 6.0 s to 1.0 s"));
-    assert!(!usual.contains("left"));
-    let other = cut("other.sesx", r#", "mark_cuts": false, "mark_left": true"#);
-    assert!(other.contains("Um (Ann) left: a breath is in the way"));
+    assert!(usual.contains("Um (Ann) left: a breath is in the way"));
+    let other = cut("other.sesx", r#", "mark_cuts": false, "mark_left": false"#);
+    assert!(!other.contains("left"));
     assert!(!other.contains("Pause cut"));
+}
+
+#[test]
+fn i5_markers_go_into_copies_of_the_recordings() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../editor-audio/tests/fixtures");
+    let mut files = String::new();
+    let mut tracks = String::new();
+    for (i, kind) in ["flac", "wav"].iter().enumerate() {
+        let path = dir.path().join(format!("voice {i}.{kind}"));
+        std::fs::copy(fixtures.join(format!("tone-24bit-stereo.{kind}")), &path).unwrap();
+        tracks += &format!(
+            r#"<audioTrack id="{i}"><trackParameters><name>T{i}</name></trackParameters>
+            <audioClip id="0" fileID="{i}" startPoint="1000" endPoint="2000" sourceInPoint="500"
+              sourceOutPoint="1500" zOrder="0" crossFadeHeadClipID="-1" crossFadeTailClipID="-1">
+              <fadeIn startPoint="0" endPoint="0" shape="1" type="log"/>
+              <fadeOut startPoint="1000" endPoint="1000" shape="1" type="log"/></audioClip>
+            </audioTrack>"#
+        );
+        let full = path.display();
+        files += &format!(r#"<file id="{i}" absolutePath="{full}" relativePath="x"/>"#);
+    }
+    let original = dir.path().join("show.sesx");
+    let text = format!(
+        r#"<sesx><session sampleRate="1000" duration="9000"><tracks>{tracks}</tracks></session><files>{files}</files></sesx>"#
+    );
+    std::fs::write(&original, text).unwrap();
+    let left = |who: &str, at: f64| {
+        format!(
+            r#"{{ "kind": "um", "speaker": "{who}", "start": {at}, "end": 9, "reason": "no_room" }}"#
+        )
+    };
+    let found = format!(
+        r#"{{ "proposed": [], "dropped": [{}, {}] }}"#,
+        left("T0", 1.5),
+        left("T1", 1.8)
+    );
+    std::fs::write(dir.path().join("found.json"), found).unwrap();
+    let plan = dir.path().join("plan.json");
+    std::fs::write(
+        &plan,
+        r#"{ "found": "found.json", "markers_in_files": true }"#,
+    )
+    .unwrap();
+    let new = dir.path().join("cut.sesx");
+    let done = run("session", &[&plan, &original, &new]);
+    assert!(done.status.success(), "{done:?}");
+
+    let session = std::fs::read_to_string(&new).unwrap();
+    assert!(session.contains(r#"relativePath="voice 0 - cut.flac""#));
+    assert!(session.contains(r#"relativePath="voice 1 - cut.wav""#));
+    let same = |a: &str, b: &str| {
+        std::fs::read(dir.path().join(a)).unwrap() == std::fs::read(dir.path().join(b)).unwrap()
+    };
+    assert!(same("voice 0.flac", "voice 0 - cut.flac"));
+    // Half a second into the clip, which starts half a second into its file.
+    let xmp = std::fs::read_to_string(dir.path().join("voice 0 - cut.xmp")).unwrap();
+    assert!(
+        xmp.contains("<xmpDM:startTime>1000</xmpDM:startTime>"),
+        "{xmp}"
+    );
+    assert!(xmp.contains("Um (T0) left: no room for a fade"));
+    assert!(!xmp.contains("T1"));
+    let wav = std::fs::read(dir.path().join("voice 1 - cut.wav")).unwrap();
+    assert!(wav.windows(8).any(|w| w == b"Um (T1) "));
+    assert!(!dir.path().join("voice 0.xmp").exists());
+
+    let again = run("session", &[&plan, &original, &new]);
+    assert!(!again.status.success());
 }

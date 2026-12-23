@@ -11,6 +11,8 @@ pub(crate) struct Heard {
     pub(crate) edges: Vec<Span>,
     /// Softer sounds that stand apart.
     pub(crate) breaths: Vec<Span>,
+    /// Those of `breaths` that are nearly loud enough to be a word.
+    pub(crate) unsure: Vec<Span>,
     /// The longest softer sound that can be the end of an um rather than a breath.
     longest_tail: i64,
 }
@@ -41,6 +43,7 @@ impl Heard {
                     && level.is_some_and(|level| level <= usual - hearing.breath_below_usual)
                     && !speaker.words.iter().any(|word| word.at.overlaps(*sound))
             });
+        let unsure = breaths.clone();
         let mut edges = Vec::new();
         if breath_level < voice_level {
             for sound in levels.above(breath_level, levels.step(), 0) {
@@ -68,6 +71,7 @@ impl Heard {
             voice,
             edges,
             breaths,
+            unsure,
             longest_tail: samples(hearing.longest_tail),
         }
     }

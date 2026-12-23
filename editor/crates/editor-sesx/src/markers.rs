@@ -42,6 +42,47 @@ pub(crate) fn rewrite(
     Ok(())
 }
 
+/// The `.xmp` file that Audition keeps beside a FLAC, with markers added to it.
+///
+/// `known` is the one the recording has already, if any: its own markers and everything else in it
+/// are kept, as long as it has a list for markers. Times are in samples from the start of the file.
+pub fn mark_file(
+    known: Option<&str>,
+    rate: u32,
+    markers: &[(i64, &str)],
+) -> Result<String, SesxError> {
+    let empty = format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
+         <rdf:Description rdf:about=\"\" \
+         xmlns:xmpDM=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\">\n\
+         <xmpDM:Tracks><rdf:Bag><rdf:li rdf:parseType=\"Resource\">\n\
+         <xmpDM:trackName>CuePoint Markers</xmpDM:trackName>\n\
+         <xmpDM:trackType>Cue</xmpDM:trackType>\n\
+         <xmpDM:frameRate>f{rate}</xmpDM:frameRate>\n\
+         </rdf:li></rdf:Bag></xmpDM:Tracks>\n\
+         </rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>"
+    );
+    let has_list = |text: &&str| {
+        let xmp = document(text);
+        xmp.is_ok_and(|x| named(x.root(), "trackType").any(|n| n.text() == Some("Cue")))
+    };
+    let text = known.filter(has_list).unwrap_or(&empty);
+    let xmp = document(text)?;
+    let times = named(xmp.root(), "startTime");
+    let own = times.map(|time| {
+        let marker = time.parent().ok_or(SesxError::Markers)?;
+        Ok((marker.range().start, whole(time)?))
+    });
+    let own: Vec<(usize, i64)> = own.collect::<Result<_, SesxError>>()?;
+    let mut edits = Edits::default();
+    if !markers.is_empty() {
+        add(&xmp, rate, markers, &own, &mut edits)?;
+    }
+    Ok(edits.apply(text))
+}
+
 /// The XMP packet and where it starts in the session's text.
 fn packet<'a>(doc: &'a Document) -> Result<Option<(usize, &'a str)>, SesxError> {
     const OPEN: &str = "<![CDATA[";
