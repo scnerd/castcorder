@@ -25,6 +25,12 @@ export async function endCallChecks() {
   // Pat leaves for the other room; Gus lingers.
   await P.click('#leave');
   await waitFor(async () => P.isVisible('#left-call'), 'P left', 10000);
+  const home = await openGuest('EH', [], HTTP, undefined, 'Pat');
+  await home.goto(HTTP + '/');
+  const card = home.locator('#rooms li[data-room="endcall"]');
+  const line = await waitFor(async () => /Live now: Gus is in the call/.test(await card.innerText({ timeout: 300 }).catch(() => '')),
+    'the home names who is in', 15000).catch(() => false);
+  check(line, 'the rooms page says who is in the live call');
   const second = await openGuest('ES', [], HTTP, undefined, 'Pat', '&room=Second-show');
   await second.click('#join');
   const busy = await waitFor(async () => second.locator('#busy-elsewhere').innerText({ timeout: 300 }).catch(() => null),

@@ -49,6 +49,8 @@ impl Person {
             RecorderState::Silent
         } else if audio().any(|s| s == SourceState::Clipping) {
             RecorderState::Clipping
+        } else if audio().any(|s| s == SourceState::Spill) {
+            RecorderState::Spill
         } else if audio().any(|s| s == SourceState::Recording) {
             RecorderState::Recording
         } else {
@@ -140,7 +142,8 @@ impl Recorders {
             .collect()
     }
 
-    /// Participants whose microphone is lost, silent or too loud now (the
+    /// Participants whose microphone is lost, silent, too loud or picks up the
+    /// others now (the
     /// tray's "needs a look").
     pub fn mic_trouble(&self) -> usize {
         self.list()
@@ -148,7 +151,10 @@ impl Recorders {
             .filter(|r| {
                 matches!(
                     r.state,
-                    RecorderState::MicLost | RecorderState::Silent | RecorderState::Clipping
+                    RecorderState::MicLost
+                        | RecorderState::Silent
+                        | RecorderState::Clipping
+                        | RecorderState::Spill
                 )
             })
             .count()
@@ -250,6 +256,9 @@ mod tests {
         r.take_started(TakeId(3));
         r.ack(1, &mic(3, SourceState::Clipping));
         assert_eq!(r.list()[0].state, RecorderState::Clipping);
+        assert_eq!(r.mic_trouble(), 1);
+        r.ack(1, &mic(3, SourceState::Spill));
+        assert_eq!(r.list()[0].state, RecorderState::Spill);
         assert_eq!(r.mic_trouble(), 1);
         r.ack(1, &ack(3, "mic-2", SourceKind::Audio, SourceState::Silent));
         assert_eq!(r.list()[0].state, RecorderState::Silent);

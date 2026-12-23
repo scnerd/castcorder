@@ -334,17 +334,23 @@ try {
   const frag = link.split('#')[1];
   const badSecret = frag.split('.')[0] + '.' + 'A'.repeat(21) + 'w';
   const C = await openGuest('C', link.split('#')[0] + '?name=C#' + badSecret);
+  // The lobby asked what the link opens, and says so before Join.
+  await waitFor(() => C.isVisible('#lobby-old-link'), 'the lobby says the link does not work', 20000);
+  check(true, 'the lobby of a link with a wrong secret says it no longer works');
+  await waitFor(async () => (await text(B, '.lobby-head h1')) !== 'A Castcorder call', 'guest B reads the room', 20000);
+  // Guests' offers carry an SDP (kilobytes); the host's own reachability
+  // self-checks (castcorder-host reach) are a nonce of ~100 bytes. The
+  // lobbies' questions above are answered, so what follows is Join's.
+  const offers = () => (rvLog().match(/offer relayed.*?bytes=(\d+)/g) || [])
+    .map((l) => Number(l.match(/bytes=(\d+)/)[1])).filter((n) => n >= 400);
+  const before = offers().length;
   await C.click('#join');
   await waitFor(async () => (await text(C, '#state')) === 'rejected by the host', 'guest C rejected', 20000);
   const cErr = await text(C, '#errors');
   check(cErr.includes('wrong call secret') && (await text(C, '#participant')) === '' && !(await C.isEnabled('#leave')),
     'a wrong call secret is rejected and the guest stops retrying: ' + cErr);
   await sleep(3000);
-  // Guests' offers carry an SDP (kilobytes); the host's own reachability
-  // self-checks (castcorder-host reach) are a nonce of ~100 bytes.
-  const guestOffers = (rvLog().match(/offer relayed.*?bytes=(\d+)/g) || [])
-    .filter((l) => Number(l.match(/bytes=(\d+)/)[1]) >= 400);
-  check(guestOffers.length === 1, 'the rejected guest sent exactly one offer');
+  check(offers().length === before + 1, 'the rejected guest sent exactly one offer: ' + offers().slice(before).join(', ') + ' bytes');
 
   for (const [n, p] of [['A', A], ['B', B]]) {
     await p.click('#join');

@@ -72,6 +72,8 @@ pub(super) struct StatusPlan {
     /// Per room: its status so far (calls empty), its folder, and whether
     /// `current` is still to be routed from its calls (a room not live).
     rooms: Vec<(RoomStatus, std::path::PathBuf, bool)>,
+    /// The name of the room the query's call link opens ([`Call::link_opens`]).
+    pub(super) opens: Option<String>,
 }
 
 impl StatusPlan {
@@ -84,8 +86,12 @@ impl StatusPlan {
             now,
             gap,
             rooms,
+            opens,
         } = self;
-        let mut out = HostStatus::default();
+        let mut out = HostStatus {
+            opens,
+            ..Default::default()
+        };
         for (mut status, dir, route) in rooms {
             if !status.removed {
                 let calls = rooms::list_calls(&dir);
@@ -141,6 +147,7 @@ impl<C: Clock + Clone> Call<C> {
             now,
             gap: self.rooms.gap,
             rooms: Vec::new(),
+            opens: None,
         };
         for name in rooms::list_rooms(&self.rooms.library) {
             if !self.rooms.exists(&name) {
@@ -228,6 +235,13 @@ impl<C: Clock + Clone> Call<C> {
         }
         plan.device = device;
         Ok(plan)
+    }
+
+    /// The name a room's current call link opens, for the lobby of whoever
+    /// holds it ([`crate::room::Room::name_by_link`]).
+    pub(super) fn link_opens(&self, room: &str, plan: &StatusPlan) -> Option<String> {
+        let removed = plan.rooms.iter().any(|(s, ..)| s.room == room && s.removed);
+        self.judge(room, |r| r.name_by_link(room, removed))
     }
 
     /// An admitted offer of verified `device` in the loaded room: enter the
@@ -355,6 +369,7 @@ mod tests {
             device: "dev-a".into(),
             alias: None,
             now: 0,
+            opens: None,
             gap: std::time::Duration::from_secs(1),
             rooms: vec![(
                 RoomStatus {

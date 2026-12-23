@@ -504,9 +504,14 @@ fn Lobby(ui: Ui) -> impl IntoView {
             });
         }
     }
+    let link = rejoin::ask_link(ui);
     let room_title = move || {
         let r = ui.shown_room();
         if r.is_empty() {
+            let opens = link.opens.get();
+            if !opens.is_empty() {
+                return opens;
+            }
             rejoin::known_title().unwrap_or_else(|| "A Castcorder call".to_string())
         } else {
             r
@@ -563,6 +568,12 @@ fn Lobby(ui: Ui) -> impl IntoView {
                         <Show when=home::is_local_page>
                             <a class="small lobby-room" href="/" id="back-to-rooms">"All rooms"</a>
                         </Show>
+                        <Show when=move || link.old.get() && ui.connection.with(|c| c == "idle" || c == "left")>
+                            <span class="small warn-text" id="lobby-old-link" role="status">"This call link no longer works. Ask the host for a new one."</span>
+                        </Show>
+                        <Show when=move || link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
+                            <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. You can join now: you get in by yourself once they are."</span>
+                        </Show>
                     </div>
                     <div class="field">
                         <label for="name">"Your name"</label>
@@ -577,7 +588,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     <LinkBar ui=ui id="call-link-lobby"/>
                     <div class="notice" role="note">
                         <span class="info" aria-hidden="true">"i"</span>
-                        <span>"This call is recorded. This device records your microphone, and your camera if it is on, at full quality and sends the files to the host after each take. Producers can see and switch which microphone and camera you use."</span>
+                        // One notice, not two: Join stays on a phone's screen.
+                        <span><b>"Wear headphones, or everyone else ends up in your recording too."</b>
+                            " This call is recorded. This device records your microphone, and your camera if it is on, at full quality and sends the files to the host after each take. Producers can see and switch which microphone and camera you use."</span>
                     </div>
                     {(!phone_notice.is_empty()).then(|| view! {
                         <div class="notice warn" role="note" id="phone-notice">
@@ -1055,6 +1068,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     <super::endcall::BusyElsewhere ui=ui/>
                     <devices::SilentMic ui=ui/>
                     <devices::LoudMic ui=ui/>
+                    <devices::SpillMic ui=ui/>
                     <recordings::SyncBanner ui=ui/>
                     <recordings::TakeToast ui=ui/>
                     <div class="stage">

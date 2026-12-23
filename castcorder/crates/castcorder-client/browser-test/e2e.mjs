@@ -119,6 +119,7 @@ import { leaveTakeChecks } from './lib/leavetake.mjs';
 import { missingChecks } from './lib/missing.mjs';
 import { hostOffChecks } from './lib/hostoff.mjs';
 import { newCallChecks } from './lib/newcall.mjs';
+import { spillChecks } from './lib/spill.mjs';
 import { endCallChecks } from './lib/endcall.mjs';
 import { silentMicChecks } from './lib/silentmic.mjs';
 import { formsChecks } from './lib/forms.mjs';
@@ -218,9 +219,9 @@ Object.assign(ctx, { MODE, FULL, exe, dist, RESULTS, LIBRARY, HTTP, HTTPS, host,
 
 let passed = false;
 try {
-  // CASTCORDER_E2E_ONLY=<section>[,<section>...] runs only those of the later
+  // CASTCORDER_E2E_ONLY=<section>[,<section>...] runs only those: main (guests A and B) or later
   // sections (security, identity, cap, names, takeinfo, rooms, restart, rejoin,
-  // devices, homelink, incall, joinfail, lobby, transcript, chat, layout, keepwav, mobile), each on its own host, skipping guests A and B (for iterating).
+  // devices, homelink, incall, joinfail, lobby, transcript, chat, layout, keepwav, mobile), each on its own host (for iterating).
   const ONLY = (process.env.CASTCORDER_E2E_ONLY || '').split(',').filter((s) => s.length > 0);
   const want = (s) => ONLY.length === 0 || ONLY.includes(s);
   // A section's browsers close when it ends, so a call it left open stops
@@ -230,7 +231,7 @@ try {
   // real time, so whichever later section ran slowest failed.
   const done = async () => { for (const b of browsers.splice(0)) await b.close().catch(() => {}); };
   const section = async (...runs) => { try { for (const r of runs) await r(); } finally { await done(); } };
-  if (ONLY.length === 0) {
+  if (want('main')) {
   const A = await openGuest('A', ['--use-file-for-fake-audio-capture=' + INPUT_WAV], HTTP);
   const B = await openGuest('B', [], withLan(HTTPS, LIBRARY, 'browser-test'));
   console.log((MODE === 'firefox' ? 'firefox ' : 'chromium ') + browsers[0].version());
@@ -419,6 +420,7 @@ try {
   if (FULL && want('missing')) await section(missingChecks);
   if (FULL && want('hostoff')) await section(hostOffChecks);
   if (FULL && want('newcall')) await section(newCallChecks);
+  if (MODE === 'chromium' && want('spill')) await section(spillChecks);
   if (FULL && want('endcall')) await section(endCallChecks);
   if (FULL && want('silentmic')) await section(silentMicChecks);
   if (FULL && want('forms')) await section(formsChecks);

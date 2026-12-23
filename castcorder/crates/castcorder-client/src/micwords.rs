@@ -29,6 +29,19 @@ pub fn loud_text(labels: &[String]) -> Option<(String, &'static str)> {
     ))
 }
 
+/// The banner's two parts for a microphone that records the other people in
+/// the call from the speakers.
+pub fn spill_text(recording: bool) -> (&'static str, &'static str) {
+    (
+        "Your microphone picks up the others from your speakers.",
+        if recording {
+            " Their voices are in your recording now, and editing cannot take them out. Put on headphones, or turn your speakers down."
+        } else {
+            " In a take their voices would be in your recording, and editing cannot take them out. Put on headphones, or turn your speakers down."
+        },
+    )
+}
+
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next()
@@ -51,6 +64,13 @@ mod tests {
             silent_text(&two, false).unwrap().0,
             "No sound from Blue Yeti or Built-in."
         );
+    }
+
+    #[test]
+    fn the_spill_words_say_what_to_do() {
+        assert!(spill_text(true).1.contains("in your recording now"));
+        assert!(spill_text(false).1.contains("In a take"));
+        assert!(spill_text(false).1.contains("Put on headphones"));
     }
 
     #[test]

@@ -449,6 +449,66 @@ async fn ask(room: &Room) -> Result<HostStatus, String> {
     }
 }
 
+/// What the call link of this page says before Join, asked of its host.
+#[derive(Clone, Copy)]
+pub(super) struct LinkUi {
+    /// The room it opens (empty: not known).
+    pub(super) opens: RwSignal<String>,
+    /// The host is not online now.
+    pub(super) offline: RwSignal<bool>,
+    /// The host replaced this link: it opens nothing any more.
+    pub(super) old: RwSignal<bool>,
+}
+
+/// How often the lobby asks again while the host is not online.
+const OFFLINE_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Ask this page's host which room its call link opens, so the lobby of
+/// someone new names the show (walkthrough, 2026-12-23), and whether the host
+/// is there; again while it is not, until the lobby is gone.
+pub(super) fn ask_link(ui: Ui) -> LinkUi {
+    let out = LinkUi {
+        opens: RwSignal::new(String::new()),
+        offline: RwSignal::new(false),
+        old: RwSignal::new(false),
+    };
+    if LINK.with(|l| l.borrow().is_none()) {
+        return out;
+    }
+    let Some((host, url)) = this_page("") else {
+        return out;
+    };
+    let page = Room {
+        host,
+        url,
+        ..Default::default()
+    };
+    spawn_local(async move {
+        while ui.joined.try_get_untracked() == Some(false) {
+            // While Join is under way the call's own line says how it goes.
+            if matches!(ui.connection.get_untracked().as_str(), "idle" | "left") {
+                let got = ask(&page).await;
+                let off = matches!(&got, Err(e) if e.contains("host_offline"));
+                out.offline.try_set(off);
+                match got {
+                    Ok(st) => {
+                        out.old.try_set(st.link_changed);
+                        out.opens.try_set(st.opens.unwrap_or_default());
+                        return;
+                    }
+                    Err(e) if !off => {
+                        warn!(error = %e, "the call link's room is not known");
+                        return;
+                    }
+                    Err(_) => {}
+                }
+            }
+            crate::mailbox::sleep_ms(OFFLINE_POLL.as_millis() as i32).await;
+        }
+    });
+    out
+}
+
 /// Ask every host in the list once; `seen` gets each host's answer.
 fn refresh(seen: RwSignal<Vec<(String, Seen)>>, list: RwSignal<Vec<Room>>) {
     // Hand the app the list as it is now (it may predate the bridge).

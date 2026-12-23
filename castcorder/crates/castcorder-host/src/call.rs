@@ -126,6 +126,8 @@ pub enum Command {
         nonce: String,
         /// This host's id (encoded): what the proof must be signed for.
         audience: String,
+        /// The room whose current call link it came through, if any.
+        via: Option<String>,
         /// The rooms, or why the query was refused.
         reply: mpsc::Sender<Result<castcorder_link::wire::HostStatus, String>>,
     },
@@ -637,6 +639,7 @@ fn spawn_aligner(
                     Err(e) => warn!(take, error = %e, "take not aligned"),
                 }
                 crate::stillarriving::update(take, &dir);
+                crate::whichfiles::update(dir.root());
                 // Another call's take, once all in: every track as FLAC too, beside
                 // its WAV (cast-4yhj). The open call's tracks are converted as
                 // each lands, by the convert thread (cast-5nbd).
@@ -1000,7 +1003,10 @@ impl<C: Clock + Clone> Call<C> {
             if ack.kind == SourceKind::Audio
                 && matches!(
                     ack.state,
-                    SourceState::Recording | SourceState::Silent | SourceState::Clipping
+                    SourceState::Recording
+                        | SourceState::Silent
+                        | SourceState::Clipping
+                        | SourceState::Spill
                 )
             {
                 self.expect_from(id, ack.take);
@@ -2664,6 +2670,7 @@ impl<C: Clock + Clone> Call<C> {
                 cert,
                 nonce,
                 audience,
+                via,
                 reply,
             } => {
                 let owner = self
@@ -2679,7 +2686,8 @@ impl<C: Clock + Clone> Call<C> {
                     Err(e) => {
                         let _ = reply.send(Err(e));
                     }
-                    Ok(plan) => {
+                    Ok(mut plan) => {
+                        plan.opens = via.and_then(|room| self.link_opens(&room, &plan));
                         let spawned = std::thread::Builder::new()
                             .name("host-status".into())
                             .spawn(move || {

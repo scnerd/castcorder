@@ -470,6 +470,8 @@ struct HomeRequest {
     #[serde(default)]
     title: Option<String>,
     /// `/rooms/stop-waiting`: the take, and whose recordings of it.
+    /// `/folder/open`: a take's lined-up tracks (its folder until there are
+    /// any); 0: the whole call.
     #[serde(default)]
     take: u32,
     #[serde(default)]
@@ -546,6 +548,16 @@ fn folder(app: &App, pick: &HomeRequest) -> Result<PathBuf, String> {
             .unwrap_or_else(|| app.library.join(app.call_links.default_room()))),
         _ => Err("not a room or call of this host".into()),
     }
+}
+
+/// The folder of a take's tracks to edit in `call`: the lined-up ones, else
+/// the take's own, else the call's.
+fn take_to_edit(call: &Path, take: u32) -> PathBuf {
+    let take = call.join(format!("take{take:02}"));
+    [take.join(castcorder_align::ALIGNED_DIR), take]
+        .into_iter()
+        .find(|d| d.is_dir())
+        .unwrap_or_else(|| call.to_path_buf())
 }
 
 /// A query parameter, percent-decoded; `None` if absent or empty.
@@ -932,6 +944,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     cert: offer.cert,
                     nonce: offer.sdp,
                     audience: app.host_id.clone(),
+                    via: None,
                     reply,
                 }) {
                     Some(Ok(st)) => json(200, castcorder_link::wire::to_json(&st)),
@@ -1171,6 +1184,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
         ("POST", "/folder/open") => {
             let pick = serde_json::from_slice::<HomeRequest>(&req.body).unwrap_or_default();
             let dir = match folder(app, &pick) {
+                Ok(d) if pick.take > 0 => take_to_edit(&d, pick.take),
                 Ok(d) => d,
                 Err(e) => return text(409, e),
             };
@@ -1892,6 +1906,19 @@ mod tests {
     /// `GET /settings` (cast-n56.2) tells the host machine's own page the
     /// recordings folder with its free space and how long it lasts, and how
     /// the rendezvous connection and its relay stand.
+    #[test]
+    fn a_take_opens_at_its_lined_up_tracks_once_there_are_any() {
+        let call = std::env::temp_dir().join(format!("take-to-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&call);
+        let aligned = call.join("take02").join("aligned");
+        std::fs::create_dir_all(&aligned).unwrap();
+        std::fs::create_dir_all(call.join("take03")).unwrap();
+        assert_eq!(take_to_edit(&call, 2), aligned);
+        assert_eq!(take_to_edit(&call, 3), call.join("take03"));
+        assert_eq!(take_to_edit(&call, 9), call, "no such take");
+        let _ = std::fs::remove_dir_all(&call);
+    }
+
     #[test]
     fn settings_tell_the_folder_its_space_and_the_connection() {
         let (tx, _rx) = mpsc::channel();

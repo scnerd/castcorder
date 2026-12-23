@@ -450,6 +450,12 @@ pub struct HostStatus {
     /// link (it was regenerated). Says nothing about which room it was.
     #[serde(default, skip_serializing_if = "is_false")]
     pub link_changed: bool,
+    /// The shown name of the room whose current call link this query came
+    /// through, for a lobby to say what the link opens, also to a device
+    /// never in it. `None`: an old link, a room with a password or one the
+    /// device was removed from, a LAN page, or an older host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens: Option<String>,
 }
 
 /// One room as a device that was in it sees it.
@@ -766,6 +772,12 @@ mod tests {
             r#"{"status":{"rooms":[],"link_changed":true}}"#
         );
         assert_eq!(from_json::<AnswerPlain>(&to_json(&old)), Some(old));
+        // Appended: an older page ignores it, an older host leaves it out.
+        let opens = HostStatus {
+            opens: Some("Late show".into()),
+            ..Default::default()
+        };
+        assert_eq!(to_json(&opens), r#"{"rooms":[],"opens":"Late show"}"#);
         let gone: RoomStatus = from_json(r#"{"room":"x","removed":true}"#).unwrap();
         assert!(gone.removed && gone.calls.is_empty());
     }

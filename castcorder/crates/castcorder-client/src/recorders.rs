@@ -4,7 +4,7 @@
 //!
 //! Every state has a word. "Recording" is the track's REC (red); "Mic lost",
 //! "No sound" (it records, but only silence), "Too loud" (it distorts),
-//! "Cannot record video" and "Cannot record" are amber (things to check, the
+//! "Hears the others" (from the speakers), "Cannot record video" and "Cannot record" are amber (things to check, the
 //! take goes on); "Ready" and "Starting" are quiet.
 
 use castcorder_protocol::{Recorder, RecorderState};
@@ -21,6 +21,7 @@ pub fn chip(r: &Recorder) -> (&'static str, &'static str) {
         RecorderState::Unavailable => ("Cannot record", "unavailable"),
         RecorderState::Silent => ("No sound", "silent"),
         RecorderState::Clipping => ("Too loud", "clipping"),
+        RecorderState::Spill => ("Hears the others", "spill"),
     }
 }
 
@@ -33,7 +34,10 @@ pub fn rollup(list: &[Recorder]) -> (usize, usize) {
         .filter(|r| {
             matches!(
                 r.state,
-                RecorderState::Recording | RecorderState::Silent | RecorderState::Clipping
+                RecorderState::Recording
+                    | RecorderState::Silent
+                    | RecorderState::Clipping
+                    | RecorderState::Spill
             )
         })
         .count();
@@ -48,6 +52,7 @@ pub fn rollup_text(list: &[Recorder], gone: usize) -> String {
     for (state, word) in [
         (RecorderState::Silent, "silent"),
         (RecorderState::Clipping, "too loud"),
+        (RecorderState::Spill, "without headphones"),
     ] {
         match list.iter().filter(|r| r.state == state).count() {
             0 => {}
@@ -86,6 +91,7 @@ mod tests {
             (RecorderState::Unavailable, false, "Cannot record"),
             (RecorderState::Silent, false, "No sound"),
             (RecorderState::Clipping, false, "Too loud"),
+            (RecorderState::Spill, false, "Hears the others"),
         ];
         for (state, video, words) in cases {
             assert_eq!(chip(&r(1, state, video)).0, words);

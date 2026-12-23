@@ -314,7 +314,7 @@ fn room_line(r: &HomeRoom) -> String {
         return format!("Recording take {} since {time}", t.take);
     }
     if r.live {
-        return "Live now".into();
+        return crate::endcall::live_now(&r.here);
     }
     match r.calls.iter().max_by_key(|c| c.started_ms) {
         Some(c) => format!("Last call {} - {}", when(c.started_ms), takes(c.takes)),

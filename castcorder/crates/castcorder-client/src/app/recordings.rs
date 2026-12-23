@@ -39,13 +39,18 @@ fn delivery_key(d: Delivery) -> &'static str {
     }
 }
 
-/// Ask the host to open the call's folder in its file manager.
-async fn open_folder() -> Result<(), String> {
+/// Ask the host to open the call's folder in its file manager, or the tracks
+/// of `take` to edit.
+async fn open_folder(take: Option<u32>) -> Result<(), String> {
     let init = object();
     set(&init, "method", "POST");
     let headers = object();
     set(&headers, super::native::NATIVE_HEADER, "1");
     set(&init, "headers", headers);
+    if let Some(take) = take {
+        let body = serde_json::json!({ "take": take }).to_string();
+        set(&init, "body", body.as_str());
+    }
     let fetch = call(
         &window(),
         "fetch",
@@ -72,9 +77,9 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
     let folder = move || state().and_then(|s| s.folder);
     let takes = move || state().map(|s| s.takes).unwrap_or_default();
     let result = RwSignal::new(String::new());
-    let on_open = move |_| {
+    let open = move |take: Option<u32>| {
         spawn_local(async move {
-            match open_folder().await {
+            match open_folder(take).await {
                 Ok(()) => result.set("opened".into()),
                 Err(e) => result.set(e),
             }
@@ -84,7 +89,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
         <Show when=move || folder().is_some()>
             <p id="recordings-folder-row" class="small">
                 <span>"Saved on this computer in " <code id="recordings-folder">{move || folder().unwrap_or_default()}</code></span>
-                <button id="open-folder" class="btn" on:click=on_open>"Open recordings folder"</button>
+                <button id="open-folder" class="btn" on:click=move |_| open(None)>"Open recordings folder"</button>
                 <span id="open-folder-result">{move || result.get()}</span>
             </p>
         </Show>
@@ -106,6 +111,13 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
                             data-length=t.length_s.map(|s| s.to_string()).unwrap_or_default()>
                             <div class="take-head">
                                 <span class="take-line" data-state=all.key()>{crate::takes::line(&t)}</span>
+                                {(folder().is_some() && t.tracks.iter().any(|tr| tr.state == TrackState::Aligned)).then(|| {
+                                    let n = t.take.0;
+                                    view! {
+                                        <button class="btn tiny open-take" title="One file per microphone, lined up with each other: drop them all into your editor at 0:00"
+                                            on:click=move |_| open(Some(n))>"Open to edit"</button>
+                                    }
+                                })}
                             </div>
                             <ul class="take-people">
                                 {people.into_iter().map(|p| view! {

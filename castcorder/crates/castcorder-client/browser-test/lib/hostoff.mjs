@@ -9,6 +9,13 @@ export async function hostOffChecks() {
   const { HTTP, link, host, rendezvous } = await ownHost('hostoff', { rendezvous: true, args: ['--open'] });
   const [base, frag] = link.replace('127.0.0.1', 'guest.localhost').split('/#');
   const G = await openGuest('OG', [], base, undefined, 'Gus', '#' + frag);
+  // Someone new reads which show the link opens before joining.
+  await fetch(HTTP + '/rooms/rename', {
+    method: 'POST', headers: { 'X-Castcorder-Native': '1' }, body: JSON.stringify({ room: 'hostoff', title: 'The Late Show' }),
+  });
+  await G.reload();
+  const named = await waitFor(async () => (await text(G, '.lobby-head h1')) === 'The Late Show', 'the lobby names the room', 15000).catch(() => false);
+  check(named, 'the lobby of someone new names the room its link opens: ' + await text(G, '.lobby-head h1'));
   const H = await openGuest('OH', [], HTTP, undefined, 'Hal', '&room=hostoff');
   await H.goto(HTTP + '/');
   const foot = () => text(H, '#reachability');
@@ -23,6 +30,11 @@ export async function hostOffChecks() {
 
   // The host goes away before the guest joins.
   await new Promise((resolve) => { host.once('exit', resolve); host.kill(); });
+  // A page opened now says so before Join, too.
+  await G.reload();
+  const early = await waitFor(async () => G.isVisible('#lobby-offline'), 'the lobby says the host is not online', 20000).catch(() => false);
+  check(early, 'the lobby says the host is not online yet, before Join');
+  await G.fill('#name', 'Gus');
   await G.click('#join');
   const said = async () => (await G.locator('body').innerText()).split('\n').filter((l) => /host/i.test(l)).join(' | ');
   const told = await waitFor(async () => /The host isn't online/.test(await said()), 'the guest is told', 30000).catch(() => false);

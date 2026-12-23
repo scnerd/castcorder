@@ -11,7 +11,8 @@
 // m:ss - saved" with a row per person, the files folded away, and no "Your
 // recordings" (the host machine's page); A and B are told "Take 2 saved" once
 // it is, and the note then goes.
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { ctx } from './ctx.mjs';
 import { waitFor, check, sleep, callDir, personAction } from './helpers.mjs';
 
@@ -84,6 +85,18 @@ export async function recordingsAfterSync(A, B, seg1Name) {
   check(!!panel && /^Take 2 \u00b7 \d+:\d\d \u00b7 saved$/.test(panel.line) && Number(panel.length) > 0 && panel.state === 'saved'
     && panel.people.join(',') === 'A:saved,B:saved' && panel.folded && panel.first === '2',
     'host page: Recordings lists take 2 newest first as length and saved, a row per person, files folded: ' + JSON.stringify(panel));
+  // Which files to edit (walkthrough, 2026-12-23): a button on the take, and a
+  // note in the call's folder for who opens that.
+  const edit = A.locator('#recordings li.take[data-take="2"] .open-take');
+  await waitFor(async () => (await edit.count()) === 1, 'take 2 can be opened to edit', 60000).catch(() => null);
+  // People is the panel open by default: open Recordings, and go back after.
+  await A.click('#open-recordings');
+  const asked = A.waitForRequest((r) => r.url().endsWith('/folder/open'), { timeout: 10000 }).catch(() => null);
+  const missed = await edit.click({ timeout: 10000 }).then(() => '', (e) => String(e.message));
+  check(JSON.parse((await asked)?.postData() || '{}').take === 2,
+    'host page: "Open to edit" opens take 2\'s lined-up tracks' + (missed && ': ' + missed));
+  await A.click('#open-people');
+  check(existsSync(join(resolve(callDir(ctx.LIBRARY, 'browser-test')), 'WHICH FILES TO EDIT.txt')), 'the call folder says which files to edit');
   // The host machine's page uploads its own tracks from its outbox like any
   // guest (2026-12-16), so it lists them too.
   check((await A.locator('#your-recordings').count()) === 1, 'host page: "Your recordings" lists its own tracks too');

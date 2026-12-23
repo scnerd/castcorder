@@ -10,6 +10,20 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Someone without headphones is told when their microphone picks up the others from the
+  speakers, and during a take so are the producers ("Hears the others" on the tile). The call
+  cancels that echo, so nobody heard it, but the recording kept it. The page asks for headphones
+  before joining.
+
+- The host's rooms page says who is in a live call.
+
+- Each take in Recordings has "Open to edit" on the host machine: it opens the take's lined-up
+  tracks, one file per microphone. A note in each call's folder ("WHICH FILES TO EDIT.txt") says
+  what its files are.
+
+- Before joining, a call link names the room it opens, also to someone new (not for a room with
+  a password), and says when the host isn't online yet or the link no longer works.
+
 - "End call for everyone", for producers in the call and on the host's rooms page: the take
   stops, everyone leaves, and recordings still being sent go on.
 
