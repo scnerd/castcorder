@@ -283,6 +283,11 @@ pub(super) fn pump_rpc(ui: Ui) {
                 Event::Role(role) => {
                     info!(call = %ctx.call, device = %ctx.device, producer = role.producer, host_machine = role.host_machine, "role");
                     ui.role.set(role);
+                    let was = e.was_producer.replace(role.producer);
+                    if was.is_some_and(|w| w != role.producer) {
+                        ui.notes
+                            .update(|v| crate::notes::producer_changed(v, role.producer));
+                    }
                     if !role.producer {
                         ui.room.set(None);
                         ui.disk.set(Vec::new());

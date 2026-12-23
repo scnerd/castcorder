@@ -398,7 +398,7 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
                 </div>
             </details>
             <details class="fold" id="connection-details">
-                <summary><span>"Guests and call"</span></summary>
+                <summary><span>"Technical details"</span></summary>
                 <div class="fold-body small">
                     <ul id="guests-detail" class="list">
                         <For each=rows key=|p| format!("{}{}{}", p.participant.0, p.producer, p.trusted) let:p>

@@ -28,6 +28,8 @@ moves them under the new version (docs/release.md).
 - A microphone so loud that it distorts is told to whoever speaks into it, and during a take to
   the producers ("Too loud" on the tile, "1 too loud" at the top): editing cannot repair that.
 
+- Someone made a producer during the call is told so, and what they can do now.
+
 - The desktop app says when the last recording of a call has arrived ("HTZ Podcast: every recording
   is here"), once everyone has left it.
 
