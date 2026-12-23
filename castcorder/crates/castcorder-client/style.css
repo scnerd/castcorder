@@ -651,6 +651,9 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
 .row-pop { min-width: 180px; padding: 6px; gap: 2px; }
 .row-pop .btn { justify-content: flex-start; width: 100%; padding-left: 10px; color: var(--text); }
 .row-pop .btn.danger { color: var(--rec-text); }
+.end-call { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.end-call-ask { display: flex; flex-direction: column; gap: 8px; }
+.end-call [hidden], .end-call-ask[hidden] { display: none; }
 .row-menu.btn.ghost { padding: 0 8px; }
 .btn.danger { color: var(--rec-text); }
 details.fold { border-top: 1px solid var(--border); padding: 10px 0; }

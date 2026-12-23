@@ -625,6 +625,7 @@ mod tests {
             producers: vec![],
             devices: vec![],
             waiting: vec![],
+            here: vec![],
             incoming: vec![],
             keep_wav: None,
         };

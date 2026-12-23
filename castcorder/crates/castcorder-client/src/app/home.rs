@@ -48,11 +48,11 @@ struct HomeIncoming {
 
 /// One room, as `GET /rooms` says.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-struct HomeRoom {
-    name: String,
+pub(super) struct HomeRoom {
+    pub(super) name: String,
     /// The name it shows (cast-66n); older hosts: none, so `name`.
     #[serde(default)]
-    title: String,
+    pub(super) title: String,
     /// Hidden until "Show archived rooms" (cast-66n).
     #[serde(default)]
     archived: bool,
@@ -63,10 +63,13 @@ struct HomeRoom {
     open: bool,
     locked: bool,
     password: bool,
-    live: bool,
+    pub(super) live: bool,
+    /// Who is in its call now.
+    #[serde(default)]
+    pub(super) here: Vec<String>,
     /// The take recording there now; older hosts: never said.
     #[serde(default)]
-    recording: Option<HomeTake>,
+    pub(super) recording: Option<HomeTake>,
     current: Option<String>,
     calls: Vec<HomeCall>,
     default: bool,
@@ -93,14 +96,14 @@ struct HomeRoom {
 
 /// A take under way (the host's `RecordingTake`).
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-struct HomeTake {
-    take: u32,
+pub(super) struct HomeTake {
+    pub(super) take: u32,
     started_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-struct HomeData {
-    rooms: Vec<HomeRoom>,
+pub(super) struct HomeData {
+    pub(super) rooms: Vec<HomeRoom>,
     lan: Vec<String>,
     /// The host's reachability self-check: "yes", "no", or empty (unknown).
     #[serde(default)]
@@ -390,6 +393,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
         past: RwSignal::new(Default::default()),
         invite: RwSignal::new(Default::default()),
         replace: RwSignal::new(Default::default()),
+        end: RwSignal::new(Default::default()),
         archived: RwSignal::new(Default::default()),
         rename: RwSignal::new(Default::default()),
         rename_text: RwSignal::new(Default::default()),
@@ -896,6 +900,8 @@ struct Opened {
     invite: RwSignal<std::collections::BTreeSet<String>>,
     /// Rooms asking "replace the link?" (cast-7jv).
     replace: RwSignal<std::collections::BTreeSet<String>>,
+    /// Rooms asking whether to end their live call.
+    end: RwSignal<std::collections::BTreeSet<String>>,
     /// Rooms showing their archived calls too (cast-bc4).
     archived: RwSignal<std::collections::BTreeSet<String>>,
     /// Rooms being renamed (cast-66n).
@@ -994,6 +1000,9 @@ fn room_card(
     let (i1, i2, i3) = (name.clone(), name.clone(), name.clone());
     let inviting = move || open.invite.with(|s| s.contains(&i1));
     let (r1, r2, r3) = (name.clone(), name.clone(), name.clone());
+    let live_take = r.recording.as_ref().map(|t| t.take);
+    let (x1, x2, x3, x4) = (name.clone(), name.clone(), name.clone(), name.clone());
+    let ending = move || live && open.end.with(|s| s.contains(&x1));
     let replacing = move || open.replace.with(|s| s.contains(&r1));
     let people = move || open.people.with(|s| s.contains(&p1));
     let (e1, e2, e3, e4) = (name.clone(), name.clone(), name.clone(), name.clone());
@@ -1108,6 +1117,9 @@ fn room_card(
                         <summary class="btn icon" title="More for this room" aria-label="More for this room">"..."</summary>
                         <div class="room-menu-items">
                             <button class="menu-item new-call" on:click=move |_| { close_menu(); act("/rooms/call", serde_json::json!({ "room": n2.clone(), "call": null }), "New call started: the next to join lands in it."); }>"Start a fresh call"</button>
+                            {live.then(|| view! {
+                                <button class="menu-item end-room-call" on:click=move |_| { close_menu(); flip(open.end, &x2, true); }>"End call for everyone..."</button>
+                            })}
                             <button class="menu-item invite-toggle" on:click=move |_| { close_menu(); flip(open.invite, &i2, !open.invite.with_untracked(|s| s.contains(&i2))); }>"Invite to a call now..."</button>
                             <button class="menu-item room-people-toggle" on:click=move |_| { close_menu(); flip(open.people, &p2, !open.people.with_untracked(|s| s.contains(&p2))); }>"People and settings..."</button>
                             <button class="menu-item open-room-folder" on:click=move |_| { close_menu(); act("/folder/open", serde_json::json!({ "room": n3.clone() }), "Folder opened."); }>"Open recordings folder"</button>
@@ -1144,6 +1156,14 @@ fn room_card(
                     <button type="submit" class="btn primary save-rename">"Save"</button>
                 </span>
             </form>
+            <div class="room-people room-end" role="alertdialog" hidden=move || !ending()>
+                <span class="small">{crate::endcall::consequence(live_take)}</span>
+                <span class="room-actions">
+                    <button class="btn cancel-end" on:click=move |_| flip(open.end, &x3, false)>"Cancel"</button>
+                    <button class="btn danger confirm-end"
+                        on:click=move |_| { flip(open.end, &x4, false); act("/rooms/end", serde_json::json!({ "room": x4.clone() }), "Call ended for everyone."); }>"End call"</button>
+                </span>
+            </div>
             <div class="room-people room-replace" role="alertdialog" hidden=move || !replacing()>
                 <span class="small">"Replace this room's call link? The old link stops working for everyone, including copies pasted into invites or calendars. People already in the call stay."</span>
                 <span class="room-actions">

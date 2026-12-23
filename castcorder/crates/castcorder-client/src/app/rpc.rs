@@ -413,6 +413,15 @@ pub(super) fn pump_rpc(ui: Ui) {
                         .update(|d| crate::transcript::finished(d, &lines));
                     ui.transcript.update(|t| crate::transcript::merge(t, lines));
                 }
+                Event::CallEnded { by } => {
+                    info!(call = %ctx.call, "the call was ended for everyone");
+                    // Leaving drops this connection: not from inside its own
+                    // message handler.
+                    set_timeout(
+                        move || super::left::ended(ui, &by),
+                        std::time::Duration::ZERO,
+                    );
+                }
                 Event::TranscriptOn(on) => ui.transcript_on.set(on),
                 Event::Chat(lines) => {
                     info!(call = %ctx.call, lines = lines.len(), "chat lines");

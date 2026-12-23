@@ -1138,3 +1138,18 @@ fn a_revoked_device_drops_its_trust_and_producer_role() {
     assert!(room.drop_trust(&key, Some(uuid)));
     assert_eq!(room.membership(&key, Some(uuid)), none);
 }
+
+#[test]
+fn a_producer_ends_the_call_and_a_guest_cannot() {
+    let mut room = Room::new(true);
+    let h = host_page(&mut room);
+    enter(&mut room, 2, "dev-b", false, None).unwrap();
+    assert!(room.apply(2, &RoomAction::EndCall, SALT).is_err());
+    assert_eq!(
+        room.apply(h, &RoomAction::EndCall, SALT),
+        Ok(Effect::EndCall)
+    );
+    // Nobody is banned by it.
+    room.left(2);
+    assert!(enter(&mut room, 3, "dev-b", false, None).is_ok());
+}

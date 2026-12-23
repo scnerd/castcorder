@@ -2,7 +2,7 @@
 //! whether to stop it (the take goes on for everyone who stays, and until
 //! 2026-12-23 nothing said so). Alone, or as a guest, Leave just leaves.
 
-use castcorder_protocol::Request;
+use castcorder_protocol::{Request, RoomAction};
 use leptos::prelude::*;
 
 use super::{Ui, left};
@@ -93,6 +93,12 @@ pub(super) fn LeaveButton(ui: Ui) -> impl IntoView {
                         {move || if stopping.get() { "Stopping...".to_string() } else { format!("Stop {} and leave", take()) }}</button>
                     <button id="leave-recording" class="btn outline" disabled=move || stopping.get()
                         on:click=move |_| { asking.set(false); left::leave(ui) }>"Leave it recording"</button>
+                    <button id="leave-end-all" class="btn outline" disabled=move || stopping.get()
+                        title="The take stops and everyone leaves"
+                        on:click=move |_| {
+                            asking.set(false);
+                            super::lifecycle::producer_request(ui, Request::Room(RoomAction::EndCall), false);
+                        }>"End call for everyone"</button>
                     <button id="leave-cancel" class="btn ghost" disabled=move || stopping.get()
                         on:click=move |_| asking.set(false)>"Stay in the call"</button>
                 </div>

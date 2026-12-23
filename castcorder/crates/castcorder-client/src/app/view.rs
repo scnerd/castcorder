@@ -319,6 +319,9 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
             </div>
             <p id="video-relay-warning" class="warn-text small" role="status"
                 hidden=move || video_warning().is_none()>{move || video_warning().unwrap_or_default()}</p>
+            <super::endcall::EndCall
+                take=leptos::prelude::Signal::derive(move || ui.take.with(|t| crate::endcall::take_number(t)))
+                on_end=Callback::new(move |()| act(RoomAction::EndCall))/>
             <details class="fold" id="room-settings">
                 <summary><span>"Room settings"</span>
                     <span id="room-summary" class="small muted">{move || format!("{}{}{}",
@@ -698,8 +701,9 @@ fn LeftPage(
     view! {
         <div class="left-main" id="left-call">
             <div class="left-card">
-                <span class="small muted">"You left"</span>
+                <span class="small muted">{move || if summary().is_some_and(|s| s.ended.is_some()) { "Call ended" } else { "You left" }}</span>
                 <h1>{move || summary().map(|s| if s.room.is_empty() { "the call".to_string() } else { s.room }).unwrap_or_default()}</h1>
+                {move || summary().and_then(|s| s.ended).map(|line| view! { <span id="left-ended">{line}</span> })}
                 <span class="muted" id="left-summary">{move || summary().map(|s| crate::leftcall::line(&s)).unwrap_or_default()}</span>
                 <div class="left-sync" hidden=move || sync_text().is_empty()>
                     <div class="left-sync-head">
@@ -838,10 +842,7 @@ fn Call(ui: Ui) -> impl IntoView {
             ));
         }
         let (head, more) = if c.starts_with("waiting") {
-            (
-                "Waiting for a producer to let you in.",
-                "You'll join automatically when one arrives.",
-            )
+            crate::endcall::waiting_words(&c, home::is_local_page())
         } else if c.starts_with("reconnecting") || c.starts_with("disconnected") {
             if local_rec() {
                 (
@@ -1051,6 +1052,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     {move || connection_note().map(|(head, more)| view! {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
+                    <super::endcall::BusyElsewhere ui=ui/>
                     <devices::SilentMic ui=ui/>
                     <devices::LoudMic ui=ui/>
                     <recordings::SyncBanner ui=ui/>

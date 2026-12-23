@@ -1247,6 +1247,16 @@ pub fn start(
             device_id: host_device.clone(),
         },
     ));
+    let ended = native.clone();
+    call.on_leave_native(move || {
+        let native = ended.clone();
+        // Its own thread: leaving asks the call thread, which calls this.
+        std::thread::spawn(move || {
+            if let Err(e) = native.leave() {
+                tracing::warn!(error = %e, "the host microphone did not leave the ended call");
+            }
+        });
+    });
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = vec![call.spawn(host, system_clock, rx)];
     let finisher = Finisher {

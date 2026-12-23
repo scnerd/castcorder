@@ -164,7 +164,7 @@ pub(super) fn connect(ui: Ui, epoch: u32) {
             }
             if why.starts_with(crate::mailbox::REJECTED) && why.contains("waiting:") {
                 // A producer-gated call with no producer in it yet.
-                wait_for_producer(ui, epoch);
+                wait_for_producer(ui, epoch, crate::endcall::waiting_state(&why));
             } else if why.starts_with(crate::mailbox::REJECTED) && with_engine(|e| e.sync_only) {
                 background::refused(ui, &why);
             } else if why.starts_with(crate::mailbox::REJECTED) {
@@ -278,16 +278,16 @@ pub(super) fn refusal_state(why: &str) -> &'static str {
 /// How often a guest waiting for a producer asks again.
 pub(super) const WAITING_RETRY_MS: i32 = 2500;
 
-/// The call is producer-gated and no producer is in it: say so and ask again
-/// shortly (not the reconnect backoff; recording, if any, goes on).
-pub(super) fn wait_for_producer(ui: Ui, epoch: u32) {
+/// The call is producer-gated and no producer is in it, or the host is in
+/// another room's call: say which (`state`) and ask again shortly (not the reconnect backoff; recording, if any, goes on).
+pub(super) fn wait_for_producer(ui: Ui, epoch: u32, state: &'static str) {
     if stale(epoch) || with_engine(|e| e.retry.is_some()) {
         return;
     }
     let ctx = with_engine(|e| e.ctx.clone());
-    info!(call = %ctx.call, device = %ctx.device, "waiting for the host or a producer to join");
+    info!(call = %ctx.call, device = %ctx.device, state, "not let in yet");
     disconnect();
-    status_line(ui).set("waiting for the host or a producer to join".into());
+    status_line(ui).set(state.into());
     let cb = Closure::once_into_js(move || {
         with_engine(|e| e.retry = None);
         if !stale(epoch) {

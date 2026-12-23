@@ -54,6 +54,7 @@ mod contact_offer;
 mod data;
 mod delegate;
 mod devices;
+mod endcall;
 mod handoff;
 mod hints;
 mod home;
