@@ -452,10 +452,16 @@ pub(super) fn pump_rpc(ui: Ui) {
 /// Bring the recorder in line with the host's take status `s` (and remember
 /// it); returns what was recording before.
 pub(super) fn apply_status(ui: Ui, s: TakeStatus) -> Option<TakeId> {
-    let current = with_engine(|e| {
+    let (current, unseen) = with_engine(|e| {
         e.status = Some(s);
-        e.recording
+        let unseen = std::mem::take(&mut e.lost_mid_take);
+        (e.recording, unseen)
     });
+    match (s, current) {
+        (TakeStatus::Recording { .. }, _) => ui.ended_unseen.set(None),
+        (TakeStatus::Idle, Some(take)) if unseen => ui.ended_unseen.set(Some(take.0)),
+        _ => {}
+    }
     ui.take_started_us.set(match s {
         TakeStatus::Recording { started_us, .. } => Some(started_us),
         TakeStatus::Idle => None,

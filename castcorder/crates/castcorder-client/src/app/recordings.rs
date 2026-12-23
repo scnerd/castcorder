@@ -176,14 +176,10 @@ pub(super) fn TakeToast(ui: Ui) -> impl IntoView {
         } else {
             let prefix = format!("take{n:04}-");
             let left = ui.tracks.get().iter().any(|t| t.name.starts_with(&prefix));
-            Some((
-                n,
-                if left {
-                    crate::takes::Saved::Waiting
-                } else {
-                    crate::takes::Saved::Saved
-                },
-            ))
+            let there = ui
+                .delivered
+                .with(|d| d.iter().any(|t| t.starts_with(&prefix)));
+            crate::takes::own(left, there).map(|s| (n, s))
         }
     };
     // Gone a few seconds after it says saved, or that the rest waits for

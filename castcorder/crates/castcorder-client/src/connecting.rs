@@ -49,6 +49,19 @@ pub fn headline(c: &str) -> &'static str {
     }
 }
 
+/// The banner's two parts when take `n` ended while this page had no
+/// connection: everyone goes on talking as if it still recorded.
+pub fn ended_unseen(n: u32, producer: bool) -> (String, &'static str) {
+    (
+        format!("Take {n} ended while you were disconnected. You are not being recorded now."),
+        if producer {
+            " What was recorded is safe. Press Start take to go on."
+        } else {
+            " What you recorded is safe."
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -166,6 +166,18 @@ pub fn line(t: &TakeTracks) -> String {
     }
 }
 
+/// Where this device's own part of a take that stopped stands: `left` if any
+/// of its tracks is still here, `there` if any reached the host. Neither for
+/// a moment as the take stops, before its tracks are listed as finished:
+/// "saved" then would send people away with nothing delivered.
+pub fn own(left: bool, there: bool) -> Option<Saved> {
+    match (left, there) {
+        (true, _) => Some(Saved::Waiting),
+        (false, true) => Some(Saved::Saved),
+        (false, false) => None,
+    }
+}
+
 /// The note shown when a take stops, until it is saved and for a moment
 /// after: "Take 3 saved", or "Take 3 stopped" while tracks are still on
 /// their way (everyone's for a producer, else this device's own).
@@ -246,6 +258,14 @@ mod tests {
             ("B", 2, Saved::Sending(65))
         );
         assert_eq!(line(&t), "Take 3 \u{b7} 12:34 \u{b7} sending 82%");
+    }
+
+    #[test]
+    fn a_take_is_saved_only_once_something_of_it_reached_the_host() {
+        assert_eq!(own(false, false), None, "nothing known yet is not saved");
+        assert_eq!(own(true, false), Some(Saved::Waiting));
+        assert_eq!(own(true, true), Some(Saved::Waiting));
+        assert_eq!(own(false, true), Some(Saved::Saved));
     }
 
     #[test]

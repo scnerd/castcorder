@@ -174,6 +174,7 @@ pub(super) fn connection_lost(ui: Ui, epoch: u32, reason: &str) {
     let attempt = with_engine(|e| {
         e.attempts += 1;
         e.host_off = crate::connecting::host_off(reason);
+        e.lost_mid_take |= e.recording.is_some();
         e.attempts
     });
     let delay = reconnect_delay_ms(attempt);

@@ -45,7 +45,8 @@
 //! perhaps days later, when someone is already editing the first ones. So a
 //! later run keeps the timeline of the run before it (what a late track
 //! recorded before that timeline starts, a fraction of a second, is left out of
-//! its aligned copy; the raw track has it), and leaves an aligned file that
+//! its aligned copy; the raw track has it) and its length (every run ends a
+//! second after the host stopped the take, unless a track runs on), and leaves an aligned file that
 //! would come out the same alone: an editor may hold it open, and on Windows
 //! it could not be replaced.
 //!
@@ -70,7 +71,9 @@ mod sinc;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use castcorder_core::library::{MANIFEST, ManifestEntry, parse_manifest};
+use castcorder_core::library::{
+    MANIFEST, ManifestEntry, TIMES, TakeTimes, parse_manifest, parse_times,
+};
 use castcorder_core::timing::{self, SUFFIX};
 use castcorder_port_capture::SampleFormat;
 use castcorder_port_disk::{Storage, StorageFile};
@@ -552,6 +555,10 @@ impl Prior {
 /// mid-take and no start time, and its timeline is dropped.
 const MAX_PREROLL_US: f64 = 5_000_000.0;
 
+/// How long after the host stopped the take its aligned tracks end: longer
+/// than any device takes to hear of it and stop.
+const TAIL_US: f64 = 1_000_000.0;
+
 struct Loaded {
     found: Found,
     rate: u32,
@@ -746,13 +753,13 @@ fn format_name(f: SampleFormat) -> &'static str {
     }
 }
 
-/// When the host started the take, if its `times.jsonl` says.
-fn take_started<S: Storage>(dir: &S) -> io::Result<Option<i64>> {
-    use castcorder_core::library::{TIMES, parse_times};
+/// When the host started and stopped the take, as far as its `times.jsonl`
+/// says.
+fn take_times<S: Storage>(dir: &S) -> io::Result<TakeTimes> {
     if !dir.exists(TIMES)? {
-        return Ok(None);
+        return Ok(TakeTimes::default());
     }
-    Ok(parse_times(&read_all(dir, TIMES)?).started_us)
+    Ok(parse_times(&read_all(dir, TIMES)?))
 }
 
 /// Render the aligned tracks, markers and summary of the take in `dir`
@@ -862,17 +869,23 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         .iter()
         .flat_map(|t| t.segs.iter().map(SegmentModel::start))
         .fold(f64::INFINITY, f64::min);
+    let times = take_times(dir)?;
     let kept_t0 = prior
         .as_ref()
         .map(|p| (p.start_host_us - base) as f64)
         .filter(|t0| earliest - t0 > -MAX_PREROLL_US);
     let t0 = match kept_t0 {
         Some(t0) => t0,
-        None => take_started(dir)?.map_or(earliest, |us| earliest.min((us - base) as f64)),
+        None => times
+            .started_us
+            .map_or(earliest, |us| earliest.min((us - base) as f64)),
     };
     let t1 = tracks
         .iter()
         .flat_map(|t| t.segs.iter().map(SegmentModel::end))
+        // The same end whoever is here yet, so that every run gives the same
+        // length: a device stops a moment after the host does.
+        .chain(times.stopped_us.map(|us| (us - base) as f64 + TAIL_US))
         .fold(f64::NEG_INFINITY, f64::max);
     let mut rates: BTreeMap<u32, usize> = BTreeMap::new();
     for t in &tracks {

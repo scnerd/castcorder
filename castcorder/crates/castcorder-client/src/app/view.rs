@@ -1011,6 +1011,14 @@ fn Call(ui: Ui) -> impl IntoView {
                             <span><strong>{head}</strong>{more}</span>
                             <button id="dropouts-dismiss" class="btn" on:click=move |_| gone_dismissed.set(gone.get_untracked())>"Dismiss"</button></div>
                     })}
+                    {move || ui.ended_unseen.get().map(|n| {
+                        let (head, more) = crate::connecting::ended_unseen(n, producer());
+                        view! {
+                            <div id="take-ended" class="banner" role="alert"><Icon name="alert" small=true/>
+                                <span><strong>{head}</strong>{more}</span>
+                                <button id="take-ended-dismiss" class="btn" on:click=move |_| ui.ended_unseen.set(None)>"Dismiss"</button></div>
+                        }
+                    })}
                     {move || connection_note().map(|(head, more)| view! {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
@@ -1270,6 +1278,7 @@ pub(super) fn App() -> impl IntoView {
         calls: RwSignal::new(Vec::new()),
         room_name: RwSignal::new(room_param.clone()),
         room_title: RwSignal::new(String::new()),
+        ended_unseen: RwSignal::new(None),
         take: RwSignal::new(String::new()),
         disk: RwSignal::new(Vec::new()),
         take_started_us: RwSignal::new(None),
