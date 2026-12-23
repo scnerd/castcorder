@@ -137,8 +137,8 @@ Only these stop or delay a transfer. A new one needs a version bump (see above).
 3. **The host refuses an item.** A device kicked from the room, a call the device was never in,
    an absurd size, a track that cannot fit the disk, a device over its offer bound: the item
    stays on the device.
-4. **FLAC copy grace.** An app guest's audio track waits up to 15 s for its FLAC copy before its
-   WAV is offered; the copy supersedes the WAV whenever it is ready (T11).
+4. **FLAC copy grace.** A guest's audio track (not from a phone's browser) waits up to 15 s for its FLAC
+   copy before its WAV is offered, and the device's video waits with it (audio goes first); the copy supersedes the WAV whenever it is ready (T11).
 
 - Source: David ("with current exceptions, like not transferring while recording",
   2026-12-17); cast-btf; the security review (offer limits).
@@ -220,12 +220,14 @@ is verified, no transfer is open on it, and its FLAC reads back matching.
 
 ### T11. FLAC first, the original after
 
-An app guest offers each audio track's 24-bit FLAC copy under the track's name and the float WAV
+A guest offers each audio track's 24-bit FLAC copy under the track's name and the float WAV
 as `<track>-original` after all other audio. If the WAV is already on its way when the copy is
 ready, the copy preempts it and the WAV resumes later from where it stopped. The host aligns from
-the copy and again from the original once it lands.
+the copy and again from the original once it lands; to a producer the take is ready to edit once
+the copies are in. A phone's browser sends only the WAV: a second file costs it battery and data.
 
-- Source: David, 2026-11-29 and 2026-12-09 (#259).
+- Source: David, 2026-11-29 and 2026-12-09 (#259) for app guests; every other guest but phones
+  since the walkthrough of 2026-12-23 (a copy of speech is about a quarter of the WAV).
 - Checked by: `castcorder-core/tests/original_yields_sim.rs::the_copy_supersedes_an_original_in_flight_and_the_original_resumes`,
   `castcorder-align/tests/synthetic.rs::a_guests_flac_copy_aligns_first_and_its_original_takes_over_once_here`,
   `castcorder-client/browser-test/lib/flaccopy.mjs`

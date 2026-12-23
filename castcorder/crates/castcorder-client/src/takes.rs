@@ -2,7 +2,7 @@
 //! it): each take as "Take 1 - 12:34 - saved" and each person's delivery,
 //! from the takes and tracks the host reports.
 
-use castcorder_protocol::{TakeTracks, TrackState};
+use castcorder_protocol::{TakeTracks, TrackState, TrackStatus};
 
 /// Where a take, or one person's part of it, stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +106,32 @@ pub struct Person {
     pub state: Saved,
 }
 
+/// Whether `tr` is a WAV on its way whose 24-bit FLAC copy the host holds
+/// already (a guest sends the copy first): nobody needs to wait for it to edit
+/// the take.
+pub fn copy_is_here(t: &TakeTracks, tr: &TrackStatus) -> bool {
+    let Some(stem) = tr.file.strip_suffix(".wav") else {
+        return false;
+    };
+    let here = |s: &TrackState| matches!(s, TrackState::Verified | TrackState::Aligned);
+    !here(&tr.state)
+        && t.tracks.iter().any(|o| {
+            o.participant == tr.participant
+                && here(&o.state)
+                && o.file.strip_suffix(".flac") == Some(stem)
+        })
+}
+
+/// The tracks a take waits for or has: all but originals whose copy is here.
+fn needed(t: &TakeTracks) -> impl Iterator<Item = &TrackStatus> {
+    t.tracks.iter().filter(|tr| !copy_is_here(t, tr))
+}
+
+/// Where a take stands: [`state_of`] what an editor needs of it.
+pub fn state(t: &TakeTracks) -> Saved {
+    state_of(needed(t).map(|tr| &tr.state))
+}
+
 /// Each person's part of a take, in the host's order (by name).
 pub fn people(t: &TakeTracks) -> Vec<Person> {
     let mut names: Vec<&str> = Vec::new();
@@ -117,9 +143,7 @@ pub fn people(t: &TakeTracks) -> Vec<Person> {
     names
         .into_iter()
         .map(|name| {
-            let mine: Vec<&TrackState> = t
-                .tracks
-                .iter()
+            let mine: Vec<&TrackState> = needed(t)
                 .filter(|tr| tr.participant == name)
                 .map(|tr| &tr.state)
                 .collect();
@@ -144,12 +168,13 @@ pub fn clock(secs: u32) -> String {
 
 /// "Take 1 \u{b7} 12:34 \u{b7} saved" (the length left out while unknown).
 pub fn line(t: &TakeTracks) -> String {
-    let state = state_of(t.tracks.iter().map(|tr| &tr.state));
+    let state = state(t);
     let words = match state {
+        Saved::Saved if t.tracks.iter().any(|tr| copy_is_here(t, tr)) => {
+            "ready to edit, originals still arriving".into()
+        }
         Saved::Offline => {
-            let mut who: Vec<&str> = t
-                .tracks
-                .iter()
+            let mut who: Vec<&str> = needed(t)
                 .filter(|tr| tr.state == TrackState::Offline)
                 .map(|tr| tr.participant.as_str())
                 .collect();
@@ -195,7 +220,7 @@ pub fn toast(take: u32, state: Saved, everyone: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use castcorder_protocol::{SourceKind, TakeId, TrackStatus};
+    use castcorder_protocol::{SourceKind, TakeId};
 
     fn tr(who: &str, state: TrackState) -> TrackStatus {
         TrackStatus {
@@ -258,6 +283,39 @@ mod tests {
             ("B", 2, Saved::Sending(65))
         );
         assert_eq!(line(&t), "Take 3 \u{b7} 12:34 \u{b7} sending 82%");
+    }
+
+    /// A guest's 24-bit copy comes first, then the WAV (walkthrough,
+    /// 2026-12-23): the producer read "waiting to send" of a take they could edit.
+    #[test]
+    fn a_take_is_ready_to_edit_once_every_copy_is_in() {
+        let file = |f: &str, state| TrackStatus {
+            file: f.into(),
+            ..tr("B", state)
+        };
+        let copy = |c, o| {
+            take(
+                vec![
+                    file("take03_B_mic.flac", c),
+                    file("take03_B_mic.wav", o),
+                    tr("A", TrackState::Aligned),
+                ],
+                Some(65),
+            )
+        };
+        let t = copy(TrackState::Aligned, TrackState::Pending);
+        assert_eq!(state(&t), Saved::Saved);
+        assert_eq!(people(&t)[0].state, Saved::Saved);
+        assert_eq!(
+            line(&t),
+            "Take 3 \u{b7} 1:05 \u{b7} ready to edit, originals still arriving"
+        );
+        let t = copy(TrackState::Verified, TrackState::Offline);
+        assert_eq!(state(&t), Saved::Saved, "their device left: still editable");
+        let t = copy(TrackState::Receiving { percent: 50 }, TrackState::Pending);
+        assert_ne!(state(&t), Saved::Saved);
+        let t = copy(TrackState::Aligned, TrackState::Verified);
+        assert_eq!(line(&t), "Take 3 \u{b7} 1:05 \u{b7} saved");
     }
 
     #[test]

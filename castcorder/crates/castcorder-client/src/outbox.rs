@@ -22,8 +22,8 @@
 //! - On a transfer DONE the worker closes the file, removes it from OPFS and
 //!   posts `synced {name}`: the host holds it verified, so this is the only
 //!   delete. `xfer-reset` forgets work in flight (channel gone).
-//! - FLAC copies (cast-4yhj; `outbox {flacCopies: true}`, an app guest's
-//!   call window): each finished audio track is first made into
+//! - FLAC copies (cast-4yhj; `outbox {flacCopies: true}`, every guest's
+//!   page but a phone's): each finished audio track is first made into
 //!   `<track>.flac`, 24-bit, every sample the WAV's to the nearest 24-bit
 //!   step (castcorder-recorder `Floats::Nearest24`), a step at a time with
 //!   the worker free between steps (it also records), then read back and
@@ -299,6 +299,8 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     list_locked().await?;
     let dir = tracks_dir().await?;
     let mut audio_busy = false;
+    // An audio track waits for its FLAC copy (at most `COPY_GRACE_MS`).
+    let mut copying = false;
     OUTBOX.with(|o| {
         o.borrow_mut()
             .get_or_insert_with(|| GuestOutbox::new(call, guest_config()));
@@ -323,11 +325,15 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             continue;
         }
         if COPYING.with(|c| c.borrow().contains(&track)) {
+            if copy_grace(&track) {
+                copying = true;
+                prepare_later();
+            }
             continue;
         }
         // How this track goes: as before, or its FLAC copy first (made now
         // if it is not yet), or, the copy delivered, only the original.
-        // An app guest's page (`flacCopies`), or a track already copied.
+        // A guest's page (`flacCopies`), or a track already copied.
         let copy = !has(format!("{track}{NO_FLAC}"))
             && (FLAC_COPIES.get()
                 || has(format!("{track}{FLAC_OK}"))
@@ -366,14 +372,10 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             // The WAV goes now, as the original, at the back of the audio
             // queue; the copy is made meanwhile and goes ahead of it when done.
             start_copy(track.clone());
-            let started = COPY_STARTED.with(|m| {
-                *m.borrow_mut()
-                    .entry(track.clone())
-                    .or_insert_with(js_sys::Date::now)
-            });
-            if js_sys::Date::now() - started < COPY_GRACE_MS {
+            if copy_grace(&track) {
                 h.close();
                 wav.close();
+                copying = true;
                 prepare_later();
                 continue;
             }
@@ -480,7 +482,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     // Audio before video: while an audio track is in use elsewhere, no video
     // is offered (the host pulls what it is offered first), for a bounded
     // number of passes.
-    if !audio_busy || HOLDS.get() >= VIDEO_HOLDS {
+    if copying {
+        info!("an audio track waits for its FLAC copy; video held back this pass");
+    } else if !audio_busy || HOLDS.get() >= VIDEO_HOLDS {
         HOLDS.set(0);
         add_video_tracks(&dir).await?;
     } else {
@@ -549,6 +553,17 @@ async fn yield_now() {
         let _ = crate::js::call(&js_sys::global(), "setTimeout", &[&done, &JsValue::from(0)]);
     });
     let _ = JsFuture::from(p).await;
+}
+
+/// Whether `track`'s FLAC copy was first started (now, if it was not yet)
+/// less than [`COPY_GRACE_MS`] ago.
+fn copy_grace(track: &str) -> bool {
+    let started = COPY_STARTED.with(|m| {
+        *m.borrow_mut()
+            .entry(track.to_string())
+            .or_insert_with(js_sys::Date::now)
+    });
+    js_sys::Date::now() - started < COPY_GRACE_MS
 }
 
 /// Make `track`'s FLAC copy in the background, then offer again.

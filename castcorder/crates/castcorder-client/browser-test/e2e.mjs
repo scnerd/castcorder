@@ -445,7 +445,6 @@ try {
   if (ctx.host6) ctx.host6.kill();
   if (ctx.host12) ctx.host12.kill();
   if (ctx.host13) ctx.host13.kill();
-  if (ctx.host14) ctx.host14.kill();
   if (ctx.host15) ctx.host15.kill();
   if (ctx.host16) ctx.host16.kill();
   if (ctx.host17) ctx.host17.kill();
@@ -479,7 +478,6 @@ if (ctx.host6) writeFileSync(join(RESULTS, 'host-takeinfo-' + MODE + '.log'), ct
 if (ctx.host13) writeFileSync(join(RESULTS, 'host-restart-' + MODE + '.log'), ctx.host13Log || '');
 if (ctx.host12) writeFileSync(join(RESULTS, 'host-transcript-' + MODE + '.log'), ctx.host12Log || '');
 if (ctx.host13) writeFileSync(join(RESULTS, 'host-mobile-' + MODE + '.log'), ctx.host13Log || '');
-if (ctx.host14) writeFileSync(join(RESULTS, 'host-flaccopy-' + MODE + '.log'), ctx.host14Log || '');
 if (ctx.host15) writeFileSync(join(RESULTS, 'host-chat-' + MODE + '.log'), ctx.host15Log || '');
 if (ctx.host16) writeFileSync(join(RESULTS, 'host-layout-' + MODE + '.log'), ctx.host16Log || '');
 if (ctx.host17) writeFileSync(join(RESULTS, 'host-keepwav-' + MODE + '.log'), ctx.host17Log || '');

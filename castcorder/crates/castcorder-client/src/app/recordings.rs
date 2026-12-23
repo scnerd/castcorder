@@ -104,7 +104,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
         <ul id="recordings" class="list takes">
             <For each=move || { let mut t = takes(); t.reverse(); t } key=|t| format!("{:?}", t) let:t>
                 {
-                    let all = crate::takes::state_of(t.tracks.iter().map(|tr| &tr.state));
+                    let all = crate::takes::state(&t);
                     let people = crate::takes::people(&t);
                     view! {
                         <li class="take" data-take=t.take.0.to_string() data-state=all.key()
@@ -181,10 +181,7 @@ pub(super) fn TakeToast(ui: Ui) -> impl IntoView {
         if ui.role.get().producer {
             let takes = ui.takes.get()?;
             let t = takes.takes.iter().find(|t| t.take.0 == n)?;
-            Some((
-                n,
-                crate::takes::state_of(t.tracks.iter().map(|tr| &tr.state)),
-            ))
+            Some((n, crate::takes::state(t)))
         } else {
             let prefix = format!("take{n:04}-");
             let left = ui.tracks.get().iter().any(|t| t.name.starts_with(&prefix));

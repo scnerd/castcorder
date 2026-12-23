@@ -977,7 +977,9 @@ fn Call(ui: Ui) -> impl IntoView {
                 <div class="top-left">
                     // One h1 in the page at a time (tests click it as a user gesture).
                     <Show when=move || ui.joined.get() fallback=move || view! { <strong>{top_title}</strong> }><h1 id="call-room">{top_title}</h1></Show>
-                    <span class="chip role-chip" id="role-chip">{role_word}</span>
+                    // Told by the host on joining: until then (waiting, or reconnecting)
+                    // it is not known, and "Guest" would be wrong for a producer.
+                    <span class="chip role-chip" id="role-chip" hidden=move || ui.participant.get().is_empty()>{role_word}</span>
                     {move || rollup().map(|(text, short)| view! {
                         <button id="track-rollup" class="chip" class:warn=short title="Whose machines are recording this take"
                             on:click=move |_| ui.panel.set(Panel::People)>{text}</button>

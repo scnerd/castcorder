@@ -713,18 +713,21 @@ fn worker_cmd(cmd: &str) -> JsValue {
     o
 }
 
-/// Whether this page is an app guest's call window: the app's bridge, on a
-/// page not served by this machine's own host (the host machine's window is
-/// on loopback). Its outbox sends each audio track as a 24-bit FLAC copy
-/// first, then the WAV itself (cast-4yhj). `?flacCopies=1` turns it on in
-/// a browser (the browser tests' stand-in for an app guest).
+/// Whether this page's outbox sends each audio track as a 24-bit FLAC copy
+/// first, then the WAV itself (cast-4yhj): the host has something to edit a
+/// good deal sooner, and the float original still arrives. Every guest's does
+/// but a phone's, which pays for the second copy in battery and mobile data;
+/// the host machine's own page (on loopback) has nothing to gain.
+/// `?flacCopies=1` and `=0` decide it in the browser tests.
 fn flac_copies() -> bool {
-    if query_param("flacCopies").as_deref() == Some("1") {
-        return true;
+    match query_param("flacCopies").as_deref() {
+        Some("1") => return true,
+        Some("0") => return false,
+        _ => {}
     }
     let host = window().location().hostname().unwrap_or_default();
     let own = host == "localhost" || host == "[::1]" || host.starts_with("127.");
-    contact_offer::bridge().is_some() && !own
+    !own && phone::this_phone().is_none()
 }
 
 /// A worker's own error event (its script failed to load, or threw). Left

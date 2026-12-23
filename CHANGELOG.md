@@ -105,6 +105,12 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- The call page is a fifth of its size (5 MB instead of 27), so a guest's first visit loads faster.
+
+- A take can be edited much sooner when guests join from a browser: like the app, their browser
+  sends a compact 24-bit copy of each track first (about a quarter of the size for speech), then the
+  original. Recordings says "ready to edit" once every copy is in. Phones send only the original.
+
 - Someone who switches microphone or reconnects during a take is one lined-up file to edit. Each
   part used to be a file of its own.
 
@@ -149,6 +155,9 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- A FLAC of very loud, clipped sound could be tens of megabytes too big (no audio was lost), so it
+  took long to arrive. A FLAC block is now never bigger than the samples it holds.
 
 - Joining a room while another room's call is still going no longer says "Waiting for a producer
   to let you in": it says the host is in another call, and the host sees which room and who is
