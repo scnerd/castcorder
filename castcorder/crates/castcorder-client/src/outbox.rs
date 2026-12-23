@@ -325,6 +325,10 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             continue;
         }
         if COPYING.with(|c| c.borrow().contains(&track)) {
+            if copy_grace(&track) {
+                copying = true;
+                prepare_later();
+            }
             continue;
         }
         // How this track goes: as before, or its FLAC copy first (made now
@@ -368,12 +372,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             // The WAV goes now, as the original, at the back of the audio
             // queue; the copy is made meanwhile and goes ahead of it when done.
             start_copy(track.clone());
-            let started = COPY_STARTED.with(|m| {
-                *m.borrow_mut()
-                    .entry(track.clone())
-                    .or_insert_with(js_sys::Date::now)
-            });
-            if js_sys::Date::now() - started < COPY_GRACE_MS {
+            if copy_grace(&track) {
                 h.close();
                 wav.close();
                 copying = true;
@@ -554,6 +553,17 @@ async fn yield_now() {
         let _ = crate::js::call(&js_sys::global(), "setTimeout", &[&done, &JsValue::from(0)]);
     });
     let _ = JsFuture::from(p).await;
+}
+
+/// Whether `track`'s FLAC copy was first started (now, if it was not yet)
+/// less than [`COPY_GRACE_MS`] ago.
+fn copy_grace(track: &str) -> bool {
+    let started = COPY_STARTED.with(|m| {
+        *m.borrow_mut()
+            .entry(track.to_string())
+            .or_insert_with(js_sys::Date::now)
+    });
+    js_sys::Date::now() - started < COPY_GRACE_MS
 }
 
 /// Make `track`'s FLAC copy in the background, then offer again.
