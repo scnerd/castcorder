@@ -89,6 +89,12 @@ export async function contactsChecks({ HTTP, rendezvous }) {
   await page.click('#add-contact');
   const row = await waitFor(async () => (await text(page, '#contact-links li')) || null, 'contacts: the home lists its links', 10000);
   check(row.includes('Link ') && row.includes(' until ') && row.includes('for one person, used') && row.includes('Copy'), 'contacts: the home lists the used link: ' + row);
+  // A wrong link, sent with Enter: said in the panel, beside what was pasted.
+  await page.fill('#contact-code-input', 'https://example.com/');
+  await page.press('#contact-code-input', 'Enter');
+  const wrong = await waitFor(async () => /not a contact link/.test(await page.locator('.add-contact-said:visible').innerText({ timeout: 500 }).catch(() => '')), 'contacts: a wrong link is said', 8000).catch(() => false);
+  check(wrong && (await page.inputValue('#contact-code-input')) === 'https://example.com/', 'contacts: a wrong link is refused in the panel, and stays to be corrected');
+  await page.fill('#contact-code-input', '');
   await page.click('#contact-links li .cancel-contact-link');
   await waitFor(async () => (await call(HTTP, '/contacts')).links.length === 0
     && await page.locator('#contact-links li').count() === 0, 'contacts: the cancelled link is gone', 10000);
@@ -199,6 +205,7 @@ export async function contactsChecks({ HTTP, rendezvous }) {
   await waitFor(async () => (await text(page, '#contact-detail .invite-room[data-room="' + room + '"] .invite-room-state')) === 'Invited',
     'contacts: Bob\x27s pane says he is invited', 15000);
   check(invitedAgain.room === room, 'contacts: invited from the Contacts page too');
+  check((await page.getAttribute('#contact-detail .invite-room[data-room="' + room + '"] .join-invited', 'href')) === '/?room=' + room, 'contacts: and Ann can go there from beside it');
   await call(HTTP2, '/contacts/invite/dismiss', { id: invitedAgain.id });
   await page.click('#nav-rooms');
   await card.locator('.untrust-person').click();

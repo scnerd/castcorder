@@ -194,11 +194,22 @@ struct Inner {
 #[derive(Clone)]
 pub struct Persons(Arc<Mutex<Inner>>);
 
+/// The device name of a computer whose own name is not known.
+const UNNAMED: &str = "This computer";
+
+/// The computer's own name. Asked of the system: an app started from a menu
+/// on Linux or macOS has no `HOSTNAME`, and "Online on This computer" on a
+/// contact's screen reads as theirs.
 fn device_name_default() -> String {
-    ["COMPUTERNAME", "HOSTNAME"]
-        .iter()
-        .find_map(|v| std::env::var(v).ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| "This computer".into())
+    let name = gethostname::gethostname();
+    // macOS adds the network it is on: "Gregs-Mac.local".
+    let name = name.to_string_lossy();
+    let name = name.trim().trim_end_matches(".local");
+    if name.is_empty() {
+        UNNAMED.into()
+    } else {
+        name.into()
+    }
 }
 
 fn secret_of(saved: &Saved) -> Option<[u8; 32]> {
@@ -228,7 +239,13 @@ impl Persons {
                     .then_some((person, s))
             });
         let (person, saved) = match loaded {
-            Some(p) => p,
+            Some((person, mut s)) => {
+                // What an earlier version called a computer it could not name.
+                if s.device_name == UNNAMED {
+                    s.device_name = device_name_default();
+                }
+                (person, s)
+            }
             None => {
                 // A file this version cannot use (unreadable, or for another
                 // host key) is kept aside, never overwritten: the person key
@@ -1229,6 +1246,23 @@ mod tests {
         assert!(b2.owns(Some(&a.cert()), Some(&host_a.id().0)));
         let _ = std::fs::remove_dir_all(dir_a);
         let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    #[test]
+    fn a_computer_kept_as_unnamed_takes_its_own_name() {
+        let own = device_name_default();
+        assert!(!own.is_empty() && !own.ends_with(".local"), "{own}");
+        let dir = tmp("unnamed");
+        let host = HostKey::from_secret([1; 32]);
+        let a = Persons::load_or_create(&dir, &host, NOW).unwrap();
+        a.set_names(None, Some(UNNAMED)).unwrap();
+        let again = Persons::load_or_create(&dir, &host, NOW).unwrap();
+        assert_eq!(again.view(NOW).device_name, own);
+        // One somebody chose stays.
+        again.set_names(None, Some("Studio")).unwrap();
+        let again = Persons::load_or_create(&dir, &host, NOW).unwrap();
+        assert_eq!(again.view(NOW).device_name, "Studio");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

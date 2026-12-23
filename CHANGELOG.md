@@ -46,6 +46,10 @@ moves them under the new version (docs/release.md).
 - A guest who joins before the host has started Castcorder reads that the host isn't online yet
   and that they will join by themselves, instead of a count of attempts. The host's rooms page
   says when guests can't join by link because it is not online.
+- Contacts: what became of a link you made or pasted is said in the Add contact panel, not
+  behind it; Enter adds a pasted link, and a wrong one stays there to be corrected. After
+  inviting someone to a room there is a Join button beside it.
+- On macOS and Linux a computer goes by its own name to contacts, instead of "This computer".
 - Recordings from someone who is not connected say "device offline" instead of "waiting to
   send".
 - Takes of an earlier call are aligned as each recording arrives, as in the open call, instead
