@@ -485,7 +485,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
     let sync_text = move || {
         let left = ui.sync_left.get();
         if left > 0 {
-            crate::leftcall::sending_line(left, &ui.sync.get())
+            crate::leftcall::sending_line(ui.sync_recordings.get(), &ui.sync.get())
         } else {
             ui.sync_done.get()
         }
@@ -734,7 +734,7 @@ fn LeftPage(
                         <span style:width=move || format!("{}%", progress().2)></span>
                     </div>
                     <span class="small muted" id="left-files" hidden=move || !sending()>
-                        {move || { let (sent, whole, _) = progress(); crate::leftcall::sent_line(sent, whole, local || in_app) }}</span>
+                        {move || crate::leftcall::left_line(ui.sync_recordings.get(), local || in_app)}</span>
                     <span class="small" id="sync-state" hidden=move || sync_words().is_empty()>{sync_words}</span>
                 </div>
                 {move || summary().and_then(|s| crate::leftcall::others_line(&s.others, local || in_app)).map(|line| view! {
@@ -1371,6 +1371,7 @@ pub(super) fn App() -> impl IntoView {
         video_pending: RwSignal::new(Vec::new()),
         sync: RwSignal::new(String::new()),
         sync_left: RwSignal::new(0),
+        sync_recordings: RwSignal::new(0),
         sync_done: RwSignal::new(String::new()),
         muted: RwSignal::new(false),
         mute_tip: RwSignal::new(false),

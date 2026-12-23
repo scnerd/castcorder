@@ -33,7 +33,7 @@ use super::*;
 
 thread_local! {
     /// The deliverable items the outbox last listed.
-    static LISTED: RefCell<Vec<OfferKey>> = const { RefCell::new(Vec::new()) };
+    static LISTED: RefCell<Vec<(OfferKey, Option<String>)>> = const { RefCell::new(Vec::new()) };
     /// Seconds since the outbox was last listed while not connected.
     static IDLE_TICKS: Cell<u32> = const { Cell::new(0) };
 }
@@ -152,7 +152,8 @@ pub(super) fn on_outbox(ui: Ui, msg: &JsValue) {
             continue;
         }
         if let Ok(offer) = castcorder_protocol::decode::<TrackOffer>(&bytes) {
-            items.push(offer_key(&offer));
+            let recording = crate::delivery::recording_of(&offer);
+            items.push((offer_key(&offer), recording));
         }
     }
     LISTED.with(|l| *l.borrow_mut() = items);
@@ -205,9 +206,18 @@ pub(super) fn recount(ui: Ui) {
         return;
     }
     let listed = LISTED.with(|l| l.borrow().clone());
-    let kept = listed.iter().filter(|r| refused.contains(*r)).count();
+    let kept = listed.iter().filter(|(k, _)| refused.contains(k)).count();
     let left = listed.len() - kept;
+    let recordings = |refused_ones: bool| {
+        listed
+            .iter()
+            .filter(|(k, _)| refused.contains(k) == refused_ones)
+            .filter_map(|(_, r)| r.as_deref())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
     ui.sync_left.set(left);
+    ui.sync_recordings.set(recordings(false));
     if left == 0 {
         if connected {
             info!(
@@ -217,10 +227,11 @@ pub(super) fn recount(ui: Ui) {
             disconnect();
             ui.sync.set(String::new());
         }
+        let kept = recordings(true);
         if kept > 0 {
             ui.sync_done.set(format!(
                 "{} could not be delivered: the host refused {}. {} on this device.",
-                crate::leftcall::files(kept),
+                crate::leftcall::recordings(kept),
                 if kept == 1 { "it" } else { "them" },
                 if kept == 1 { "It stays" } else { "They stay" },
             ));

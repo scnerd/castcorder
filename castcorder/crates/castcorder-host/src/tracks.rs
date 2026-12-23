@@ -60,11 +60,16 @@ pub struct Now<'a> {
     pub connected: &'a [String],
     /// Who recorded the take, is not connected and never offered a track.
     pub missing: &'a [String],
+    /// Who recorded the take, is connected and has not offered a track yet:
+    /// the device is still finishing its files.
+    pub finishing: &'a [String],
 }
 
 /// One take's tracks. Whoever is recording it gets a `Recording` row beside
 /// whatever of theirs is already in the manifest (a segment finished
-/// mid-take), and whoever is missing an `Offline` one. `length_s` is how long
+/// mid-take), whoever is missing an `Offline` one, and whoever is finishing
+/// their files a `Pending` one (without it the take would read as saved
+/// before theirs is even on its way). `length_s` is how long
 /// the take ran, once it stopped.
 pub fn take_tracks(
     take: TakeId,
@@ -120,6 +125,11 @@ pub fn take_tracks(
             .map(|w| no_file(w, TrackState::Recording)),
     );
     tracks.extend(now.missing.iter().map(|w| no_file(w, TrackState::Offline)));
+    tracks.extend(
+        now.finishing
+            .iter()
+            .map(|w| no_file(w, TrackState::Pending)),
+    );
     tracks.sort_by(|a, b| {
         (&a.participant, a.file.is_empty(), &a.file).cmp(&(
             &b.participant,
@@ -348,6 +358,7 @@ mod tests {
         let now = Now {
             connected: &["dev-A".into()],
             missing: &["Greg".into()],
+            finishing: &["Rachel".into()],
             ..Now::default()
         };
         assert_eq!(
@@ -356,6 +367,7 @@ mod tests {
                 ("A:take01_a-mic.wav".into(), TrackState::Verified),
                 ("B:take01_b-mic.wav".into(), TrackState::Offline),
                 ("Greg:".into(), TrackState::Offline),
+                ("Rachel:".into(), TrackState::Pending),
             ]
         );
     }

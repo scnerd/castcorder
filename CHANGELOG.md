@@ -110,6 +110,11 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- Notices about recordings still being sent count recordings, not files: a microphone is one, also
+  while both its FLAC copy and its original are on their way.
+
+- Video tiles stay where they are when a notice appears above them, instead of rearranging.
+
 - The call page is a fifth of its size (5 MB instead of 27), so a guest's first visit loads faster.
 
 - A take can be edited much sooner when guests join from a browser: like the app, their browser
@@ -160,6 +165,9 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- The host no longer reads "Take saved" while a guest's device is still preparing its recording. The
+  take lists them as "waiting to send" from the moment it stops.
 
 - A guest's recording says "delivered" once its original is with the host, not already when its
   compact copy is, so nobody closes the page too early.
