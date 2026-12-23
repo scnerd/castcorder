@@ -25,6 +25,9 @@ moves them under the new version (docs/release.md).
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
 
+- A room's settings, its call link and the host's identity are saved whole or not at all: a crash
+  while saving can no longer lose a room's people and password.
+
 - "Start new call" works while recordings are still being sent: they go on into the call they
   were recorded in. Moving to another call shows that call's own chat and transcript.
 

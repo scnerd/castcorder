@@ -866,7 +866,7 @@ impl<C: Clock + Clone> Call<C> {
             Err(_) => Room::new(false),
         };
         if apply(&mut r)? {
-            std::fs::write(&path, r.to_json()).map_err(|e| e.to_string())?;
+            rooms::save_room(&self.rooms.room_dir(room), &r).map_err(|e| e.to_string())?;
             self.calls_dirty = true;
         }
         Ok(())

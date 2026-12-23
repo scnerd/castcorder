@@ -26,7 +26,9 @@ pub fn moved_library(data_dir: &Path) -> Option<PathBuf> {
 /// Save where the library now is in `data_dir`.
 pub fn save_moved_library(data_dir: &Path, library: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
-    std::fs::write(data_dir.join(LIBRARY_FILE), library.display().to_string())
+    let tmp = data_dir.join(format!("{LIBRARY_FILE}.tmp"));
+    std::fs::write(&tmp, library.display().to_string())?;
+    std::fs::rename(tmp, data_dir.join(LIBRARY_FILE))
 }
 
 /// What the window and the tray show about the running host.

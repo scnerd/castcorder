@@ -216,6 +216,8 @@ fn secret_of(saved: &Saved) -> Option<[u8; 32]> {
     unb64(&saved.key).and_then(|b| b.try_into().ok())
 }
 
+/// Write a file whole: a temporary beside it, then a rename, so a reader (or
+/// a host that stops halfway) never finds it empty or cut short.
 pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

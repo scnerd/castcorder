@@ -68,7 +68,7 @@ pub fn host_key(dir: &Path) -> io::Result<HostKey> {
         return Ok(HostKey::from_secret(bytes));
     }
     let key = HostKey::from_secret(random()?);
-    std::fs::write(&path, format!("{}\n", b64(&key.secret())))?;
+    crate::person::write_atomic(&path, &format!("{}\n", b64(&key.secret())))?;
     info!(path = %path.display(), host = %key.id().short(), "made a host key");
     Ok(key)
 }
@@ -120,9 +120,9 @@ pub fn regenerate_secret(
 ) -> io::Result<CallSecret> {
     let secret = CallSecret(random()?);
     std::fs::create_dir_all(room_dir)?;
-    std::fs::write(
-        room_dir.join("call-secret"),
-        format!("{}\n", secret.encode()),
+    crate::person::write_atomic(
+        &room_dir.join("call-secret"),
+        &format!("{}\n", secret.encode()),
     )?;
     shared
         .lock()
@@ -232,7 +232,7 @@ pub fn call_secret(call_dir: &Path) -> io::Result<CallSecret> {
     }
     std::fs::create_dir_all(call_dir)?;
     let secret = CallSecret(random()?);
-    std::fs::write(&path, format!("{}\n", secret.encode()))?;
+    crate::person::write_atomic(&path, &format!("{}\n", secret.encode()))?;
     Ok(secret)
 }
 
