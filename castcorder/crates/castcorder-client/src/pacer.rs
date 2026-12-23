@@ -111,17 +111,20 @@ impl Pacer {
         self.used += n;
     }
 
-    /// Once a second, from the connection's stats: the selected pair's round
-    /// trip (seconds, 0 if unknown) and the browser's estimate of the
+    /// Once a second, from the connection's stats: the round trip (seconds,
+    /// `None` if the browser does not say) and the browser's estimate of the
     /// outgoing bitrate (bits per second, 0 if unknown).
-    pub fn observe(&mut self, rtt_s: f64, available_bps: f64) {
+    pub fn observe(&mut self, rtt_s: Option<f64>, available_bps: f64) {
         self.seen += 1;
         // A calm link proves a rate only while the uploads use it. Growing
         // between takes would start the next upload far above what the link
         // carries, and every take's first seconds would fill the queue.
         let tried = self.elsewhere || self.used >= USED * self.rate * self.share;
         self.used = 0.0;
-        if rtt_s > 0.0 {
+        if let Some(rtt_s) = rtt_s {
+            // Firefox counts whole milliseconds: 0 is a fast link, not an
+            // unknown one (uploads on a LAN never sped up).
+            let rtt_s = rtt_s.max(0.001);
             // The floor follows the lowest seen, rising slowly so a route
             // change does not pin the pacer at its minimum for good.
             self.base_rtt = if self.base_rtt.is_finite() {
@@ -183,7 +186,7 @@ mod tests {
                 worst = worst.max(delay);
             }
             if ((t * 20.0).round() as u64).is_multiple_of(20) {
-                p.observe(base + delay, 0.0);
+                p.observe(Some(base + delay), 0.0);
             }
             t += step;
         }
@@ -210,23 +213,45 @@ mod tests {
     #[test]
     fn backs_off_on_a_queue_and_grows_when_calm() {
         let mut p = Pacer::new(0.0);
-        p.observe(0.04, 0.0);
+        p.observe(Some(0.04), 0.0);
         let r0 = p.rate();
         p.spent(r0);
-        p.observe(0.04, 0.0);
+        p.observe(Some(0.04), 0.0);
         assert!(p.rate() > r0);
         let r1 = p.rate();
-        p.observe(0.40, 0.0);
+        p.observe(Some(0.40), 0.0);
         assert!(p.rate() < r1 * 0.7);
         for _ in 0..100 {
-            p.observe(1.0, 0.0);
+            p.observe(Some(1.0), 0.0);
         }
         assert_eq!(p.rate(), MIN_RATE);
         for _ in 0..200 {
             p.spent(p.rate());
-            p.observe(0.04, 0.0);
+            p.observe(Some(0.04), 0.0);
         }
         assert_eq!(p.rate(), MAX_RATE);
+    }
+
+    /// Firefox reports a LAN's round trip as 0 ms. That is calm, and a browser
+    /// that reports none says nothing either way.
+    // transfers: T6
+    #[test]
+    fn a_round_trip_of_zero_is_a_calm_link() {
+        let mut p = Pacer::new(0.0);
+        p.spent(p.rate());
+        p.observe(None, 0.0);
+        assert_eq!(p.rate(), START_RATE, "unknown");
+        for _ in 0..10 {
+            p.spent(p.rate());
+            p.observe(Some(0.0), 0.0);
+        }
+        let r = p.rate();
+        assert!(r > 2.0 * START_RATE, "{r}");
+        p.spent(r);
+        p.observe(Some(0.03), 0.0);
+        assert!(p.rate() > r, "a slower path is not a queue");
+        p.observe(Some(0.4), 0.0);
+        assert!(p.rate() < r, "a queue still is");
     }
 
     /// A quiet stretch says nothing about what the link carries: the upload
@@ -236,19 +261,19 @@ mod tests {
     fn a_quiet_call_does_not_raise_the_rate() {
         let mut p = Pacer::new(0.0);
         for _ in 0..600 {
-            p.observe(0.04, 0.0);
+            p.observe(Some(0.04), 0.0);
         }
         assert_eq!(p.rate(), START_RATE, "ten quiet minutes");
         p.set_share(0.5);
         p.set_elsewhere(true);
-        p.observe(0.04, 0.0);
+        p.observe(Some(0.04), 0.0);
         assert!(p.rate() > START_RATE, "the install's service is sending");
         let r = p.rate();
         p.set_elsewhere(false);
-        p.observe(0.04, 0.0);
+        p.observe(Some(0.04), 0.0);
         assert_eq!(p.rate(), r);
         p.spent(r * 0.4);
-        p.observe(0.04, 0.0);
+        p.observe(Some(0.04), 0.0);
         assert!(p.rate() > r, "most of this page's half was used");
     }
 
