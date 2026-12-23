@@ -239,6 +239,33 @@ pub enum Request {
         /// keeps at most [`CHAT_MAX_CHARS`] characters.
         text: String,
     },
+    /// Mark this moment of the recording take (producers; appended).
+    /// Answered with [`Response::Marked`], or [`ErrorKind::InvalidState`]
+    /// when no take records.
+    Mark,
+    /// Name a mark, or remove it, during its take or after (producers;
+    /// appended).
+    EditMark {
+        /// The mark's take.
+        take: TakeId,
+        /// The mark ([`TakeMark::id`]).
+        mark: u32,
+        /// Its new name; none removes the mark.
+        name: Option<String>,
+    },
+}
+
+/// A moment a producer marked during a take ([`Request::Mark`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeMark {
+    /// Its number in the take.
+    pub id: u32,
+    /// How long after the take's start, milliseconds.
+    pub at_ms: u32,
+    /// Who marked it (display name).
+    pub by: String,
+    /// Its name; empty until it is given one.
+    pub name: String,
 }
 
 /// The most characters one chat message keeps.
@@ -666,6 +693,13 @@ pub enum Response {
     /// The rooms a contact shares (answer to [`Request::SharedRooms`];
     /// appended).
     SharedRooms(Vec<SharedRoom>),
+    /// The moment is marked (answer to [`Request::Mark`]; appended).
+    Marked {
+        /// The take.
+        take: TakeId,
+        /// The new mark ([`TakeMark::id`]).
+        mark: u32,
+    },
 }
 
 /// The level of one source over the last metering interval.
@@ -809,6 +843,14 @@ pub enum Event {
     CallEnded {
         /// Who ended it.
         by: String,
+    },
+    /// Every mark of one take of the call, by time (sent to producers only,
+    /// whenever they change; appended).
+    Marks {
+        /// The take.
+        take: TakeId,
+        /// Its marks.
+        marks: Vec<TakeMark>,
     },
 }
 
@@ -1102,6 +1144,12 @@ mod tests {
                 nonce: 0x0123_4567_89ab_cdef,
                 text: "Lost your audio, can you hear me?".into(),
             },
+            Request::Mark,
+            Request::EditMark {
+                take: TakeId(3),
+                mark: 2,
+                name: Some("Retake".into()),
+            },
         ]
     }
 
@@ -1269,6 +1317,15 @@ mod tests {
             }])),
             CoreMessage::Event(Event::TranscriptOn(true)),
             CoreMessage::Event(Event::CallEnded { by: "Bea".into() }),
+            CoreMessage::Event(Event::Marks {
+                take: TakeId(3),
+                marks: vec![TakeMark {
+                    id: 2,
+                    at_ms: 61_500,
+                    by: "Bea".into(),
+                    name: "Retake".into(),
+                }],
+            }),
             CoreMessage::Event(Event::Role(Role {
                 producer: true,
                 host_machine: false,
@@ -1383,6 +1440,13 @@ mod tests {
                     link: Some("https://example.test/v/1.2.3/#k".into()),
                     title: Some("The Show".into()),
                 }]),
+            },
+            CoreMessage::Response {
+                id: RequestId(16),
+                response: Response::Marked {
+                    take: TakeId(3),
+                    mark: 2,
+                },
             },
         ]
     }
@@ -1852,6 +1916,30 @@ mod tests {
         assert_eq!(
             encode(&Event::CallEnded { by: "B".into() }),
             vec![23, 1, b'B']
+        );
+        // Marks (appended).
+        assert_eq!(encode(&Request::Mark), vec![21]);
+        assert_eq!(
+            encode(&Request::EditMark {
+                take: TakeId(1),
+                mark: 2,
+                name: None
+            }),
+            vec![22, 1, 2, 0]
+        );
+        assert_eq!(
+            encode(&Response::Marked {
+                take: TakeId(1),
+                mark: 2
+            }),
+            vec![14, 1, 2]
+        );
+        assert_eq!(
+            encode(&Event::Marks {
+                take: TakeId(1),
+                marks: vec![]
+            }),
+            vec![24, 1, 0]
         );
     }
 

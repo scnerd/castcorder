@@ -43,6 +43,7 @@ use serde::Serialize;
 use tracing::{info, warn};
 
 use super::Call;
+use super::marks::CallMarks;
 use crate::rendezvous::{LinkBase, SharedSecrets};
 use crate::room::Room;
 use crate::rooms;
@@ -436,6 +437,7 @@ impl<C: Clock + Clone> Call<C> {
         self.call_dir = None;
         self.transcript.clear();
         self.chat = crate::chat::Chat::default();
+        self.marks = CallMarks::default();
         self.last_take = 0;
         self.reset_call_state();
     }
@@ -514,6 +516,7 @@ impl<C: Clock + Clone> Call<C> {
             self.keep_wav_for(&self.room_name.clone()),
         );
         self.forget_elsewhere();
+        self.marks = CallMarks::load(&mut library, &takes);
         self.library = Some(library);
         self.last_take = takes.last().copied().unwrap_or(0);
         self.call_id = Some(id.to_string());

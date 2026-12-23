@@ -84,6 +84,7 @@ use std::io;
 use castcorder_core::library::{
     MANIFEST, ManifestEntry, TIMES, TakeTimes, parse_manifest, parse_times,
 };
+use castcorder_core::marks::Marks;
 use castcorder_core::timing::{self, SUFFIX};
 use castcorder_port_capture::SampleFormat;
 use castcorder_port_disk::{Storage, StorageFile};
@@ -1025,6 +1026,17 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         name: "Take start".into(),
         description: format!("take {take}"),
     }];
+    // What the producers marked during the take. Where each recording begins
+    // and ends is in the summary only: among those lines nobody found these.
+    match Marks::read(dir) {
+        Ok(m) => markers.extend(m.list().iter().map(|m| Marker {
+            start_s: secs((m.host_us - base) as f64),
+            duration_s: 0.0,
+            name: m.label(),
+            description: format!("marked by {}", m.by),
+        })),
+        Err(e) => warn!(take, error = %e, "marks not read; left out"),
+    }
     let mut summaries = Vec::new();
     for t in &tracks {
         // The file name without the take: `<who>_<src>` (unique in the take).
@@ -1052,18 +1064,6 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
                     description: format!("{label}: no audio between segments"),
                 });
             }
-            markers.push(Marker {
-                start_s: s,
-                duration_s: 0.0,
-                name: format!("{label} segment {} start", m.segment),
-                description: m.file.clone(),
-            });
-            markers.push(Marker {
-                start_s: e,
-                duration_s: 0.0,
-                name: format!("{label} segment {} end", m.segment),
-                description: m.file.clone(),
-            });
             for d in &m.discontinuities {
                 markers.push(Marker {
                     start_s: secs(m.host(d.frame)),

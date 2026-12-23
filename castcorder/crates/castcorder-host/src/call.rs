@@ -25,6 +25,7 @@ use castcorder_protocol::{
 use std::path::PathBuf;
 
 mod link;
+mod marks;
 mod offer;
 mod routing;
 #[cfg(test)]
@@ -537,6 +538,8 @@ pub struct Call<C: Clock = SystemClock> {
     transcript: Vec<castcorder_protocol::TranscriptLine>,
     /// The open call's chat.
     chat: crate::chat::Chat,
+    /// The producers' marks in the open call's takes.
+    marks: marks::CallMarks,
 }
 
 /// How often the library volume's free space is read (host timeline, us).
@@ -769,6 +772,7 @@ impl<C: Clock + Clone> Call<C> {
             transcripts: None,
             transcript: Vec::new(),
             chat: crate::chat::Chat::default(),
+            marks: marks::CallMarks::default(),
         };
         call.save_room();
         call
@@ -1862,6 +1866,8 @@ impl<C: Clock + Clone> Call<C> {
         if producers.is_empty() {
             return;
         }
+        // (Whoever became a producer is sent the marks so far.)
+        self.publish_marks();
         let state = self.tracks_state();
         let folder = self.call_dir.as_ref().map(|d| {
             std::path::absolute(d)
@@ -2316,6 +2322,16 @@ impl<C: Clock + Clone> Call<C> {
                         Response::Done
                     }
                     Request::Chat { nonce, text } => self.chat(id, nonce, &text),
+                    Request::Mark => match self.room.authorize(id.0, Need::Producer, "mark") {
+                        Err(message) => not_allowed(message),
+                        Ok(()) => self.drop_mark(id),
+                    },
+                    Request::EditMark { take, mark, name } => {
+                        match self.room.authorize(id.0, Need::Producer, "edit a mark") {
+                            Err(message) => not_allowed(message),
+                            Ok(()) => self.edit_mark(take, mark, name.as_deref()),
+                        }
+                    }
                 };
                 if let Some(rpc) = self.rpc.get_mut(&id) {
                     let _ = rpc.respond(rid, response);
