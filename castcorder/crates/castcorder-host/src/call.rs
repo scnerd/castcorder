@@ -12,7 +12,6 @@ use std::time::Duration;
 use castcorder_core::clocksync::HostTimeline;
 use castcorder_core::diskspace;
 use castcorder_core::library::{CallSet, Library, Puller};
-use castcorder_core::micsound::Hearing;
 use castcorder_core::safety::{self, SafetyRecorder, SafetyWriter};
 use castcorder_port_clock::{Clock, SystemClock};
 use castcorder_port_disk::FsStorage;
@@ -303,10 +302,10 @@ pub enum Command {
         /// Where it stands.
         state: SourceState,
     },
-    /// Whether the host's own microphone gives sound now, no sound, or too
-    /// much, when that changes.
+    /// How the host's own microphone sounds, when that changes: `Recording`
+    /// (fine), `Silent`, `Clipping` or `Spill`.
     #[cfg_attr(not(feature = "native-capture"), allow(dead_code))]
-    NativeSound(Hearing),
+    NativeSound(SourceState),
     /// End the call's thread (after `Shutdown`): the host and its sockets
     /// are dropped.
     Stop,
@@ -513,7 +512,7 @@ pub struct Call<C: Clock = SystemClock> {
     recorders_dirty: bool,
     /// How the host's own microphone sounds, and the take its track records
     /// in now (`None`: none, or it was lost).
-    native_sound: Hearing,
+    native_sound: SourceState,
     native_records: Option<TakeId>,
     /// When the recorders are next checked anyway (roles change too).
     recorders_due_us: i64,
@@ -758,7 +757,7 @@ impl<C: Clock + Clone> Call<C> {
             recorders: Default::default(),
             recorders_sent: BTreeMap::new(),
             recorders_dirty: false,
-            native_sound: Hearing::Fine,
+            native_sound: SourceState::Recording,
             native_records: None,
             recorders_due_us: 0,
             sources: BTreeMap::new(),
@@ -1058,8 +1057,7 @@ impl<C: Clock + Clone> Call<C> {
         };
         self.native_records = (state == SourceState::Recording).then_some(take);
         let state = match (state, self.native_sound) {
-            (SourceState::Recording, Hearing::Silent) => SourceState::Silent,
-            (SourceState::Recording, Hearing::Loud) => SourceState::Clipping,
+            (SourceState::Recording, sounds) => sounds,
             (s, _) => s,
         };
         let ack = SourceAck {

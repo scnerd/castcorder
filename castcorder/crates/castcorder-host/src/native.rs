@@ -50,11 +50,10 @@ use std::thread;
 use std::time::Duration;
 
 use castcorder_capture_gst::{
-    CaptureTiming, GstCapture, LiveOptions, LiveOpus, Playback, Watchdog,
+    CaptureTiming, GstCapture, LiveOptions, LiveOpus, Playback, TopPeak, Watchdog,
     raise_current_thread_priority,
 };
 use castcorder_core::clocksync::HostTimeline;
-use castcorder_core::micsound::{Hearing, Sound};
 use castcorder_core::timing::{self, Header, RefPoint, RefPoints, TimingLine};
 use castcorder_port_capture::CaptureSource;
 use castcorder_port_clock::SystemClock;
@@ -64,7 +63,10 @@ use castcorder_recorder::{WavWriter, WriterOptions};
 use tracing::{error, info, warn};
 
 use crate::NativeInput;
+use castcorder_protocol::SourceState;
+
 use crate::call::{Command, Heard, Participant, TakeCtl};
+use crate::hostmic::HostMic;
 use crate::local;
 
 /// The echo probe's name in the playback pipeline.
@@ -101,6 +103,8 @@ pub struct Prepared {
     cfg: Config,
     takes: mpsc::Receiver<TakeCtl>,
     echo: Option<String>,
+    /// How loud the others are in this machine's speakers, if it plays them.
+    played: Option<TopPeak>,
     threads: Vec<thread::JoinHandle<()>>,
 }
 
@@ -108,19 +112,20 @@ pub struct Prepared {
 pub fn prepare(cfg: Config) -> (Participant, Prepared) {
     let mut threads = vec![];
     let mut heard = None;
+    let mut played = None;
     if matches!(cfg.input, NativeInput::Device(_)) {
         let (heard_tx, heard_rx) = mpsc::channel::<Heard>();
-        let (ready_tx, ready_rx) = mpsc::channel::<bool>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Option<TopPeak>>();
         let spawned = thread::Builder::new().name("playback".into()).spawn(move || {
             let mut pb = match Playback::new(Some(ECHO_PROBE)) {
                 Ok(p) => p,
                 Err(e) => {
                     warn!(error = %e, "local playback unavailable; the call is not played here and echo is not cancelled");
-                    let _ = ready_tx.send(false);
+                    let _ = ready_tx.send(None);
                     return;
                 }
             };
-            let _ = ready_tx.send(true);
+            let _ = ready_tx.send(Some(pb.peak()));
             while let Ok(h) = heard_rx.recv() {
                 match h {
                     Heard::Audio(a) => pb.push(a.guest.0, a.rtp_time, &a.data),
@@ -131,7 +136,8 @@ pub fn prepare(cfg: Config) -> (Participant, Prepared) {
         match spawned {
             Ok(t) => {
                 threads.push(t);
-                if ready_rx.recv().unwrap_or(false) {
+                played = ready_rx.recv().unwrap_or(None);
+                if played.is_some() {
                     heard = Some(heard_tx);
                 }
             }
@@ -151,6 +157,7 @@ pub fn prepare(cfg: Config) -> (Participant, Prepared) {
             cfg,
             takes: takes_rx,
             echo,
+            played,
             threads,
         },
     )
@@ -164,12 +171,13 @@ impl Prepared {
             cfg,
             takes,
             echo,
+            played,
             mut threads,
         } = self;
         info!(name = %cfg.name, input = ?cfg.input, playing = echo.is_some(), "host participant started");
         match thread::Builder::new()
             .name("participant-rec".into())
-            .spawn(move || run(cfg, takes, commands, echo))
+            .spawn(move || run(cfg, takes, commands, echo, played))
         {
             Ok(t) => threads.push(t),
             Err(e) => error!(error = %e, "participant thread not started"),
@@ -621,6 +629,7 @@ fn run(
     takes: mpsc::Receiver<TakeCtl>,
     commands: mpsc::Sender<Command>,
     echo_probe: Option<String>,
+    played: Option<TopPeak>,
 ) {
     match castcorder_capture_gst::list_input_devices() {
         Ok(devices) => {
@@ -676,15 +685,18 @@ fn run(
         );
         let stop = Arc::new(AtomicBool::new(false));
         let live_thread = {
-            let (stop, commands, rtp_next, muted) = (
+            let (stop, commands, rtp_next, muted, played) = (
                 stop.clone(),
                 commands.clone(),
                 rtp_next.clone(),
                 cfg.muted.clone(),
+                played.clone(),
             );
             thread::Builder::new()
                 .name("participant-live".into())
-                .spawn(move || live_loop(live, &stop, &commands, &rtp_next, &muted))
+                .spawn(move || {
+                    live_loop(live, &stop, &commands, &rtp_next, &muted, played.as_ref())
+                })
                 .ok()
         };
         let mut switched = false;
@@ -917,32 +929,31 @@ fn take_switch(
     }
 }
 
-/// How often a muted microphone reports its raw level (as browser guests do),
-/// and any microphone's sound is judged.
+/// How often a muted microphone reports its raw level (as browser guests do).
 const MIC_EVERY: Duration = Duration::from_millis(100);
 
 /// Pull the live branch and hand its frames to the host thread, with RTP time
 /// continuing after the previous capture's last frame. Mute (call-only)
 /// silences the live branch's encoder; while muted the raw level is reported
 /// ten times a second, and every change once (`Command::NativeMic`). Muted or
-/// not, a microphone that gives no sound or too much is told
-/// (`Command::NativeSound`), as a page does for its own.
+/// not, a microphone that gives no sound or too much, or that hears the others
+/// in `played`, is told (`Command::NativeSound`), as a page does for its own.
 fn live_loop(
     mut live: LiveOpus,
     stop: &AtomicBool,
     commands: &mpsc::Sender<Command>,
     rtp_next: &AtomicU64,
     muted: &AtomicBool,
+    played: Option<&TopPeak>,
 ) {
     let base = rtp_next.load(Ordering::Relaxed);
     let mut first = None;
     let mut applied = None;
     let began = std::time::Instant::now();
     let mut next_report = began;
-    let mut next_look = began;
-    let mut sound = Sound::default();
+    let mut mic = HostMic::default();
     // What the last capture's microphone gave says nothing of this one.
-    let _ = commands.send(Command::NativeSound(Hearing::Fine));
+    let _ = commands.send(Command::NativeSound(SourceState::Recording));
     while !stop.load(Ordering::Relaxed) && !live.is_eos() {
         let m = muted.load(Ordering::Relaxed);
         let now = std::time::Instant::now();
@@ -962,17 +973,14 @@ fn live_loop(
                 return;
             }
         }
-        if now >= next_look {
-            next_look = now + MIC_EVERY;
-            let at = now.duration_since(began).as_secs_f64() * 1e3;
-            if let Some(h) = live.take_raw_peak().and_then(|p| sound.push(p, at)) {
-                match h {
-                    Hearing::Silent => warn!("the host's microphone gives no sound"),
-                    Hearing::Loud => warn!("the host's microphone is too loud"),
-                    Hearing::Fine => info!("the host's microphone gives sound as it should"),
-                }
-                let _ = commands.send(Command::NativeSound(h));
+        let at = now.duration_since(began).as_secs_f64() * 1e3;
+        let others = played.and_then(TopPeak::take);
+        if let Some(state) = mic.hear(live.take_raw_peak(), others, at) {
+            match state {
+                SourceState::Recording => info!("the host's microphone sounds as it should"),
+                s => warn!(state = ?s, "the host's microphone does not sound as it should"),
             }
+            let _ = commands.send(Command::NativeSound(state));
         }
         let Some(p) = live.next_packet(Duration::from_millis(50)) else {
             continue;
@@ -1075,7 +1083,7 @@ mod tests {
             muted: Default::default(),
             switch: Default::default(),
         };
-        let rec = thread::spawn(move || run(cfg, take_rx, cmd_tx, None));
+        let rec = thread::spawn(move || run(cfg, take_rx, cmd_tx, None, None));
         let dir = root.join("call").join("take01");
         wait_len(&dir.join("take01_host_mic.wav"), 44 + pcm.len() as u64);
         wait_len(&dir.join("take01_host_mic-2.wav"), 44 + pcm.len() as u64);
@@ -1193,7 +1201,7 @@ mod tests {
             muted: Default::default(),
             switch: Default::default(),
         };
-        let rec = thread::spawn(move || run(cfg, take_rx, cmd_tx, None));
+        let rec = thread::spawn(move || run(cfg, take_rx, cmd_tx, None, None));
         // The first Opus frame means the capture is open.
         let opened = Instant::now() + Duration::from_secs(10);
         let mut packets = 0usize;

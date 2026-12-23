@@ -78,7 +78,33 @@ pub struct LiveOpus {
     raw_peak: Arc<AtomicU32>,
     sent_peak: Arc<AtomicU32>,
     /// The highest raw peak since [`LiveOpus::take_raw_peak`] last asked.
-    top_peak: Arc<AtomicU32>,
+    top_peak: TopPeak,
+}
+
+/// The highest peak of some audio since it was last asked for.
+#[derive(Clone, Debug, Default)]
+pub struct TopPeak(Arc<AtomicU32>);
+
+impl TopPeak {
+    /// A buffer's peak (absolute S16).
+    fn heard(&self, peak: u32) {
+        self.0.fetch_max(peak + 1, Ordering::Relaxed);
+    }
+
+    /// The highest since this was last asked: 0 to 1, or `None` if no buffer
+    /// came.
+    pub fn take(&self) -> Option<f64> {
+        match self.0.swap(NO_PEAK, Ordering::Relaxed) {
+            NO_PEAK => None,
+            p => Some(f64::from(p - 1) / 32768.0),
+        }
+    }
+
+    /// Listen to every S16LE buffer through `pad`.
+    pub(crate) fn listen(&self, pad: &gst::Pad) {
+        let top = self.clone();
+        peak_probe(pad, move |p| top.heard(p));
+    }
 }
 
 impl LiveOpus {
@@ -118,10 +144,7 @@ impl LiveOpus {
     /// The highest level since this was last asked, as it arrived: 0 to 1, or
     /// `None` if nothing came.
     pub fn take_raw_peak(&self) -> Option<f64> {
-        match self.top_peak.swap(NO_PEAK, Ordering::Relaxed) {
-            NO_PEAK => None,
-            p => Some(f64::from(p - 1) / 32768.0),
-        }
+        self.top_peak.take()
     }
 
     /// The last buffer's peak as the encoder got it (absolute S16): zero
@@ -238,12 +261,12 @@ pub(crate) fn build_tee(
 
     let raw_peak = Arc::new(AtomicU32::new(0));
     let sent_peak = Arc::new(AtomicU32::new(0));
-    let top_peak = Arc::new(AtomicU32::new(NO_PEAK));
+    let top_peak = TopPeak::default();
     if let Some(pad) = bin.by_name("live_caps").and_then(|e| e.static_pad("src")) {
         let (last, top) = (raw_peak.clone(), top_peak.clone());
         peak_probe(&pad, move |p| {
             last.store(p, Ordering::Relaxed);
-            top.fetch_max(p + 1, Ordering::Relaxed);
+            top.heard(p);
         });
     }
     if let Some(pad) = bin.by_name("live_enc").and_then(|e| e.static_pad("sink")) {
@@ -262,7 +285,7 @@ pub(crate) fn build_tee(
     })
 }
 
-/// No buffer yet in `LiveOpus::top_peak`, which holds a peak plus one.
+/// No buffer yet in a [`TopPeak`], which holds a peak plus one.
 const NO_PEAK: u32 = 0;
 
 /// Tell `peak` the peak (absolute S16LE) of every buffer through `pad`.

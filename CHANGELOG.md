@@ -13,7 +13,7 @@ moves them under the new version (docs/release.md).
 - Someone without headphones is told when their microphone picks up the others from the
   speakers, and during a take so are the producers ("Hears the others" on the tile). The call
   cancels that echo, so nobody heard it, but the recording kept it. The page asks for headphones
-  before joining.
+  before joining. A host who joins with the machine's own microphone is covered too.
 
 - Someone who talks while muted is told that the others can't hear them, with a button to unmute.
 
