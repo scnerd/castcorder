@@ -130,7 +130,7 @@ Object.assign(ctx, { MODE: 'chromium', exe: HOST_EXE, dist, RESULTS, logs, brows
 async function openGuest(name, url, extraArgs = []) {
   const browser = await chromium.launch({ headless: true, args: [...BASE_ARGS, ...extraArgs] });
   browsers.push(browser);
-  const ctx = await browser.newContext({ permissions: ['microphone', 'camera'] });
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, permissions: ['microphone', 'camera'] });
   const page = await ctx.newPage();
   page.on('console', (m) => logs[name].push(m.text()));
   page.on('pageerror', (e) => logs[name].push('[pageerror] ' + e.message));

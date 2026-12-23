@@ -95,7 +95,7 @@ const ARGS = ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-str
 async function person(ns, who) {
   const browser = await chromium.launch({ headless: true, args: ARGS, executablePath: net.browser(ns, chromium.executablePath()) });
   browsers.push(browser);
-  const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
+  const context = await browser.newContext({ viewport: { width: 1600, height: 900 }, permissions: ['microphone', 'camera'] });
   // Keep each page's peer connections, to read their stats (the uplink step).
   await context.addInitScript(() => {
     window.__pcs = [];

@@ -29,6 +29,10 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- On a page narrower than 1600 px, People no longer opens by itself beside the transcript, so
+  the call keeps most of the page. The top bar's buttons stay on one row on a laptop.
+- The Recordings panel names your tracks in words ("Take 3, microphone: delivered") instead of
+  by file, and says each thing once.
 - Recordings that wait for a take to stop say so, on the rooms page and after leaving a call,
   instead of "next in line".
 - Aligned tracks are named `<track>.aligned.flac` (or `.aligned.wav`), like `.lossy.flac`, so
@@ -37,6 +41,12 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- Enter works where you would expect it: a new room's name, your name and the password in the
+  lobby, and setting a room's password.
+- Renaming a room, or confirming that a call should be deleted, is no longer interrupted when
+  the room's card updates.
+- A problem from a failed try at joining no longer stays on screen after the next try works.
+- A guest's list of joined rooms, and the lobby, show a room's name rather than its folder's.
 - A guest's camera no longer goes missing for everyone else. When the camera opened while the
   page was still connecting, the guest saw their own picture but the others saw a black tile
   until the camera was turned off and on.

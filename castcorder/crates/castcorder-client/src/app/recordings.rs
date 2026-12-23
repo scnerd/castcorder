@@ -80,12 +80,11 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
         })
     };
     view! {
-        <h3>"Recordings"</h3>
         <Show when=move || folder().is_some()>
             <p id="recordings-folder-row" class="small">
-                "Saved on this computer in " <code id="recordings-folder">{move || folder().unwrap_or_default()}</code>
-                " " <button id="open-folder" class="btn" on:click=on_open>"Open recordings folder"</button>
-                " " <span id="open-folder-result">{move || result.get()}</span>
+                <span>"Saved on this computer in " <code id="recordings-folder">{move || folder().unwrap_or_default()}</code></span>
+                <button id="open-folder" class="btn" on:click=on_open>"Open recordings folder"</button>
+                <span id="open-folder-result">{move || result.get()}</span>
             </p>
         </Show>
         <Show when=move || state().is_some() && folder().is_none()>
@@ -105,8 +104,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
                         <li class="take" data-take=t.take.0.to_string() data-state=all.key()
                             data-length=t.length_s.map(|s| s.to_string()).unwrap_or_default()>
                             <div class="take-head">
-                                <span class="take-line">{crate::takes::line(&t)}</span>
-                                <span class="chip take-chip" data-state=all.key()>{all.label()}</span>
+                                <span class="take-line" data-state=all.key()>{crate::takes::line(&t)}</span>
                             </div>
                             <ul class="take-people">
                                 {people.into_iter().map(|p| view! {
@@ -258,10 +256,11 @@ pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
                 <li data-name=row.0.clone() data-state=delivery_key(row.1)>
                     {
                         let (name, d) = row.clone();
+                        let words = crate::delivery::in_words(&name);
                         move || if held(&name, d) {
-                            format!("{name}: waiting for a direct connection")
+                            format!("{words}: waiting for a direct connection")
                         } else {
-                            format!("{name}: {}", d.label())
+                            format!("{words}: {}", d.label())
                         }
                     }
                 </li>
