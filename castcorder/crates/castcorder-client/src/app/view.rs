@@ -568,6 +568,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                         <Show when=home::is_local_page>
                             <a class="small lobby-room" href="/" id="back-to-rooms">"All rooms"</a>
                         </Show>
+                        <Show when=move || link.old.get() && ui.connection.with(|c| c == "idle" || c == "left")>
+                            <span class="small warn-text" id="lobby-old-link" role="status">"This call link no longer works. Ask the host for a new one."</span>
+                        </Show>
                         <Show when=move || link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
                             <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. You can join now: you get in by yourself once they are."</span>
                         </Show>

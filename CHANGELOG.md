@@ -22,7 +22,7 @@ moves them under the new version (docs/release.md).
   what its files are.
 
 - Before joining, a call link names the room it opens, also to someone new (not for a room with
-  a password), and says when the host isn't online yet.
+  a password), and says when the host isn't online yet or the link no longer works.
 
 - "End call for everyone", for producers in the call and on the host's rooms page: the take
   stops, everyone leaves, and recordings still being sent go on.

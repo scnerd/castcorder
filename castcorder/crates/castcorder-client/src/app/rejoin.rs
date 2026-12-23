@@ -456,6 +456,8 @@ pub(super) struct LinkUi {
     pub(super) opens: RwSignal<String>,
     /// The host is not online now.
     pub(super) offline: RwSignal<bool>,
+    /// The host replaced this link: it opens nothing any more.
+    pub(super) old: RwSignal<bool>,
 }
 
 /// How often the lobby asks again while the host is not online.
@@ -468,6 +470,7 @@ pub(super) fn ask_link(ui: Ui) -> LinkUi {
     let out = LinkUi {
         opens: RwSignal::new(String::new()),
         offline: RwSignal::new(false),
+        old: RwSignal::new(false),
     };
     if LINK.with(|l| l.borrow().is_none()) {
         return out;
@@ -489,6 +492,7 @@ pub(super) fn ask_link(ui: Ui) -> LinkUi {
                 out.offline.try_set(off);
                 match got {
                     Ok(st) => {
+                        out.old.try_set(st.link_changed);
                         out.opens.try_set(st.opens.unwrap_or_default());
                         return;
                     }
