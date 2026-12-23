@@ -12,6 +12,7 @@ use std::time::Duration;
 use castcorder_core::clocksync::HostTimeline;
 use castcorder_core::diskspace;
 use castcorder_core::library::{CallSet, Library, Puller};
+use castcorder_core::micsound::Hearing;
 use castcorder_core::safety::{self, SafetyRecorder, SafetyWriter};
 use castcorder_port_clock::{Clock, SystemClock};
 use castcorder_port_disk::FsStorage;
@@ -202,6 +203,14 @@ pub enum Command {
         /// Whether it was done, or why not.
         reply: mpsc::Sender<Result<(), String>>,
     },
+    /// End the live call of this room for everyone (the host machine's own
+    /// page, also when nobody there is in it).
+    EndCall {
+        /// The room; it must be the live one.
+        room: String,
+        /// Whether it was done, or why not.
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     /// Delete a past call's recordings for good (the host machine's home).
     DeleteCall {
         /// The room.
@@ -292,6 +301,10 @@ pub enum Command {
         /// Where it stands.
         state: SourceState,
     },
+    /// Whether the host's own microphone gives sound now, no sound, or too
+    /// much, when that changes.
+    #[cfg_attr(not(feature = "native-capture"), allow(dead_code))]
+    NativeSound(Hearing),
     /// End the call's thread (after `Shutdown`): the host and its sockets
     /// are dropped.
     Stop,
@@ -439,6 +452,11 @@ pub struct Call<C: Clock = SystemClock> {
     calls_sent: BTreeMap<u64, Vec<castcorder_protocol::CallSummary>>,
     /// Connections to drop on the next turn of the host loop (kicked).
     remove: Vec<GuestId>,
+    /// Who was told the call ended, and when to drop them if still here.
+    ending: Vec<(GuestId, i64)>,
+    /// Takes the host's own microphone out of the call and closes its input,
+    /// without waiting for it (it asks this thread to remove it).
+    leave_native_input: Option<Box<dyn Fn() + Send>>,
     /// Takes whose host microphone files are still being finalised: not
     /// aligned until the recorder says done.
     local_busy: std::collections::BTreeSet<u32>,
@@ -491,6 +509,10 @@ pub struct Call<C: Clock = SystemClock> {
     /// whether the recorders changed since.
     recorders_sent: BTreeMap<u64, Vec<Recorder>>,
     recorders_dirty: bool,
+    /// How the host's own microphone sounds, and the take its track records
+    /// in now (`None`: none, or it was lost).
+    native_sound: Hearing,
+    native_records: Option<TakeId>,
     /// When the recorders are next checked anyway (roles change too).
     recorders_due_us: i64,
     /// Each joined guest's sources as its device last reported them
@@ -521,6 +543,9 @@ const LIBRARY_FREE_EVERY_US: i64 = 30_000_000;
 
 /// How often producers' tracks state is worked out (and sent if changed).
 const TRACKS_EVERY_US: i64 = 500_000;
+
+/// How long a page told that the call ended has to leave by itself (us).
+const END_GRACE_US: i64 = 3_000_000;
 
 /// Convert each track to FLAC on its own thread as it lands, so a FLAC never
 /// waits for the take's alignment (which waits for no one, but takes minutes).
@@ -707,6 +732,8 @@ impl<C: Clock + Clone> Call<C> {
             calls_dirty: false,
             calls_sent: BTreeMap::new(),
             remove: Vec::new(),
+            ending: Vec::new(),
+            leave_native_input: None,
             local_busy: Default::default(),
             convert: None,
             aligned: Default::default(),
@@ -728,6 +755,8 @@ impl<C: Clock + Clone> Call<C> {
             recorders: Default::default(),
             recorders_sent: BTreeMap::new(),
             recorders_dirty: false,
+            native_sound: Hearing::Fine,
+            native_records: None,
             recorders_due_us: 0,
             sources: BTreeMap::new(),
             sources_sent: BTreeMap::new(),
@@ -969,7 +998,10 @@ impl<C: Clock + Clone> Call<C> {
         if self.recorders.ack(id.0, &ack) {
             self.recorders_dirty = true;
             if ack.kind == SourceKind::Audio
-                && matches!(ack.state, SourceState::Recording | SourceState::Silent)
+                && matches!(
+                    ack.state,
+                    SourceState::Recording | SourceState::Silent | SourceState::Clipping
+                )
             {
                 self.expect_from(id, ack.take);
             }
@@ -1012,10 +1044,17 @@ impl<C: Clock + Clone> Call<C> {
         })
     }
 
-    /// The host's own microphone recording or lost (its recorder says so).
+    /// The host's own microphone recording or lost (its recorder says so);
+    /// one that records is told with how it sounds.
     fn native_source(&mut self, state: SourceState) {
         let (Some(local), TakeStatus::Recording { take, .. }) = (&self.local, self.status) else {
             return;
+        };
+        self.native_records = (state == SourceState::Recording).then_some(take);
+        let state = match (state, self.native_sound) {
+            (SourceState::Recording, Hearing::Silent) => SourceState::Silent,
+            (SourceState::Recording, Hearing::Loud) => SourceState::Clipping,
+            (s, _) => s,
         };
         let ack = SourceAck {
             take,
@@ -1151,6 +1190,51 @@ impl<C: Clock + Clone> Call<C> {
         }
     }
 
+    /// How to take the host's own microphone out of the call when it ends for
+    /// everyone; it must return at once.
+    pub fn on_leave_native(&mut self, leave: impl Fn() + Send + 'static) {
+        self.leave_native_input = Some(Box::new(leave));
+    }
+
+    /// End the live call for everyone in it, stopping the take first if one is
+    /// recording. Each page is told and leaves by itself, as after Leave; one
+    /// still connected [`END_GRACE_US`] later is dropped. The host's own
+    /// participant leaves too ([`Call::on_leave_native`]).
+    fn end_call(&mut self, by: &str) {
+        if matches!(self.status, TakeStatus::Recording { .. })
+            && let Err(e) = self.stop_take()
+        {
+            warn!(error = %e, "the take did not stop as the call ended");
+        }
+        info!(room = %self.room_name, call = ?self.call_id, by, "call ended for everyone");
+        let due = self.timeline.now_us() + END_GRACE_US;
+        for (id, rpc) in &mut self.rpc {
+            if rpc.emit(Event::CallEnded { by: by.to_string() }).is_err() {
+                warn!(guest = id.0, "not told the call ended: channel closed");
+            }
+            self.ending.push((*id, due));
+        }
+        if self.participant.is_some()
+            && let Some(leave) = &self.leave_native_input
+        {
+            leave();
+        }
+    }
+
+    /// Drop whoever was told the call ended and is still connected.
+    fn drop_ended(&mut self) {
+        let now = self.timeline.now_us();
+        let rpc = &self.rpc;
+        let remove = &mut self.remove;
+        self.ending.retain(|(id, due)| {
+            let here = rpc.contains_key(id);
+            if here && now >= *due {
+                remove.push(*id);
+            }
+            here && now < *due
+        });
+    }
+
     /// Carry out a producer's room action.
     fn room_action(&mut self, id: GuestId, action: &RoomAction) -> Response {
         let mut salt = [0u8; 16];
@@ -1188,6 +1272,11 @@ impl<C: Clock + Clone> Call<C> {
                     message: e,
                 },
             },
+            Ok(Effect::EndCall) => {
+                let by = self.names.get(&id).cloned().unwrap_or_default();
+                self.end_call(&by);
+                Response::Done
+            }
             Ok(Effect::SwitchCall(target)) => match self.switch_call(target) {
                 Ok(_) => Response::Done,
                 Err(message) => Response::Error {
@@ -2338,6 +2427,7 @@ impl<C: Clock + Clone> Call<C> {
         }
         self.serve_syncers();
         self.serve_links();
+        self.drop_ended();
         for id in std::mem::take(&mut self.remove) {
             // Kicked (or refused at Join): flush its last answer,
             // then drop it; it is reported gone next poll.
@@ -2655,6 +2745,18 @@ impl<C: Clock + Clone> Call<C> {
             } => {
                 let _ = reply.send(self.stop_waiting(&room, &call, TakeId(take), &participant));
             }
+            Command::EndCall { room, reply } => {
+                let live = self.is_live() && room == self.room_name;
+                if live {
+                    self.end_call("");
+                    self.broadcast_room();
+                }
+                let _ = reply.send(if live {
+                    Ok(())
+                } else {
+                    Err("no call is live in that room".into())
+                });
+            }
             Command::DeleteCall { room, call, reply } => {
                 let _ = reply.send(self.delete_call(&room, &call));
             }
@@ -2756,6 +2858,15 @@ impl<C: Clock + Clone> Call<C> {
                 }
             }
             Command::NativeSource { state } => self.native_source(state),
+            Command::NativeSound(sound) => {
+                self.native_sound = sound;
+                // A track that is lost stays so until its next segment.
+                if let TakeStatus::Recording { take, .. } = self.status
+                    && self.native_records == Some(take)
+                {
+                    self.native_source(SourceState::Recording);
+                }
+            }
             Command::NativeMic { muted, level } => {
                 if let Some(local) = &self.local {
                     let event = Event::MicState {

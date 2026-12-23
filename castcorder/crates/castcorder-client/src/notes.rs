@@ -40,6 +40,17 @@ pub fn source_changed(notes: &mut Vec<String>, by: &str, kind: &str, what: &str)
     }
 }
 
+/// Tell someone that they were made a producer or no longer are one: buttons
+/// come and go in the call, and nothing else says why. Only the latest is
+/// said.
+pub fn producer_changed(notes: &mut Vec<String>, producer: bool) {
+    const NOW: &str = "You are now a producer: you can start and stop takes for everyone, \
+        and People has the room's settings.";
+    const NOT: &str = "You are no longer a producer: someone else starts and stops the takes.";
+    notes.retain(|n| n != NOW && n != NOT);
+    notes.push(if producer { NOW } else { NOT }.to_string());
+}
+
 /// What a guest whose connection needs a relay is told when the host's relay
 /// budget is spent (cast-gln): once, however often it reconnects.
 pub fn relay_budget_spent(notes: &mut Vec<String>) {
@@ -62,6 +73,15 @@ mod tests {
         relay_budget_spent(&mut n);
         assert_eq!(n.len(), 1, "{n:?}");
         assert!(n[0].contains("relay allowance"), "{n:?}");
+    }
+
+    #[test]
+    fn only_the_latest_producer_change_is_said() {
+        let mut n = vec!["Camera blocked.".to_string()];
+        producer_changed(&mut n, true);
+        producer_changed(&mut n, false);
+        assert_eq!(n.len(), 2, "{n:?}");
+        assert!(n[1].starts_with("You are no longer a producer"), "{n:?}");
     }
 
     #[test]

@@ -54,7 +54,10 @@ export async function securityChecks() {
   // The host machine grants the producer role to trusted C, who starts and stops a take.
   await waitFor(async () => (await text(H, '#guests-detail')).includes('C (guest'), 'H lists C', 10000);
   check(/C \(guest \d+\) \[trusted\]/.test(await text(H, '#guests-detail')), 'C joined with a producer present and is trusted');
+  check(!(await text(C, '#call-notes')).includes('producer'), 'a guest who joined as one is told nothing of producers');
   await personAction(H, 'C', 'grant');
+  await waitFor(async () => (await text(C, '#call-notes')).includes('You are now a producer'), 'C is told', 10000).catch(() => {});
+  check((await text(C, '#call-notes')).includes('You are now a producer'), 'someone made a producer is told so: ' + (await text(C, '#call-notes')));
   await C.waitForSelector('#take-start', { timeout: 10000 });
   check((await C.locator('button.grant').count()) === 0, 'granted producer C gets the panel but no grant/revoke controls');
   await waitFor(async () => C.isEnabled('#take-start'), 'C can start a take', 10000);
@@ -106,9 +109,15 @@ export async function securityChecks() {
   await waitFor(async () => (await state(E)) === 'wrong password', 'E refused: no password', 20000);
   check(await E.isVisible('#password') && (await text(E, '#join-note > span')).includes('has a password'),
     'a call with a password asks for it: ' + (await text(E, '#join-note > span')));
-  await E.fill('#password', 'wrong');
-  await E.click('#join');
-  await waitFor(async () => (await state(E)) === 'wrong password', 'E refused: wrong password', 20000);
+  // The field takes the typing at once, and a wrong one is typed over.
+  const typing = () => E.evaluate(() => document.activeElement?.id === 'password');
+  await waitFor(typing, 'the password field has the focus', 5000);
+  await E.keyboard.type('wrong');
+  await E.keyboard.press('Enter');
+  await waitFor(async () => (await text(E, '#errors')).includes('wrong password') && (await state(E)) === 'wrong password' && (await E.inputValue('#password')) === 'wrong',
+    'E refused: wrong password', 20000);
+  await waitFor(() => E.evaluate(() => { const b = document.activeElement; return b?.id === 'password' && b.selectionEnd - b.selectionStart === 5; }),
+    'the refused password is selected to type over', 5000);
   check((await text(E, '#errors')).includes('wrong password') && !(await joined(E)), 'a wrong password is refused: ' + (await text(E, '#errors')));
   await E.fill('#password', 'pw-1');
   await E.click('#join');

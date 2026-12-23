@@ -298,6 +298,8 @@ pub enum Effect {
     RegenerateLink,
     /// Move everyone into another call of the room (`None`: a new one).
     SwitchCall(Option<String>),
+    /// End the call for everyone in it.
+    EndCall,
 }
 
 /// What a request needs.
@@ -321,6 +323,7 @@ pub fn need(action: &RoomAction) -> Need {
         | RoomAction::SetRecordVideo(_)
         | RoomAction::SetTranscribe(_)
         | RoomAction::NewCall
+        | RoomAction::EndCall
         | RoomAction::ContinueCall(_) => Need::Producer,
         RoomAction::SetProducer { .. } | RoomAction::SetOpen(_) => Need::HostMachine,
     }
@@ -346,6 +349,7 @@ pub fn action_name(action: &RoomAction) -> &'static str {
         RoomAction::SetTranscribe(true) => "resume transcript",
         RoomAction::SetTranscribe(false) => "pause transcript",
         RoomAction::NewCall => "start a new call",
+        RoomAction::EndCall => "end the call",
         RoomAction::ContinueCall(_) => "continue a past call",
     }
 }
@@ -1130,6 +1134,7 @@ impl Room {
             }
             RoomAction::RegenerateLink => Ok(Effect::RegenerateLink),
             RoomAction::NewCall => Ok(Effect::SwitchCall(None)),
+            RoomAction::EndCall => Ok(Effect::EndCall),
             RoomAction::ContinueCall(id) => Ok(Effect::SwitchCall(Some(id.clone()))),
             RoomAction::Kick { participant } => {
                 let target = self.target(&by, role, name, *participant)?;

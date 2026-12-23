@@ -51,7 +51,6 @@ pub(super) fn recorded(take: u32) {
     TAKES.with(|t| t.borrow_mut().insert(take));
 }
 
-/// The person pressed Leave: say what they left, then leave.
 /// Everyone else whose recordings the host still waits for, as a producer
 /// last heard.
 fn others(ui: Ui) -> Vec<String> {
@@ -68,7 +67,20 @@ fn others(ui: Ui) -> Vec<String> {
         .collect()
 }
 
+/// The person pressed Leave: say what they left, then leave.
 pub(super) fn leave(ui: Ui) {
+    go(ui, None);
+}
+
+/// The call was ended for everyone by `by`: leave as after Leave, saying so.
+pub(super) fn ended(ui: Ui, by: &str) {
+    if ui.joined.get_untracked() {
+        let me = ui.name.get_untracked();
+        go(ui, Some(crate::endcall::ended_line(by, me.trim())));
+    }
+}
+
+fn go(ui: Ui, ended: Option<String>) {
     let started = JOINED_MS.get();
     let minutes = if started > 0.0 {
         ((js_sys::Date::now() - started) / 60_000.0).round() as u64
@@ -83,7 +95,9 @@ pub(super) fn leave(ui: Ui) {
         minutes,
         takes: TAKES.with(|t| t.borrow().len()),
         others: others(ui),
-        mid_take: ui.take.with_untracked(|t| t.starts_with("recording")),
+        // Ending the call stopped the take.
+        mid_take: ended.is_none() && ui.take.with_untracked(|t| t.starts_with("recording")),
+        ended,
     }));
     super::leave(ui);
     ui.ended_unseen.set(None);

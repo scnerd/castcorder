@@ -54,6 +54,7 @@ use castcorder_capture_gst::{
     raise_current_thread_priority,
 };
 use castcorder_core::clocksync::HostTimeline;
+use castcorder_core::micsound::{Hearing, Sound};
 use castcorder_core::timing::{self, Header, RefPoint, RefPoints, TimingLine};
 use castcorder_port_capture::CaptureSource;
 use castcorder_port_clock::SystemClock;
@@ -916,13 +917,16 @@ fn take_switch(
     }
 }
 
-/// How often a muted microphone reports its raw level (as browser guests do).
+/// How often a muted microphone reports its raw level (as browser guests do),
+/// and any microphone's sound is judged.
 const MIC_EVERY: Duration = Duration::from_millis(100);
 
 /// Pull the live branch and hand its frames to the host thread, with RTP time
 /// continuing after the previous capture's last frame. Mute (call-only)
 /// silences the live branch's encoder; while muted the raw level is reported
-/// ten times a second, and every change once (`Command::NativeMic`).
+/// ten times a second, and every change once (`Command::NativeMic`). Muted or
+/// not, a microphone that gives no sound or too much is told
+/// (`Command::NativeSound`), as a page does for its own.
 fn live_loop(
     mut live: LiveOpus,
     stop: &AtomicBool,
@@ -933,7 +937,12 @@ fn live_loop(
     let base = rtp_next.load(Ordering::Relaxed);
     let mut first = None;
     let mut applied = None;
-    let mut next_report = std::time::Instant::now();
+    let began = std::time::Instant::now();
+    let mut next_report = began;
+    let mut next_look = began;
+    let mut sound = Sound::default();
+    // What the last capture's microphone gave says nothing of this one.
+    let _ = commands.send(Command::NativeSound(Hearing::Fine));
     while !stop.load(Ordering::Relaxed) && !live.is_eos() {
         let m = muted.load(Ordering::Relaxed);
         let now = std::time::Instant::now();
@@ -951,6 +960,18 @@ fn live_loop(
                 .is_err()
             {
                 return;
+            }
+        }
+        if now >= next_look {
+            next_look = now + MIC_EVERY;
+            let at = now.duration_since(began).as_secs_f64() * 1e3;
+            if let Some(h) = live.take_raw_peak().and_then(|p| sound.push(p, at)) {
+                match h {
+                    Hearing::Silent => warn!("the host's microphone gives no sound"),
+                    Hearing::Loud => warn!("the host's microphone is too loud"),
+                    Hearing::Fine => info!("the host's microphone gives sound as it should"),
+                }
+                let _ = commands.send(Command::NativeSound(h));
             }
         }
         let Some(p) = live.next_packet(Duration::from_millis(50)) else {

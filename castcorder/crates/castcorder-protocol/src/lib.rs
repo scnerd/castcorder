@@ -403,6 +403,10 @@ pub enum SourceState {
     /// switch, for one); [`SourceState::Recording`] again once it does
     /// (appended).
     Silent,
+    /// It records, but keeps reaching full scale, where sound is cut off
+    /// and distorts; [`SourceState::Recording`] again once it stopped
+    /// (appended).
+    Clipping,
 }
 
 /// One participant's recording, as the track chip on their tile shows it.
@@ -437,6 +441,9 @@ pub enum RecorderState {
     Unavailable,
     /// It records, but a microphone of it gives no sound at all (appended).
     Silent,
+    /// It records, but a microphone of it is too loud and distorts
+    /// (appended).
+    Clipping,
 }
 
 /// One source of one device that cannot be recorded as the recording profile
@@ -494,6 +501,11 @@ pub enum RoomAction {
     /// kept with the room. Everyone is told ([`Event::TranscriptOn`])
     /// (appended).
     SetTranscribe(bool),
+    /// End the call for everyone in it, stopping the take first if one is
+    /// recording. Everyone is told ([`Event::CallEnded`]) and leaves; nobody
+    /// is banned, and recordings go on to the host as after any leave
+    /// (appended).
+    EndCall,
 }
 
 /// This connection's role in the call, sent as [`Event::Role`] after joining
@@ -785,6 +797,12 @@ pub enum Event {
     /// call is transcribed, between takes too (their lines carry take 0),
     /// and filed with the call, so every page says so.
     TranscriptOn(bool),
+    /// The call was ended for everyone ([`RoomAction::EndCall`]) by this
+    /// person (their display name): leave, and do not reconnect (appended).
+    CallEnded {
+        /// Who ended it.
+        by: String,
+    },
 }
 
 /// One line of the live transcript: what one participant said in one
@@ -1008,6 +1026,7 @@ mod tests {
             Request::Room(RoomAction::SetOpen(false)),
             Request::Room(RoomAction::SetRecordVideo(true)),
             Request::Room(RoomAction::SetTranscribe(false)),
+            Request::Room(RoomAction::EndCall),
             Request::ProfileUnmet(ProfileIssue {
                 take: TakeId(1),
                 source: SourceId("cam".into()),
@@ -1242,6 +1261,7 @@ mod tests {
                 text: "<b>not bold</b>".into(),
             }])),
             CoreMessage::Event(Event::TranscriptOn(true)),
+            CoreMessage::Event(Event::CallEnded { by: "Bea".into() }),
             CoreMessage::Event(Event::Role(Role {
                 producer: true,
                 host_machine: false,
@@ -1706,6 +1726,7 @@ mod tests {
         assert_eq!(encode(&SourceState::Lost), vec![1]);
         assert_eq!(encode(&SourceState::Unavailable), vec![2]);
         assert_eq!(encode(&SourceState::Silent), vec![3]);
+        assert_eq!(encode(&SourceState::Clipping), vec![4]);
         assert_eq!(
             encode(&Request::SourceAck(SourceAck {
                 take: TakeId(2),
@@ -1744,6 +1765,7 @@ mod tests {
         assert_eq!(encode(&RecorderState::MicLost), vec![3]);
         assert_eq!(encode(&RecorderState::Unavailable), vec![4]);
         assert_eq!(encode(&RecorderState::Silent), vec![5]);
+        assert_eq!(encode(&RecorderState::Clipping), vec![6]);
         assert_eq!(
             encode(&Event::Recorders(vec![Recorder {
                 participant: ParticipantId(3),
@@ -1817,6 +1839,11 @@ mod tests {
         assert_eq!(encode(&Event::Chat(vec![])), vec![21, 0]);
         assert_eq!(encode(&Event::TranscriptOn(true)), vec![22, 1]);
         assert_eq!(encode(&RoomAction::SetTranscribe(false)), vec![9, 0]);
+        assert_eq!(encode(&RoomAction::EndCall), vec![10]);
+        assert_eq!(
+            encode(&Event::CallEnded { by: "B".into() }),
+            vec![23, 1, b'B']
+        );
     }
 
     #[test]

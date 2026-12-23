@@ -54,6 +54,7 @@ mod contact_offer;
 mod data;
 mod delegate;
 mod devices;
+mod endcall;
 mod handoff;
 mod hints;
 mod home;
@@ -234,6 +235,9 @@ struct Engine {
     /// The connection was lost while a take recorded here, and the host has
     /// not said since how the take stands.
     lost_mid_take: bool,
+    /// Whether this device was a producer when the host last said, to tell
+    /// its person of a change.
+    was_producer: Option<bool>,
     retry: Option<i32>,
     /// The Screen Wake Lock sentinel while one is held.
     wake: Option<JsValue>,

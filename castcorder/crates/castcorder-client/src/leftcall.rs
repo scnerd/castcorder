@@ -14,6 +14,8 @@ pub struct Summary {
     pub mid_take: bool,
     /// Whose recordings had not all reached the host (a producer knows).
     pub others: Vec<String>,
+    /// Who ended the call for everyone, in words, if it was not Leave.
+    pub ended: Option<String>,
 }
 
 /// The "You left" page's line on everyone else's recordings, for a producer;
@@ -158,6 +160,7 @@ mod tests {
             takes,
             mid_take: false,
             others: Vec::new(),
+            ended: None,
         };
         assert_eq!(
             line(&s(48, 3)),

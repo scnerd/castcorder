@@ -344,6 +344,9 @@ fn merge(host: &str, st: &HostStatus) {
         };
         let r = &mut list[i];
         r.removed = rs.removed;
+        if let Some(t) = &rs.title {
+            r.title = t.clone();
+        }
         if let Some(l) = &rs.link
             && !host.starts_with("http")
         {
@@ -662,11 +665,14 @@ fn RoomCard(
     let next = move || {
         state.with(|s| match &s.1 {
             Some(s) if s.removed => String::new(),
-            Some(s) => match (s.live, &s.current) {
-                (true, Some(c)) => format!("Live in the call of {c}"),
-                (false, Some(c)) => format!("Joining continues the call of {c}"),
-                (_, None) => "Joining starts a new call".to_string(),
-            },
+            Some(s) => {
+                let name = s.current.as_deref().map(|id| {
+                    let known = card
+                        .with_value(|r| r.calls.iter().find(|c| c.id == id).map(|c| c.started_ms));
+                    home::call_name(known, id)
+                });
+                crate::dates::next_call(s.live, name.as_deref())
+            }
             None => String::new(),
         })
     };
@@ -692,11 +698,7 @@ fn RoomCard(
                 ids.with_value(|(h, r, i)| set_call_archived(h, r, i, !is_archived));
                 list.set(load());
             };
-            let when = if c.started_ms > 0 {
-                home::when(c.started_ms)
-            } else {
-                c.id.clone()
-            };
+            let when = home::call_name(Some(c.started_ms), &c.id);
             view! {
                 <li class="call-row" data-call=c.id.clone() class:next=move || action() == CallAction::Current
                     hidden=move || is_archived && !show_archived.get()>

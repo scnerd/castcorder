@@ -283,6 +283,11 @@ pub(super) fn pump_rpc(ui: Ui) {
                 Event::Role(role) => {
                     info!(call = %ctx.call, device = %ctx.device, producer = role.producer, host_machine = role.host_machine, "role");
                     ui.role.set(role);
+                    let was = e.was_producer.replace(role.producer);
+                    if was.is_some_and(|w| w != role.producer) {
+                        ui.notes
+                            .update(|v| crate::notes::producer_changed(v, role.producer));
+                    }
                     if !role.producer {
                         ui.room.set(None);
                         ui.disk.set(Vec::new());
@@ -407,6 +412,15 @@ pub(super) fn pump_rpc(ui: Ui) {
                     ui.transcript_drafts
                         .update(|d| crate::transcript::finished(d, &lines));
                     ui.transcript.update(|t| crate::transcript::merge(t, lines));
+                }
+                Event::CallEnded { by } => {
+                    info!(call = %ctx.call, "the call was ended for everyone");
+                    // Leaving drops this connection: not from inside its own
+                    // message handler.
+                    set_timeout(
+                        move || super::left::ended(ui, &by),
+                        std::time::Duration::ZERO,
+                    );
                 }
                 Event::TranscriptOn(on) => ui.transcript_on.set(on),
                 Event::Chat(lines) => {

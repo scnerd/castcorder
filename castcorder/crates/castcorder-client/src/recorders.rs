@@ -3,7 +3,7 @@
 //! source acks), kept free of the browser so it is unit tested.
 //!
 //! Every state has a word. "Recording" is the track's REC (red); "Mic lost",
-//! "No sound" (it records, but only silence),
+//! "No sound" (it records, but only silence), "Too loud" (it distorts),
 //! "Cannot record video" and "Cannot record" are amber (things to check, the
 //! take goes on); "Ready" and "Starting" are quiet.
 
@@ -20,6 +20,7 @@ pub fn chip(r: &Recorder) -> (&'static str, &'static str) {
         RecorderState::MicLost => ("Mic lost", "mic-lost"),
         RecorderState::Unavailable => ("Cannot record", "unavailable"),
         RecorderState::Silent => ("No sound", "silent"),
+        RecorderState::Clipping => ("Too loud", "clipping"),
     }
 }
 
@@ -29,7 +30,12 @@ pub fn chip(r: &Recorder) -> (&'static str, &'static str) {
 pub fn rollup(list: &[Recorder]) -> (usize, usize) {
     let n = list
         .iter()
-        .filter(|r| matches!(r.state, RecorderState::Recording | RecorderState::Silent))
+        .filter(|r| {
+            matches!(
+                r.state,
+                RecorderState::Recording | RecorderState::Silent | RecorderState::Clipping
+            )
+        })
         .count();
     (n, list.len())
 }
@@ -39,22 +45,20 @@ pub fn rollup(list: &[Recorder]) -> (usize, usize) {
 pub fn rollup_text(list: &[Recorder], gone: usize) -> String {
     let (n, m) = rollup(list);
     let mut text = format!("{n} of {m} recording");
-    match silent(list) {
-        0 => {}
-        s => text.push_str(&format!(", {s} silent")),
+    for (state, word) in [
+        (RecorderState::Silent, "silent"),
+        (RecorderState::Clipping, "too loud"),
+    ] {
+        match list.iter().filter(|r| r.state == state).count() {
+            0 => {}
+            n => text.push_str(&format!(", {n} {word}")),
+        }
     }
     match gone {
         0 => {}
         g => text.push_str(&format!(", {g} gone")),
     }
     text
-}
-
-/// How many record only silence.
-pub fn silent(list: &[Recorder]) -> usize {
-    list.iter()
-        .filter(|r| r.state == RecorderState::Silent)
-        .count()
 }
 
 #[cfg(test)]
@@ -81,6 +85,7 @@ mod tests {
             (RecorderState::MicLost, true, "Mic lost"),
             (RecorderState::Unavailable, false, "Cannot record"),
             (RecorderState::Silent, false, "No sound"),
+            (RecorderState::Clipping, false, "Too loud"),
         ];
         for (state, video, words) in cases {
             assert_eq!(chip(&r(1, state, video)).0, words);

@@ -29,6 +29,7 @@ pub mod diskspace;
 pub mod expected;
 pub mod library;
 pub mod logging;
+pub mod micsound;
 pub mod names;
 pub mod outbox;
 pub mod safety;

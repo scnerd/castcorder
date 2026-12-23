@@ -239,6 +239,8 @@ pub struct RoomView {
     pub devices: Vec<JoinedDevice>,
     /// Who waits for a producer to join it now, by name (cast-n56.9).
     pub waiting: Vec<String>,
+    /// Who is in its call now, by name (empty unless it is live).
+    pub here: Vec<String>,
     /// Tracks of any of its calls still on their way to the host (offered,
     /// not yet verified), newest call first, so the home shows what it still
     /// expects whether or not anyone is connected (2026-12-16).
@@ -1026,6 +1028,7 @@ impl<C: Clock + Clone> Call<C> {
                     persons,
                     producers,
                     devices,
+                    here: self.in_call(&name),
                     waiting: {
                         let mut w: Vec<String> = self
                             .waiting

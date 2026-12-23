@@ -226,3 +226,62 @@ fn rooms_route_joins_to_their_current_call_one_live_at_a_time() {
     host.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// One guest who stayed on kept every other room waiting, and nothing could
+/// end the call (walkthrough, 2026-12-23).
+#[test]
+fn ending_a_call_for_everyone_frees_the_host_for_another_room() {
+    let root = std::env::temp_dir().join(format!("castcorder-app-end-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
+    let time = SimTime::new();
+    let mut c = Config::new(dist);
+    c.library = root.join("library");
+    c.room = "show".into();
+    c.open = true;
+    c.bind = std::net::Ipv4Addr::LOCALHOST.into();
+    c.https_port = 0;
+    c.http_port = 0;
+    c.udp_port = 0;
+    c.align = None;
+    c.clock = Some(RoutingClock(Arc::new(
+        time.clock(SimClockConfig::default()),
+    )));
+    let host = castcorder_host::start(c, |_| {}).unwrap();
+    let (code, body) = request(host.http_addr(), "POST", "/rooms", r#"{"name":"late"}"#);
+    assert_eq!(code, 200, "{body}");
+
+    let mut lingering = join(&host, &time, "show", 1).unwrap();
+    let (code, body) = request(host.http_addr(), "POST", "/take/start", "");
+    assert_eq!(code, 200, "{body}");
+    assert!(matches!(join(&host, &time, "late", 2), Err((503, _))));
+
+    // Only the live room's call can be ended.
+    let end = |room: &str| {
+        let body = serde_json::json!({ "room": room }).to_string();
+        request(host.http_addr(), "POST", "/rooms/end", &body)
+    };
+    assert_eq!(end("late").0, 409);
+    assert_eq!(live_room(&host).as_deref(), Some("show"));
+    let (code, body) = end("show");
+    assert_eq!(code, 200, "{body}");
+
+    // Even a guest whose page never leaves by itself is dropped, and the
+    // take is over, so the other room opens.
+    let until = Instant::now() + Duration::from_secs(20);
+    while live_room(&host).is_some() {
+        assert!(Instant::now() < until, "the ended call is still live");
+        lingering.step();
+        sleep(Duration::from_millis(1));
+    }
+    let _late = join(&host, &time, "late", 3).unwrap();
+    assert_eq!(live_room(&host).as_deref(), Some("late"));
+    // And the device that was in the ended call is not banned.
+    drop(_late);
+    while live_room(&host).is_some() {
+        sleep(Duration::from_millis(50));
+    }
+    join(&host, &time, "show", 1).unwrap();
+}

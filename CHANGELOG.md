@@ -10,6 +10,9 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- "End call for everyone", for producers in the call and on the host's rooms page: the take
+  stops, everyone leaves, and recordings still being sent go on.
+
 - Settings, Updates shows the installed version (a beta reads as "0.1.6 beta, built
   2026-12-14").
 
@@ -24,6 +27,22 @@ moves them under the new version (docs/release.md).
 
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
+
+- A microphone so loud that it distorts is told to whoever speaks into it, and during a take to
+  the producers ("Too loud" on the tile, "1 too loud" at the top): editing cannot repair that.
+
+- Someone made a producer during the call is told so, and what they can do now.
+
+- The desktop app says when the last recording of a call has arrived ("HTZ Podcast: every recording
+  is here"), once everyone has left it.
+
+- Past calls are listed with their day and time, so two calls of one day can be told apart. Deleting
+  one asks clearly, and Escape keeps it.
+
+- A room renamed while you were away shows its new name in "Rooms you joined" and in the lobby.
+
+- The password field is ready to type in when a call asks for a password; "Updates" is in the
+  Settings menu.
 
 - A room's settings, its call link and the host's identity are saved whole or not at all: a crash
   while saving can no longer lose a room's people and password.
@@ -96,12 +115,20 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- Joining a room while another room's call is still going no longer says "Waiting for a producer
+  to let you in": it says the host is in another call, and the host sees which room and who is
+  still in it, and can end that call.
+
 - Enter works where you would expect it: a new room's name, your name and the password in the
   lobby, and setting a room's password.
+
 - Renaming a room, or confirming that a call should be deleted, is no longer interrupted when
   the room's card updates.
+
 - A problem from a failed try at joining no longer stays on screen after the next try works.
+
 - A guest's list of joined rooms, and the lobby, show a room's name rather than its folder's.
+
 - A guest's camera no longer goes missing for everyone else. When the camera opened while the
   page was still connecting, the guest saw their own picture but the others saw a black tile
   until the camera was turned off and on.

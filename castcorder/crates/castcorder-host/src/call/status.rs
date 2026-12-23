@@ -204,8 +204,10 @@ impl<C: Clock + Clone> Call<C> {
             } else {
                 Vec::new()
             };
+            let title = self.judge(&name, |r| r.title().unwrap_or_default().to_string());
             plan.rooms.push((
                 RoomStatus {
+                    title: Some(title),
                     link: if m.trusted {
                         self.rooms.link(&name)
                     } else {

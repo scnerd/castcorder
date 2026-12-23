@@ -143,8 +143,13 @@ export async function rejoinChecks({ rendezvous } = {}) {
   await leave(P);
   await leave(G);
   await waitFor(async () => !(await rooms()).live, 'the room empties again', 20000);
+  // Renamed while G is away: its list and its lobby follow.
+  const renamed = await fetch(HTTP + '/rooms/rename', { method: 'POST', headers: { 'X-Castcorder-Native': '1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room: 'rejoin-show', title: 'Rejoin Weekly' }) });
+  check(renamed.ok, 'the room is renamed while G is away');
   await G.reload();
   await G.waitForSelector('#join');
+  await waitFor(async () => (await card(G).innerText()).includes('Rejoin Weekly'), 'G\x27s list shows the new name', 30000);
   await waitFor(async () => (await row(G, first).locator('.continue-call').count()) === 1, 'a producer is offered Continue this call', 30000);
   await row(G, first).locator('.continue-call').click();
   await connected(G, 'G (continue)');

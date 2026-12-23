@@ -185,6 +185,21 @@ export async function roomsChecks() {
   await oldRow.locator('.archive-call').click();
   await waitFor(async () => (await toggle.count()) === 0 || !(await toggle.isVisible()), 'Unarchive puts the call back for good', 10000);
   check((await oldRow.isVisible()) && (await summary.textContent()).includes('Calls (2)'), 'an unarchived call is in the list again');
+  // Two calls of one day are told apart by when they began, not by their
+  // folders, and the line under the room names the call the same way.
+  const whens = await rows.locator('.call-when').allTextContents();
+  check(whens.length === 2 && whens.every((w) => /^\w{3}, \w{3} \d+, \d\d:\d\d$/.test(w)), 'each call says its day and time: ' + JSON.stringify(whens));
+  const nextLine = await text(P, '#rooms li[data-room="' + ROOM + '"] .next-call');
+  check(nextLine === 'Joining continues the call of ' + whens[0], 'the room says which call that is by its start: ' + nextLine);
+  check(await rows.nth(0).locator('.continue-call').isHidden(), 'the call the next join lands in offers no Continue');
+  // Asking to delete puts the other buttons away; Escape keeps the call.
+  await rows.nth(1).locator('.delete-call').click();
+  await waitFor(async () => rows.nth(1).locator('.confirm-delete-call').isVisible(), 'deleting a call asks first', 5000);
+  check(await rows.nth(1).locator('.archive-call').isHidden(), 'only Cancel and Delete forever are offered while it asks');
+  await waitFor(async () => P.evaluate(() => document.activeElement?.classList.contains('cancel-delete-call')), 'Cancel has the focus', 5000);
+  await P.keyboard.press('Escape');
+  await waitFor(async () => rows.nth(1).locator('.confirm-delete-call').isHidden(), 'Escape keeps the call', 5000);
+  check(callDirs(LIB, ROOM).length === 2, 'and both call folders remain');
   // Continue the first call from the home: it becomes the next join's.
   await rows.nth(1).locator('.continue-call').click();
   await waitFor(async () => (await rooms()).find((r) => r.name === ROOM).current === first, 'Continue makes the old call the current one', 10000);
