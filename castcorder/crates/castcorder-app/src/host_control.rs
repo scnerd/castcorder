@@ -618,6 +618,7 @@ mod tests {
             locked: false,
             password: false,
             live: false,
+            recording: None,
             current: None,
             calls: vec![],
             default: false,

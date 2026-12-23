@@ -23,7 +23,7 @@ pub(super) fn initials(name: &str) -> String {
 }
 
 /// "Take 3" (and "with video") from the take status text.
-fn take_label(take: &str) -> String {
+pub(super) fn take_label(take: &str) -> String {
     let rest = take.strip_prefix("recording take ").unwrap_or(take);
     match rest.split_once(' ') {
         Some((n, _)) => format!("Take {n}, with video"),
@@ -445,15 +445,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
     let sync_text = move || {
         let left = ui.sync_left.get();
         if left > 0 {
-            let state = ui.sync.get();
-            let state = if state.is_empty() {
-                "waiting".to_string()
-            } else {
-                state
-            };
-            format!(
-                "Sending your recordings to the host: {left} file(s) left ({state}). Keep this page open."
-            )
+            crate::leftcall::sending_line(left, &ui.sync.get())
         } else {
             ui.sync_done.get()
         }
@@ -606,6 +598,16 @@ fn LeftPage(
     });
     let progress = move || crate::leftcall::progress(ui.sync_left.get(), gone.most.get());
     let sending = move || ui.sync_left.get() > 0;
+    // The bar and the count above say how far; this says why nothing moves,
+    // or how it ended.
+    let sync_words = move || {
+        if !sending() {
+            return sync_text();
+        }
+        let mid_take = summary().is_some_and(|s| s.mid_take);
+        let moving = progress().0 > 0 || ui.progress.with(|p| !p.is_empty());
+        crate::leftcall::waiting_line(mid_take, moving, &ui.sync.get()).to_string()
+    };
     let your_calls = move |_| {
         if let Some(el) = window()
             .document()
@@ -673,8 +675,8 @@ fn LeftPage(
                         <span style:width=move || format!("{}%", progress().2)></span>
                     </div>
                     <span class="small muted" id="left-files" hidden=move || !sending()>
-                        {move || { let (sent, whole, _) = progress(); format!("{sent} of {whole} files sent. Keep this tab open until it says done.") }}</span>
-                    <span class="small" id="sync-state">{sync_text}</span>
+                        {move || { let (sent, whole, _) = progress(); crate::leftcall::sent_line(sent, whole, local || in_app) }}</span>
+                    <span class="small" id="sync-state" hidden=move || sync_words().is_empty()>{sync_words}</span>
                 </div>
                 <div class="row">
                     <button id="join" class="btn primary" on:click=on_join>"Rejoin"</button>
@@ -823,11 +825,44 @@ fn Call(ui: Ui) -> impl IntoView {
             .map(|r| crate::recorders::chip(&r))
     };
     // Producers, during a take: how many microphones record, of how many.
+    // Who dropped out since it started is counted apart: the host's list
+    // holds only those in the call.
+    let dropouts = RwSignal::new(crate::dropouts::Dropouts::default());
+    Effect::new(move |_| {
+        let recording = take_rec();
+        let present: Option<Vec<_>> = ui.room.get().map(|r| {
+            r.participants
+                .into_iter()
+                .map(|p| (p.device, p.name))
+                .collect()
+        });
+        // No list (this page is reconnecting): nobody is known to be missing.
+        if present.is_some() || !recording {
+            dropouts.update(|d| d.update(recording, &present.unwrap_or_default()));
+        }
+    });
+    let gone = Memo::new(move |_| dropouts.with(|d| d.names()));
+    let gone_dismissed = RwSignal::new(Vec::<String>::new());
+    Effect::new(move |_| {
+        if gone.get().is_empty() {
+            gone_dismissed.set(Vec::new());
+        }
+    });
+    let gone_text = move || {
+        let names = gone.get();
+        (producer() && names != gone_dismissed.get())
+            .then(|| crate::dropouts::text(&names))
+            .flatten()
+    };
     let rollup = move || {
         let list = ui.recorders.get();
         (producer() && take_rec() && !list.is_empty()).then(|| {
             let (n, m) = crate::recorders::rollup(&list);
-            (crate::recorders::rollup_text(&list), n < m)
+            let gone = gone.with(Vec::len);
+            (
+                crate::recorders::rollup_text(&list, gone),
+                n < m || gone > 0,
+            )
         })
     };
     let invite_open = RwSignal::new(false);
@@ -954,6 +989,11 @@ fn Call(ui: Ui) -> impl IntoView {
                             {move || ui.disk.get().into_iter().filter(|d| d.low).map(|d| format!("{}: {} of recording left. ", d.name, format_time_left(d.seconds_left))).collect::<String>()}
                             "Recording goes on; free some space if you can."</span>
                     </div>
+                    {move || gone_text().map(|(head, more)| view! {
+                        <div id="dropouts" class="banner" role="status"><Icon name="alert" small=true/>
+                            <span><strong>{head}</strong>{more}</span>
+                            <button id="dropouts-dismiss" class="btn" on:click=move |_| gone_dismissed.set(gone.get_untracked())>"Dismiss"</button></div>
+                    })}
                     {move || connection_note().map(|(head, more)| view! {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
@@ -1149,8 +1189,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     </Show>
                 </div>
                 <div class="dock-side end">
-                    <button id="leave" class="btn outline big" disabled=move || !ui.joined.get() on:click=move |_| left::leave(ui)>
-                        <Icon name="leave"/>"Leave call"</button>
+                    <super::leaveask::LeaveButton ui=ui/>
                 </div>
             </footer>
         </div>

@@ -66,6 +66,7 @@ pub(super) fn leave(ui: Ui) {
         room,
         minutes,
         takes: TAKES.with(|t| t.borrow().len()),
+        mid_take: ui.take.with_untracked(|t| t.starts_with("recording")),
     }));
     super::leave(ui);
 }

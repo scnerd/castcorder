@@ -215,7 +215,8 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 .banner { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: var(--radius);
   background: var(--warn-bg); border: 1px solid var(--warn-line); font-size: 14px; line-height: 1.45; }
 .banner strong { display: block; }
-.sync-banner > span { flex: 1; }
+.sync-banner > span, #dropouts > span { flex: 1; }
+#dropouts .btn { flex: none; }
 .sync-banner .btn { flex: none; }
 .stage { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   grid-auto-rows: minmax(180px, 1fr); gap: 12px; }
@@ -356,6 +357,11 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
   max-width: calc(100vw - 24px); max-height: 70vh; overflow-y: auto; z-index: 5; background: var(--surface);
   color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px;
   display: flex; flex-direction: column; gap: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); text-align: left; }
+/* Leave's question during a take: over its own button, at the dock's end. */
+.leave-wrap { position: relative; }
+.dialog.leave-ask { left: auto; right: 0; bottom: 60px; transform: none; width: 300px; gap: 10px; }
+.leave-ask .btn { justify-content: center; text-align: center; }
+.home-stop-take { height: auto; padding: 8px 14px; font-size: 14px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dialog-head h2 { margin: 0; font-size: 16px; }
 .dialog select { width: 100%; }
@@ -409,7 +415,7 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
   .side, .transcript-side { position: fixed; top: 52px; left: 0; right: 0; bottom: 0; width: auto; z-index: 10;
     border-left: 0; border-top: 1px solid var(--border); }
   /* The Devices dialog fits the viewport, not its dock button (cast-lg7). */
-  .dialog { position: fixed; left: 12px; right: 12px; bottom: 84px; transform: none; width: auto;
+  .dialog, .dialog.leave-ask { position: fixed; left: 12px; right: 12px; bottom: 84px; transform: none; width: auto;
     max-width: none; box-sizing: border-box; }
 }
 

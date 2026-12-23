@@ -64,6 +64,9 @@ struct HomeRoom {
     locked: bool,
     password: bool,
     live: bool,
+    /// The take recording there now; older hosts: never said.
+    #[serde(default)]
+    recording: Option<HomeTake>,
     current: Option<String>,
     calls: Vec<HomeCall>,
     default: bool,
@@ -86,6 +89,13 @@ struct HomeRoom {
     /// (cast-yztg).
     #[serde(default)]
     keep_wav: Option<bool>,
+}
+
+/// A take under way (the host's `RecordingTake`).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+struct HomeTake {
+    take: u32,
+    started_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -296,6 +306,11 @@ fn takes(n: u32) -> String {
 
 /// The line under a room's name: live, or its last call, or none yet.
 fn room_line(r: &HomeRoom) -> String {
+    if let Some(t) = &r.recording {
+        let at = when(t.started_ms);
+        let time = at.split(' ').nth(1).unwrap_or(&at);
+        return format!("Recording take {} since {time}", t.take);
+    }
     if r.live {
         return "Live now".into();
     }
@@ -994,6 +1009,11 @@ fn room_card(
                     }
                 })}
                 <span class="room-actions">
+                    // Also when no producer is left in the call to stop it.
+                    {r.recording.map(|t| view! {
+                        <button class="take-btn stop home-stop-take" title="Stops the take for everyone in the call"
+                            on:click=move |_| act("/take/stop", serde_json::json!({}), "Take stopped.")>{format!("Stop take {}", t.take)}</button>
+                    })}
                     <a class="btn primary join-room" href=format!("/?room={}", name)>"Join"</a>
                     <button class="btn icon copy-room-link" title="Copy the call link" on:click=move |_| copy(n1.clone(), l1.clone())>
                         <Icon name="link" small=true/>

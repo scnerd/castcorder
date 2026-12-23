@@ -349,7 +349,7 @@ impl std::fmt::Debug for RoutingClock {
 }
 
 /// One room of a running host and its calls, for the host machine's home.
-pub use call::{CallView, RoomView};
+pub use call::{CallView, RecordingTake, RoomView};
 
 /// Finishes what a running host is writing: an in-progress take of the host
 /// microphone (WAV, timing, manifest, FLAC) and the safety tracks. What is not

@@ -35,6 +35,7 @@ pub mod capturepath;
 pub mod chat;
 pub mod chatfmt;
 pub mod delivery;
+pub mod dropouts;
 pub mod incoming;
 pub mod layout;
 pub mod leftcall;

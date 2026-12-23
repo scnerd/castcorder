@@ -190,6 +190,15 @@ pub struct JoinedDevice {
     pub banned: bool,
 }
 
+/// A take under way, for the host machine's home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct RecordingTake {
+    /// Its number.
+    pub take: u32,
+    /// When it started (ms since the Unix epoch).
+    pub started_ms: u64,
+}
+
 /// One room, for the host machine's home.
 #[derive(Clone, Debug, Serialize)]
 pub struct RoomView {
@@ -210,6 +219,9 @@ pub struct RoomView {
     pub password: bool,
     /// Its call is the live one.
     pub live: bool,
+    /// The take recording in its call now, if any: the home says so and can
+    /// stop it, also when no producer is left in the call.
+    pub recording: Option<RecordingTake>,
     /// The call a join lands in now (the live one, or the routed one);
     /// `None`: joining starts a new call.
     pub current: Option<String>,
@@ -250,8 +262,8 @@ pub struct Incoming {
     /// How much is on the host now (0 to 99): from the transfer under way,
     /// else from its journal on disk.
     pub percent: u8,
-    /// Where it stands: [`Incoming::RECEIVING`], [`Incoming::QUEUED`] or
-    /// [`Incoming::OFFLINE`].
+    /// Where it stands: [`Incoming::RECEIVING`], [`Incoming::QUEUED`],
+    /// [`Incoming::HELD`] or [`Incoming::OFFLINE`].
     pub state: &'static str,
 }
 
@@ -260,6 +272,8 @@ impl Incoming {
     pub const RECEIVING: &'static str = "receiving";
     /// Its device is connected; it waits behind another of its tracks.
     pub const QUEUED: &'static str = "queued";
+    /// Its device is connected; nothing is asked for while a take records.
+    pub const HELD: &'static str = "held";
     /// Its device is not connected to this host.
     pub const OFFLINE: &'static str = "offline";
 }
@@ -273,6 +287,8 @@ pub struct LiveSync {
     pub receiving: BTreeMap<(String, String), u8>,
     /// Devices with a connection to this host.
     pub connected: BTreeSet<String>,
+    /// A take is recording: nothing is asked for until it stops.
+    pub recording: bool,
 }
 
 /// Every track a call folder still expects (offered, not verified), with
@@ -300,14 +316,16 @@ pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Inc
             let o = &u.entry.offer;
             let key = (o.device.clone(), o.name.clone());
             let (percent, state) = match live.receiving.get(&key) {
+                Some(p) if live.recording => (*p, Incoming::HELD),
                 Some(p) => (*p, Incoming::RECEIVING),
                 None => {
                     let p = (u.have * 100 / u.total.max(1)).min(99) as u8;
-                    if live.connected.contains(&o.device) {
-                        (p, Incoming::QUEUED)
-                    } else {
-                        (p, Incoming::OFFLINE)
-                    }
+                    let state = match live.connected.contains(&o.device) {
+                        true if live.recording => Incoming::HELD,
+                        true => Incoming::QUEUED,
+                        false => Incoming::OFFLINE,
+                    };
+                    (p, state)
                 }
             };
             out.push(Incoming {
@@ -846,7 +864,10 @@ impl<C: Clock + Clone> Call<C> {
 
     /// Transfers under way and devices connected now, for the home.
     fn live_sync(&self) -> LiveSync {
-        let mut live = LiveSync::default();
+        let mut live = LiveSync {
+            recording: matches!(self.status, TakeStatus::Recording { .. }),
+            ..LiveSync::default()
+        };
         let mut note = |device: Option<&str>, p: &Puller<FsStorage, _>| {
             if let Some(d) = device {
                 live.connected.insert(d.to_string());
@@ -879,6 +900,15 @@ impl<C: Clock + Clone> Call<C> {
         let default = self.rooms.default_room();
         let live_call = if live { self.call_id.clone() } else { None };
         let sync = self.live_sync();
+        let recording = match self.status {
+            TakeStatus::Recording {
+                take, started_us, ..
+            } => Some(RecordingTake {
+                take: take.0,
+                started_ms: (started_us / 1000).max(0) as u64,
+            }),
+            TakeStatus::Idle => None,
+        };
         let views = rooms::list_rooms(&self.rooms.library)
             .into_iter()
             .filter(|r| self.rooms.exists(r))
@@ -930,6 +960,7 @@ impl<C: Clock + Clone> Call<C> {
                     locked: state.locked,
                     password: state.password,
                     live: room_live,
+                    recording: recording.filter(|_| room_live),
                     current,
                     calls: Vec::new(),
                     default: name == default,
@@ -1181,6 +1212,15 @@ mod tests {
         };
         assert_eq!(state("David"), (40, Incoming::RECEIVING));
         assert_eq!(state("greg"), (0, Incoming::QUEUED));
+
+        // A take records: neither moves until it stops.
+        live.recording = true;
+        let now = incoming_in_call(&dir, "2026-12-16", &live);
+        let held: Vec<_> = now.iter().map(|t| (t.percent, t.state)).collect();
+        assert!(
+            held.contains(&(40, Incoming::HELD)) && held.contains(&(0, Incoming::HELD)),
+            "{held:?}"
+        );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

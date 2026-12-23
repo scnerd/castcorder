@@ -32,10 +32,14 @@ pub fn rollup(list: &[Recorder]) -> (usize, usize) {
     (n, list.len())
 }
 
-/// The roll-up's words.
-pub fn rollup_text(list: &[Recorder]) -> String {
+/// The roll-up's words; `gone`: how many dropped out of the call during the
+/// take, whom the list no longer holds.
+pub fn rollup_text(list: &[Recorder], gone: usize) -> String {
     let (n, m) = rollup(list);
-    format!("{n} of {m} recording")
+    match gone {
+        0 => format!("{n} of {m} recording"),
+        g => format!("{n} of {m} recording, {g} gone"),
+    }
 }
 
 #[cfg(test)]
@@ -76,7 +80,8 @@ mod tests {
             r(4, RecorderState::Starting, false),
         ];
         assert_eq!(rollup(&list), (2, 4));
-        assert_eq!(rollup_text(&list[..1]), "1 of 1 recording");
+        assert_eq!(rollup_text(&list[..1], 0), "1 of 1 recording");
+        assert_eq!(rollup_text(&list[..1], 1), "1 of 1 recording, 1 gone");
         assert_eq!(rollup(&[]), (0, 0));
     }
 }

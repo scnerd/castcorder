@@ -12,11 +12,25 @@ moves them under the new version (docs/release.md).
 
 - Settings, Updates shows the installed version (a beta reads as "0.1.6 beta, built
   2026-12-14").
+
 - Settings, Updates has a "Check for updates" button, as the tray menu does, and says what
   it found; once an update is downloaded it offers Restart to update.
 
+- A producer who leaves while a take records is asked first: stop it and leave, or leave it
+  recording. The question says whether anyone left in the call could stop it.
+
+- The host's rooms page says when a take is recording and has a Stop take button, so a take
+  can be stopped after every producer has left the call.
+
+- Producers are told when someone drops out of the call during a take, and the count at the top
+  says so too ("2 of 2 recording, 1 gone").
+
+- Reloading or closing a guest's browser page during a take asks first.
+
 ### Changed
 
+- Recordings that wait for a take to stop say so, on the rooms page and after leaving a call,
+  instead of "next in line".
 - Aligned tracks are named `<track>.aligned.flac` (or `.aligned.wav`), like `.lossy.flac`, so
   one copied out of the take's `aligned` folder is still told apart from its raw track.
   Re-aligning an older take replaces its old-named aligned files.

@@ -299,8 +299,8 @@ export async function roomsChecks() {
   await sleep(500);
   await P.click('#take-stop');
   await waitFor(async () => (await text(P, '#take-status')).startsWith('idle'), 'take 1 of the third call stopped', 10000);
-  await waitFor(async () => /file\(s\) left/.test(await syncState()), 'G shows its recordings waiting to sync', 30000);
-  check(!synced(thirdDir, 'take01', 2), 'G\x27s take is not on the host while held: ' + (await syncState()));
+  await waitFor(async () => /of [1-9]\d* files? sent/.test(await text(G, '#left-files')), 'G shows its recordings waiting to sync', 30000);
+  check(!synced(thirdDir, 'take01', 2), 'G\x27s take is not on the host while held: ' + (await text(G, '#left-files')));
   check((await opfsNames(G)).some((f) => f.startsWith('take0001')), 'G kept its take 1 after Leave');
   await P.click('#leave');
   await waitFor(async () => !(await live()), 'the late show empties', 20000);

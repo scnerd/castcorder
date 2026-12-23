@@ -5,12 +5,14 @@
 //! like a finished call.
 
 /// One recording's line: where it stands and how much of it is here.
-/// `state` is the host's `receiving`, `queued` or `offline`.
+/// `state` is the host's `receiving`, `queued`, `held` or `offline`.
 pub fn label(state: &str, percent: u8) -> String {
     match state {
         "receiving" => format!("receiving, {percent}% here"),
         "queued" if percent > 0 => format!("{percent}% here; device connected, next in line"),
         "queued" => "device connected, next in line".into(),
+        "held" if percent > 0 => format!("{percent}% here; goes on when the take stops"),
+        "held" => "arrives once the take stops".into(),
         _ if percent > 0 => {
             format!("{percent}% here; paused until their device is back online")
         }
@@ -24,6 +26,7 @@ pub fn key(state: &str) -> &'static str {
     match state {
         "receiving" => "receiving",
         "queued" => "queued",
+        "held" => "held",
         _ => "offline",
     }
 }
@@ -79,6 +82,9 @@ mod tests {
             label("offline", 13),
             "13% here; paused until their device is back online"
         );
+        assert_eq!(label("held", 0), "arrives once the take stops");
+        assert_eq!(label("held", 14), "14% here; goes on when the take stops");
+        assert_eq!(key("held"), "held");
         assert_eq!(key("receiving"), "receiving");
         assert_eq!(key("something new"), "offline");
     }

@@ -33,7 +33,7 @@ mod sync;
 #[cfg(test)]
 #[path = "../../castcorder-transport/tests/support/mod.rs"]
 mod test_guest;
-pub use routing::{CallView, RoomView, Rooms};
+pub use routing::{CallView, RecordingTake, RoomView, Rooms};
 
 use crate::room::{Admission, Effect, Need, Room};
 use castcorder_transport::{GuestAudio, GuestChannel, GuestId, Host, HostEvent, LocalAudio};
