@@ -172,6 +172,9 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- On a fast connection to the host (the same network, or the same computer), recordings sent from
+  Firefox during a call speed up as they do from Chrome. They stayed at the slow starting speed.
+
 - When the host's disk is too full for a recording, the take says "no room on the host's disk"
   instead of "saved". The recording waits on its device and arrives by itself once there is room.
 
