@@ -30,6 +30,22 @@ export async function flacCopyChecks() {
   const take = () => join(callDir(LIB, 'flac-copy'), 'take01');
   const copy = () => join(take(), 'take01_G_mic.flac');
   const original = () => join(take(), 'take01_G_mic.wav');
+  // The copy is in and the original is not: G's banner still says so, and its
+  // list does not call the track delivered (it did, and a guest would have
+  // closed the page on the original).
+  await G.click('#sync-banner-show');
+  const between = [];
+  await waitFor(async () => {
+    if (existsSync(original())) return true;
+    if (!existsSync(copy())) return false;
+    const banner = await G.isVisible('#sync-banner-mine');
+    const rows = await G.$$eval('#your-recordings li', (ls) => ls.map((l) => l.dataset.name.replace(/^take\d+-\d+-/, '') + ' ' + l.dataset.state));
+    if (!existsSync(original())) between.push((banner ? '' : 'no banner; ') + rows.join(', '));
+    return false;
+  }, 'the original follows the copy', 60000, 200);
+  const early = between.filter((b) => b.includes('no banner') || !/(^|, )mic (waiting|uploading)/.test(b) || b.includes('-original'));
+  check(between.length > 0 && early.length === 0,
+    'G is told its track is still on its way until the original is in: ' + between.length + ' looks, ' + JSON.stringify([...new Set(early)]));
   await waitFor(async () => existsSync(copy()) && existsSync(original())
     && !readdirSync(take()).some((f) => f.endsWith('.obao') || f.endsWith('.journal')),
   'the host holds G\x27s FLAC copy and its original', 60000);
