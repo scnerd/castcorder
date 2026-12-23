@@ -31,7 +31,7 @@ use castcorder_app::AppArgs;
 use castcorder_app::handoff::Handoff;
 use castcorder_app::host_control::{
     Badge, HostControl, TrayRoom, bridge_allows, tray_badge, tray_room_label, tray_room_of,
-    tray_text,
+    tray_rooms_of, tray_text,
 };
 use castcorder_app::{deeplink, external, remembered};
 use tauri::ipc::CapabilityBuilder;
@@ -545,6 +545,7 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
         let mut last = None;
         let mut invites: Vec<castcorder_host::invite::Incoming> = Vec::new();
         let mut notified: Vec<u64> = Vec::new();
+        let mut arrivals = castcorder_app::notify::Arrivals::default();
         let mut listed: Vec<TrayRoom> = Vec::new();
         let mut tick = 0u32;
         loop {
@@ -553,7 +554,13 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
             // host answers on its own thread).
             tick = tick.wrapping_add(1);
             if tick % 4 == 1 {
-                let rooms = app.state::<Shell>().host.tray_rooms();
+                let rooms = app.state::<Shell>().host.rooms();
+                let owed = castcorder_app::notify::owed(&rooms);
+                for (title, body) in arrivals.update(&owed) {
+                    tracing::info!(title = %title, "every recording of a call is here");
+                    notify(&app, title, body);
+                }
+                let rooms = tray_rooms_of(rooms);
                 if rooms != listed {
                     if let Err(e) = fill_rooms_menu(&app, &rooms_menu, &rooms) {
                         tracing::warn!(error = %e, "the tray's rooms menu was not updated");
@@ -569,10 +576,7 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
             let fresh = castcorder_app::notify::fresh(&now, &mut notified);
             for i in &fresh {
                 let (title, body) = castcorder_app::notify::invite(i);
-                use tauri_plugin_notification::NotificationExt;
-                if let Err(e) = app.notification().builder().title(title).body(body).show() {
-                    tracing::warn!(error = %e, "invite notification not shown");
-                }
+                notify(&app, title, body);
             }
             if !fresh.is_empty() {
                 show(&app, MAIN);
@@ -638,6 +642,14 @@ fn copy_room_link(app: &AppHandle, room: &str) {
             room,
             "no call link yet: the host is not registered with a rendezvous"
         ),
+    }
+}
+
+/// Show a desktop notification.
+fn notify(app: &tauri::AppHandle, title: String, body: String) {
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        tracing::warn!(error = %e, "notification not shown");
     }
 }
 

@@ -4,13 +4,17 @@
 /// A local date and time, as `js_sys::Date` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Local {
+    /// All four digits.
     pub year: u32,
     /// From 0.
     pub month: u32,
+    /// The day of the month.
     pub date: u32,
     /// From 0, Sunday.
     pub weekday: u32,
+    /// From 0 to 23.
     pub hours: u32,
+    /// From 0 to 59.
     pub minutes: u32,
 }
 

@@ -453,6 +453,20 @@ fn Lobby(ui: Ui) -> impl IntoView {
             || ui.connection.get() == refusal_state("wrong_password:")
     };
     let show_password = move || asked_password() || !ui.password.get().is_empty();
+    // Asked for: the next thing to do is type it (a wrong one is selected,
+    // so typing replaces it).
+    let password_box = NodeRef::<leptos::html::Input>::new();
+    let asked_now = Memo::new(move |_| asked_password());
+    Effect::new(move |_| {
+        if asked_now.get() {
+            request_animation_frame(move || {
+                if let Some(b) = password_box.get_untracked() {
+                    let _ = b.focus();
+                    b.select();
+                }
+            });
+        }
+    });
     let note = move || {
         let n = ui.join_note.get();
         if asked_password() && ui.password.get().is_empty() {
@@ -554,7 +568,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     </div>
                     <div class="field" hidden=move || !show_password()>
                         <label for="password">"Call password"</label>
-                        <input id="password" type="password" placeholder="From the host" prop:value=move || ui.password.get()
+                        <input id="password" node_ref=password_box type="password" placeholder="From the host" prop:value=move || ui.password.get()
                             on:input=move |ev| ui.password.set(event_target_value(&ev)) on:keydown=join_on_enter />
                     </div>
                     <LinkBar ui=ui id="call-link-lobby"/>

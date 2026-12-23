@@ -106,9 +106,15 @@ export async function securityChecks() {
   await waitFor(async () => (await state(E)) === 'wrong password', 'E refused: no password', 20000);
   check(await E.isVisible('#password') && (await text(E, '#join-note > span')).includes('has a password'),
     'a call with a password asks for it: ' + (await text(E, '#join-note > span')));
-  await E.fill('#password', 'wrong');
-  await E.click('#join');
-  await waitFor(async () => (await state(E)) === 'wrong password', 'E refused: wrong password', 20000);
+  // The field takes the typing at once, and a wrong one is typed over.
+  const typing = () => E.evaluate(() => document.activeElement?.id === 'password');
+  await waitFor(typing, 'the password field has the focus', 5000);
+  await E.keyboard.type('wrong');
+  await E.keyboard.press('Enter');
+  await waitFor(async () => (await text(E, '#errors')).includes('wrong password') && (await state(E)) === 'wrong password' && (await E.inputValue('#password')) === 'wrong',
+    'E refused: wrong password', 20000);
+  await waitFor(() => E.evaluate(() => { const b = document.activeElement; return b?.id === 'password' && b.selectionEnd - b.selectionStart === 5; }),
+    'the refused password is selected to type over', 5000);
   check((await text(E, '#errors')).includes('wrong password') && !(await joined(E)), 'a wrong password is refused: ' + (await text(E, '#errors')));
   await E.fill('#password', 'pw-1');
   await E.click('#join');

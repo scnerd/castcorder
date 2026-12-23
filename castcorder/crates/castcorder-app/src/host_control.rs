@@ -69,7 +69,8 @@ pub fn tray_room_label(r: &TrayRoom) -> String {
 }
 
 /// The rooms the tray lists: the host's rooms without the archived ones, which
-/// the home's Rooms list also hides until shown (cast-66n).
+/// the home's Rooms list also hides until shown (cast-66n): name, whether it
+/// is the live one, and whether it has a call link to copy yet (cast-7jv).
 pub fn tray_rooms_of(views: Vec<castcorder_host::RoomView>) -> Vec<TrayRoom> {
     views
         .into_iter()
@@ -445,16 +446,12 @@ impl HostControl {
             .add_contact(code)
     }
 
-    /// Every room as the tray lists it (cast-7jv): name, whether it is the
-    /// live one, and whether it has a call link to copy yet.
-    pub fn tray_rooms(&self) -> Vec<TrayRoom> {
+    /// Every room of the host; none while it is stopped.
+    pub fn rooms(&self) -> Vec<castcorder_host::RoomView> {
         let Ok(running) = self.running.lock() else {
             return vec![];
         };
-        running
-            .as_ref()
-            .map(|r| tray_rooms_of(r.rooms()))
-            .unwrap_or_default()
+        running.as_ref().map(|r| r.rooms()).unwrap_or_default()
     }
 
     /// A room's call link, once the host is registered with a rendezvous.

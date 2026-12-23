@@ -25,6 +25,17 @@ moves them under the new version (docs/release.md).
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
 
+- The desktop app says when the last recording of a call has arrived ("HTZ Podcast: every recording
+  is here"), once everyone has left it.
+
+- Past calls are listed with their day and time, so two calls of one day can be told apart. Deleting
+  one asks clearly, and Escape keeps it.
+
+- A room renamed while you were away shows its new name in "Rooms you joined" and in the lobby.
+
+- The password field is ready to type in when a call asks for a password; "Updates" is in the
+  Settings menu.
+
 - "Start new call" works while recordings are still being sent: they go on into the call they
   were recorded in. Moving to another call shows that call's own chat and transcript.
 
