@@ -74,3 +74,74 @@ fn i1_a_session_goes_in_and_a_cut_copy_comes_out() {
     assert_eq!(cut, text.replace("9000", "7000"));
     assert_eq!(std::fs::read_to_string(&original).unwrap(), text);
 }
+
+#[test]
+fn f2_ums_are_found_and_the_result_can_be_cut_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 8000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    // The file starts one second into the episode.
+    let sounds = [("so", 0.5, 1.5), ("um", 2.5, 2.9), ("yes", 3.9, 4.5)];
+    let mut writer = hound::WavWriter::create(dir.path().join("ann.wav"), spec).unwrap();
+    for i in 0..48_000 {
+        let time = f64::from(i) / 8000.0;
+        let loud = sounds
+            .iter()
+            .any(|(_, start, end)| (*start..*end).contains(&time));
+        let sample = if loud { 8000.0 } else { 4.0 } * (f64::from(i) * 0.3).sin();
+        writer.write_sample(sample as i16).unwrap();
+        writer.write_sample(sample as i16).unwrap();
+    }
+    writer.finalize().unwrap();
+    let words: Vec<String> = sounds
+        .iter()
+        .map(|(text, start, end)| {
+            let (start, end) = (start + 1.0, end + 1.0);
+            format!(r#"{{ "text": "{text}", "start": {start}, "end": {end}, "confidence": 1 }}"#)
+        })
+        .collect();
+    std::fs::write(
+        dir.path().join("ann.json"),
+        format!("[{}]", words.join(",")),
+    )
+    .unwrap();
+    let plan = dir.path().join("plan.json");
+    let track = r#""name": "Ann", "files": [{ "path": "ann.wav", "at": 1.0 }]"#;
+    let style = r#""style": { "fade_share": 0.6, "min_fade": 0.15, "max_fade": 1.0, "before_next": 0.1, "pause": 0.8 }"#;
+    std::fs::write(
+        &plan,
+        format!(r#"{{ "tracks": [{{ {track}, "words": "ann.json" }}], {style} }}"#),
+    )
+    .unwrap();
+    let found = dir.path().join("found.json");
+    let done = run("find", &[&plan, &found]);
+    assert!(done.status.success(), "{done:?}");
+
+    let found: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&found).unwrap()).unwrap();
+    assert_eq!(found.as_array().unwrap().len(), 1);
+    let cut = |name: &str| found[0][name].as_f64().unwrap();
+    assert!(cut("cut_out") > 2.5 && cut("cut_out") < 3.5);
+    assert!(cut("cut_in") > 3.9 && cut("cut_in") < 4.9);
+    let kept = 6.0 + 1.0 - (cut("cut_in") - cut("cut_out"));
+
+    let cuts = format!(
+        r#"[{{ "cut_out": {}, "cut_in": {}, "fade": {} }}]"#,
+        cut("cut_out"),
+        cut("cut_in"),
+        cut("fade")
+    );
+    std::fs::write(
+        &plan,
+        format!(r#"{{ "tracks": [{{ {track} }}], "cuts": {cuts} }}"#),
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    assert!(run("tracks", &[&plan, &out]).status.success());
+    let edited = hound::WavReader::open(out.join("Ann - edited.wav")).unwrap();
+    assert!((f64::from(edited.duration()) / 8000.0 - kept).abs() < 0.001);
+}

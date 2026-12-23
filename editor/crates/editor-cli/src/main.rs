@@ -4,6 +4,8 @@
 //!
 //! `editor-cli session PLAN.json IN.sesx OUT.sesx` cuts a copy of an Audition session.
 //!
+//! `editor-cli find PLAN.json FOUND.json` proposes a cut for every um that can come out cleanly.
+//!
 //! A plan gives times in seconds of the uncut recording, and paths relative to itself:
 //!
 //! ```json
@@ -26,11 +28,22 @@
 //!   "markers": [{ "at": 61.2, "name": "Join 1" }]
 //! }
 //! ```
+//!
+//! To find ums, say how the show likes its joins, and give each speech track the words said on it,
+//! as a file holding `[{ "text": "Um,", "start": 61.4, "end": 61.7, "confidence": 0.9 }]`:
+//!
+//! ```json
+//! {
+//!   "tracks": [{ "name": "Ann", "files": [{ "path": "ann.flac" }], "words": "ann.json" }],
+//!   "style": { "fade_share": 0.6, "min_fade": 0.15, "max_fade": 1.0, "before_next": 0.1, "pause": 0.8 }
+//! }
+//! ```
 
 use editor_audio::{Placed, Source, Track, render};
-use editor_core::{ClipKind, Cut, CutList};
+use editor_core::{ClipKind, Cut, CutList, JoinStyle, Span};
+use editor_find::{Hearing, Levels, Speaker, Word, find_ums};
 use editor_sesx::{Session, write_beside};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -46,11 +59,21 @@ struct Plan {
     cuts: Vec<PlanCut>,
     #[serde(default)]
     markers: Vec<PlanMarker>,
+    style: Option<JoinStyle>,
+    #[serde(default)]
+    hearing: Hearing,
 }
 
 impl Plan {
     fn read(path: &Path) -> Result<Self, Box<dyn Error>> {
         Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    }
+
+    /// The sample rate of the first file. The rest are held to it as they are read.
+    fn rate(&self, base: &Path) -> Result<u32, Box<dyn Error>> {
+        let mut files = self.tracks.iter().flat_map(|t| &t.files);
+        let first = files.next().ok_or("the plan has no files")?;
+        Ok(Source::open(&base.join(&first.path))?.format().rate)
     }
 
     fn cuts(&self, rate: u32) -> Result<CutList, Box<dyn Error>> {
@@ -76,6 +99,26 @@ struct PlanTrack {
     #[serde(default)]
     kind: PlanKind,
     files: Vec<PlanFile>,
+    words: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct PlanWord {
+    text: String,
+    start: f64,
+    end: f64,
+    confidence: f32,
+}
+
+#[derive(Serialize)]
+struct Found {
+    speaker: String,
+    reason: String,
+    cut_out: f64,
+    cut_in: f64,
+    fade: f64,
+    confidence: f32,
+    cleanliness: f32,
 }
 
 #[derive(Deserialize, Default)]
@@ -107,10 +150,12 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
         ["tracks", plan, folder] => tracks(Path::new(plan), Path::new(folder)),
+        ["find", plan, found] => find(Path::new(plan), Path::new(found)),
         ["session", plan, original, new] => {
             session(Path::new(plan), Path::new(original), Path::new(new))
         }
         _ => Err("usage: editor-cli tracks PLAN.json FOLDER\n       \
+                  editor-cli find PLAN.json FOUND.json\n       \
                   editor-cli session PLAN.json IN.sesx OUT.sesx"
             .into()),
     };
@@ -133,6 +178,94 @@ fn report(cuts: &CutList, rate: u32) {
         cuts.as_slice().len(),
         cuts.removed() as f64 / f64::from(rate)
     );
+}
+
+/// Reads one speaker's files into a single run of loudness, quiet where there is no file.
+fn listen(files: &[PlanFile], base: &Path, rate: u32) -> Result<Levels, Box<dyn Error>> {
+    const BLOCK: i64 = 1 << 16;
+    let mut files: Vec<&PlanFile> = files.iter().collect();
+    files.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let mut levels = Levels::new(rate);
+    let mut at = 0;
+    let mut samples = Vec::new();
+    for file in files {
+        let mut source = Source::open(&base.join(&file.path))?;
+        let format = source.format();
+        if format.rate != rate {
+            return Err("every file must have the same sample rate".into());
+        }
+        let start = crate::samples(file.at, rate);
+        if start < at {
+            return Err("two files of one track overlap".into());
+        }
+        while at < start {
+            let quiet = BLOCK.min(start - at);
+            levels.push(&vec![0.0; quiet as usize]);
+            at += quiet;
+        }
+        for from in (0..source.frames()).step_by(BLOCK as usize) {
+            source.read(
+                Span::new(from, (from + BLOCK).min(source.frames())),
+                &mut samples,
+            )?;
+            let channels = usize::from(format.channels);
+            let mono: Vec<f64> = samples
+                .chunks(channels)
+                .map(|frame| frame.iter().sum::<f64>() / channels as f64)
+                .collect();
+            levels.push(&mono);
+        }
+        at += source.frames();
+    }
+    Ok(levels)
+}
+
+fn find(plan: &Path, found: &Path) -> Result<(), Box<dyn Error>> {
+    let base = plan.parent().unwrap_or(Path::new(""));
+    let plan = Plan::read(plan)?;
+    let style = plan
+        .style
+        .ok_or("the plan does not say what `style` to use")?;
+    let rate = plan.rate(base)?;
+    let mut speakers = Vec::new();
+    for track in plan.tracks {
+        if matches!(track.kind, PlanKind::Music) {
+            continue;
+        }
+        let words: Vec<PlanWord> = match &track.words {
+            Some(path) => serde_json::from_str(&std::fs::read_to_string(base.join(path))?)?,
+            None => return Err(format!("track {:?} has no `words`", track.name).into()),
+        };
+        speakers.push(Speaker {
+            levels: listen(&track.files, base, rate)?,
+            name: track.name,
+            words: words
+                .into_iter()
+                .map(|word| Word {
+                    text: word.text,
+                    at: Span::new(samples(word.start, rate), samples(word.end, rate)),
+                    confidence: word.confidence,
+                })
+                .collect(),
+        });
+    }
+    let seconds = |samples: i64| samples as f64 / f64::from(rate);
+    let proposals: Vec<Found> = find_ums(&speakers, &style, &plan.hearing, rate)
+        .into_iter()
+        .map(|p| Found {
+            speaker: p.speaker,
+            reason: p.reason,
+            cut_out: seconds(p.cut.cut_out),
+            cut_in: seconds(p.cut.cut_in),
+            fade: seconds(p.cut.fade),
+            confidence: p.confidence,
+            cleanliness: p.cleanliness,
+        })
+        .collect();
+    let mut file = std::fs::File::create_new(found)?;
+    serde_json::to_writer_pretty(&mut file, &proposals)?;
+    println!("{} cuts proposed", proposals.len());
+    Ok(())
 }
 
 fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error>> {
@@ -166,13 +299,7 @@ fn tracks(plan: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
     if !plan.music.is_empty() || !plan.markers.is_empty() {
         return Err("`music` and `markers` in a plan are for sessions only".into());
     }
-    let first = plan
-        .tracks
-        .iter()
-        .flat_map(|t| &t.files)
-        .next()
-        .ok_or("the plan has no files")?;
-    let rate = Source::open(&base.join(&first.path))?.format().rate;
+    let rate = plan.rate(base)?;
     let cuts = plan.cuts(rate)?;
     let tracks: Vec<Track> = plan
         .tracks

@@ -130,6 +130,7 @@ version = "0.0.0"
 dependencies = [
  "editor-audio",
  "editor-core",
+ "editor-find",
  "editor-sesx",
  "hound",
  "serde",
@@ -145,6 +146,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "editor-find"
+version = "0.0.0"
+dependencies = [
+ "editor-core",
+ "serde",
 ]
 
 [[package]]
