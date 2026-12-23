@@ -380,3 +380,29 @@ fn q2_a_loud_breath_is_not_something_said() {
     assert!((seconds(laugh[0].gap.len()) - 1.9).abs() < 0.03);
     assert!(!laugh[0].cut.reach().overlaps(sound));
 }
+
+#[test]
+fn q1_the_pause_around_a_rejected_um_is_still_shortened() {
+    let sounds = [("so", 1.0, 2.0), ("um", 4.0, 4.4), ("yes", 6.0, 7.0)];
+    let room = listen(&[speaker("Ann", 1.0, 10.0, &sounds)]);
+    assert_eq!(room.ums(&STYLE).proposals.len(), 1);
+    let found = room.pauses(&[], &[], &CURVE, &STYLE).proposals;
+    assert_eq!(found.len(), 1);
+    assert!(!found[0].cut.reach().overlaps(Span::new(at(4.0), at(4.4))));
+}
+
+#[test]
+fn q2_a_word_said_softly_is_still_something_said() {
+    let mut ann = with_an_unknown_sound(0.012);
+    let gap = |ann: &Speaker| seconds(find(std::slice::from_ref(ann))[0].gap.len());
+    assert!((gap(&ann) - 2.8).abs() < 0.03, "a breath");
+    ann.words.insert(
+        2,
+        Word {
+            text: "right".into(),
+            at: Span::new(at(3.85), at(4.35)),
+            confidence: 0.5,
+        },
+    );
+    assert!((gap(&ann) - 1.9).abs() < 0.03, "a word");
+}

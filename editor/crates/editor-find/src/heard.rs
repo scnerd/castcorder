@@ -56,6 +56,14 @@ impl Heard {
                 }
             }
         }
+        // A word said so softly that nothing reached the level of voice is still a word.
+        let mumbled = |sound: &Span| {
+            let mut words = speaker.words.iter().filter(|w| !is_um(&w.text));
+            words.any(|w| w.at.overlaps(*sound) && !voice.iter().any(|v| v.overlaps(w.at)))
+        };
+        let (mumbled, breaths): (Vec<Span>, Vec<Span>) = breaths.into_iter().partition(mumbled);
+        let mut voice = [voice, mumbled].concat();
+        voice.sort_by_key(|v| v.start);
         Self {
             voice,
             edges,

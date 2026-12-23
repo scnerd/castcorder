@@ -60,6 +60,7 @@ use editor_find::{Hearing, Levels, Reason, Room, Speaker, Word};
 use editor_sesx::{Session, write_beside};
 use editor_words::{Listener, PROMPT};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -498,9 +499,15 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
     let found = plan.found(base)?;
     let cuts = plan.cuts(&found, session.rate())?;
     if let Some(edges) = &plan.edges {
-        session.soften(edges, &cuts, |file| match Source::open(Path::new(file)) {
-            Ok(source) => Ok(source.frames()),
-            Err(error) => Err(format!("{file}: {error}")),
+        // Many clips share a file, and a FLAC file is unpacked whole to open it.
+        let mut lengths = HashMap::new();
+        session.soften(edges, &cuts, |file| {
+            if let Some(length) = lengths.get(file) {
+                return Ok(*length);
+            }
+            let source = Source::open(Path::new(file)).map_err(|e| format!("{file}: {e}"))?;
+            lengths.insert(file.to_owned(), source.frames());
+            Ok::<_, String>(source.frames())
         })?;
     }
     let markers = plan.markers(&found);

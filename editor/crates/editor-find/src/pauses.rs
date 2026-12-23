@@ -6,7 +6,8 @@ use editor_core::{JoinStyle, Kind, Pause, PauseCurve, Proposal, Span, propose_pa
 impl Room {
     /// Proposes a cut in every pause that lasts longer than the show likes (Q1).
     ///
-    /// A pause that one of `ums` is cut from is left to that cut, which already shortens it.
+    /// A pause that one of `ums` is cut from is left to that cut, which already shortens it. Give
+    /// only ums that may still be cut: the pause around a rejected one is worth shortening.
     /// `music` is where there is any: a pause with music under it is there for a reason.
     pub fn pauses(
         &self,
