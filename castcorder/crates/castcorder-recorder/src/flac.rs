@@ -558,6 +558,8 @@ impl<R: StorageFile, Q: StorageFile> FlacCheck<R, Q> {
 pub struct FlacWriter<F: StorageFile> {
     file: F,
     config: flacenc::error::Verified<flacenc::config::Encoder>,
+    /// `config` without the fixed predictors, for a block they blow up.
+    no_fixed: flacenc::error::Verified<flacenc::config::Encoder>,
     stream: Stream,
     fill: (FrameBuf, Context),
     channels: usize,
@@ -585,6 +587,9 @@ impl<F: StorageFile> FlacWriter<F> {
         let config = flacenc::config::Encoder::default()
             .into_verified()
             .map_err(enc_err)?;
+        let mut no_fixed = flacenc::config::Encoder::default();
+        no_fixed.subframe_coding.use_fixed = false;
+        let no_fixed = no_fixed.into_verified().map_err(enc_err)?;
         let block = config.block_size;
         let mut stream = Stream::new(sample_rate as usize, channels, bits).map_err(enc_err)?;
         stream
@@ -600,6 +605,7 @@ impl<F: StorageFile> FlacWriter<F> {
         Ok(Self {
             file,
             config,
+            no_fixed,
             stream,
             fill: (
                 FrameBuf::with_size(channels, block).map_err(enc_err)?,
@@ -628,15 +634,31 @@ impl<F: StorageFile> FlacWriter<F> {
         Ok(())
     }
 
+    /// More bits than a frame of `samples` plain samples takes: one extra bit
+    /// per sample for a side channel, and room for the headers.
+    fn raw_bits(&self, samples: usize) -> usize {
+        samples * (self.stream.stream_info().bits_per_sample() + 1) + 1024
+    }
+
     fn encode_block(&mut self, c: &[i32]) -> Result<(), FlacError> {
         self.fill.fill_interleaved(c).map_err(enc_err)?;
-        let frame = flacenc::encode_fixed_size_frame(
-            &self.config,
-            &self.fill.0,
-            self.frame_no,
-            self.stream.stream_info(),
-        )
-        .map_err(enc_err)?;
+        let encode = |config| {
+            flacenc::encode_fixed_size_frame(
+                config,
+                &self.fill.0,
+                self.frame_no,
+                self.stream.stream_info(),
+            )
+            .map_err(enc_err)
+        };
+        let mut frame = encode(&self.config)?;
+        // flacenc estimates the size of a fixed-predictor block in 28 bits and
+        // never checks it: full-scale jumps (loud, clipped sound) wrap the
+        // estimate and the block takes over 32 MiB. The other codings are
+        // compared by their real size, down to the plain samples.
+        if frame.count_bits() > self.raw_bits(c.len()) {
+            frame = encode(&self.no_fixed)?;
+        }
         self.stream.stream_info_mut().update_frame_info(&frame);
         let mut sink = ByteSink::new();
         frame.write(&mut sink).map_err(enc_err)?;

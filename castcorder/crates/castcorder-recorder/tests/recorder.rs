@@ -9,8 +9,8 @@ use castcorder_port_capture::{
 };
 use castcorder_port_disk::{FsStorage, SimDisk, Storage, StorageFile};
 use castcorder_recorder::{
-    DATA_OFFSET, FlacCheck, FlacError, Floats, WavToFlac, WavWriter, WriterOptions, pump,
-    read_data, read_info, record, recover, recover_with, wav_to_flac,
+    DATA_OFFSET, FlacCheck, FlacError, FlacWriter, Floats, WavToFlac, WavWriter, WriterOptions,
+    pump, read_data, read_info, record, recover, recover_with, wav_to_flac,
 };
 
 fn fmt(sample_format: SampleFormat, channels: u16) -> AudioFormat {
@@ -514,6 +514,39 @@ fn a_float_track_with_any_sample_between_24_bit_steps_stays_wav() {
         }
         assert!(!storage.exists("f.flac").unwrap(), "{odd}: no FLAC left");
         assert_eq!(fs::read(dir.join("f.wav")).unwrap(), before);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_full_scale_square_wave_never_makes_a_flac_bigger_than_its_samples() {
+    // The encoder library keeps its size estimates in 28 bits: with enough
+    // full-scale jumps in one block (a loud, clipped sound) the worst coding
+    // looked like the best, and one block took 32 MiB.
+    let dir = temp_dir("flac-loud");
+    let storage = FsStorage::new(&dir).unwrap();
+    for jumps in 8..=40 {
+        let every = 4096 / jumps;
+        let samples: Vec<i32> = (0..4096)
+            .map(|i| i32::from(i / every % 2 == 1) * 8_388_600 + i * 7 % 5)
+            .collect();
+        let mut w =
+            FlacWriter::create(storage.open("loud.flac").unwrap(), 1, 24, 48_000, &[]).unwrap();
+        w.push(&samples).unwrap();
+        let report = w.finish().unwrap();
+        assert!(
+            report.flac_bytes < 4096 * 3 + 200,
+            "{jumps} jumps: {} bytes for {} of samples",
+            report.flac_bytes,
+            4096 * 3
+        );
+        let flac = fs::read(dir.join("loud.flac")).unwrap();
+        let back: Vec<i32> = claxon::FlacReader::new(std::io::Cursor::new(&flac))
+            .unwrap()
+            .samples()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(back, samples, "{jumps} jumps");
     }
     let _ = fs::remove_dir_all(&dir);
 }

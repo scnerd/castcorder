@@ -161,6 +161,9 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- A FLAC of very loud, clipped sound could be tens of megabytes too big (no audio was lost), so it
+  took long to arrive. A FLAC block is now never bigger than the samples it holds.
+
 - Joining a room while another room's call is still going no longer says "Waiting for a producer
   to let you in": it says the host is in another call, and the host sees which room and who is
   still in it, and can end that call.
