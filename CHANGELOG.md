@@ -15,6 +15,9 @@ moves them under the new version (docs/release.md).
   cancels that echo, so nobody heard it, but the recording kept it. The page asks for headphones
   before joining.
 
+- Someone who opens the call link while a take is being recorded, late or after a reload, is told
+  so before they join.
+
 - The host's rooms page says who is in a live call.
 
 - Each take in Recordings has "Open to edit" on the host machine: it opens the take's lined-up

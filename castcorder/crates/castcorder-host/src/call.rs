@@ -2687,7 +2687,12 @@ impl<C: Clock + Clone> Call<C> {
                         let _ = reply.send(Err(e));
                     }
                     Ok(mut plan) => {
-                        plan.opens = via.and_then(|room| self.link_opens(&room, &plan));
+                        if let Some(room) = via {
+                            plan.opens = self.link_opens(&room, &plan);
+                            // Said only to whoever the link's name is said to.
+                            plan.recording =
+                                plan.opens.as_ref().and_then(|_| self.records_now(&room));
+                        }
                         let spawned = std::thread::Builder::new()
                             .name("host-status".into())
                             .spawn(move || {

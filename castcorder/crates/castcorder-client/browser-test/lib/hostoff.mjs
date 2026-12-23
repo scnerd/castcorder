@@ -18,6 +18,17 @@ export async function hostOffChecks() {
   check(named, 'the lobby of someone new names the room its link opens: ' + await text(G, '.lobby-head h1'));
   const H = await openGuest('OH', [], HTTP, undefined, 'Hal', '&room=hostoff');
   await H.goto(HTTP + '/');
+  // Someone late, or back after a reload, reads that a take runs without them.
+  const S = await openGuest('OS', [], HTTP, undefined, 'Sam', '&room=hostoff');
+  await S.click('#join');
+  check(!(await G.isVisible('#lobby-recording')), 'nothing records yet, and the lobby does not say so');
+  await S.click('#take-start');
+  await waitFor(async () => S.isVisible('#take-stop'), 'a take records', 20000);
+  await G.reload();
+  const live = await waitFor(async () => G.isVisible('#lobby-recording'), 'the lobby says a take records', 20000).catch(() => false);
+  check(live && /^Take 1 is being recorded now/.test(await text(G, '#lobby-recording')), 'the lobby says that a take is being recorded without them');
+  await S.click('#take-stop');
+  await S.click('#leave');
   const foot = () => text(H, '#reachability');
   await waitFor(async () => (await foot()) === 'Reachable from anywhere', 'the host is online', 20000);
 
