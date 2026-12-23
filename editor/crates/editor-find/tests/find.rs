@@ -472,6 +472,8 @@ fn q1_ums_too_close_for_a_cut_each_go_together() {
         panic!("{found:?}")
     };
     assert!(only.cut.cut_out < at(4.8) && only.cut.cut_in > at(5.8));
+    assert_eq!(only.speaker.as_deref(), Some("Ann"));
+    assert_eq!(only.also, ["Ben"]);
     assert!(left(only) < 1.55, "{}", left(only));
     assert!(found.dropped.iter().all(|d| d.kind != Kind::Um));
 }

@@ -245,8 +245,17 @@ fn i5_markers_go_into_copies_of_the_recordings() {
             r#"{{ "kind": "um", "speaker": "{who}", "start": {at}, "end": 9, "reason": "no_room" }}"#
         )
     };
+    let made = |cut_out: f64, cut_in: f64| {
+        format!(
+            r#"{{ "kind": "um", "speaker": "T0", "also": ["T1"], "cut_out": {cut_out},
+              "cut_in": {cut_in}, "fade": 0.02, "gap_before": 2.0, "gap_after": 1.0,
+              "confidence": 1, "cleanliness": 0.8 }}"#
+        )
+    };
     let found = format!(
-        r#"{{ "proposed": [], "dropped": [{}, {}] }}"#,
+        r#"{{ "proposed": [{}, {}], "dropped": [{}, {}] }}"#,
+        made(1.2, 1.3),
+        made(1.9, 2.2),
         left("T0", 1.5),
         left("T1", 1.8)
     );
@@ -275,7 +284,18 @@ fn i5_markers_go_into_copies_of_the_recordings() {
         "{xmp}"
     );
     assert!(xmp.contains("Um (T0) left: no room for a fade"));
-    assert!(!xmp.contains("T1"));
+    // Just after the first join, where the clip that follows it is on top. After the second cut
+    // the track is silent, so its marker goes well before the end of the clip.
+    assert!(
+        xmp.contains("<xmpDM:startTime>811</xmpDM:startTime>"),
+        "{xmp}"
+    );
+    assert!(
+        xmp.contains("<xmpDM:startTime>889</xmpDM:startTime>"),
+        "{xmp}"
+    );
+    assert_eq!(xmp.matches("Um (T0, T1) cut: gap 2.0 s").count(), 2);
+    assert!(!xmp.contains("(T1)"));
     let wav = std::fs::read(dir.path().join("voice 1 - cut.wav")).unwrap();
     assert!(wav.windows(8).any(|w| w == b"Um (T1) "));
     assert!(!dir.path().join("voice 0.xmp").exists());

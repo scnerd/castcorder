@@ -141,32 +141,42 @@ impl Plan {
     /// The plan's own markers, then the ones that say what `find` did, by the time and the track
     /// they are about.
     fn marks(&self, found: &Report, cuts: &CutList, rate: u32) -> Vec<Mark> {
+        let inside = |at: i64| {
+            let mut cuts = cuts.as_slice().iter();
+            cuts.any(|c| (c.cut_out..c.cut_in).contains(&at))
+        };
         let own = self.markers.iter().map(|m| Mark {
             at: samples(m.at, rate),
+            or: None,
             track: None,
             name: m.name.clone(),
         });
         let made = found.proposed.iter().filter(|_| self.mark_cuts);
-        let made = made.map(|p| Mark {
-            // The last moment before the cut that is sure to be kept.
-            at: samples(p.cut.cut_out, rate) - samples(p.cut.fade, rate) / 2 - 1,
-            track: p.speaker.clone(),
-            name: p.explain(),
+        let made = made.map(|p| {
+            let half = samples(p.cut.fade, rate) / 2 + 1;
+            let last = samples(p.cut.cut_out, rate) - half;
+            let earlier = last - i64::from(rate) / 2;
+            Mark {
+                // Audition writes the name to the right of the marker and draws the later clip on
+                // top, so a marker before the join would have its name covered.
+                at: samples(p.cut.cut_in, rate) + half,
+                or: Some(if inside(earlier) { last } else { earlier }),
+                track: p.speaker.clone(),
+                name: p.explain(),
+            }
         });
         let left = found.dropped.iter().filter(|d| {
             self.mark_left && d.kind == Kind::Um && !matches!(d.reason, Reason::NotHeard)
         });
         let left = left.map(|d| Mark {
             at: samples(d.start, rate),
+            or: None,
             track: d.speaker.clone(),
             name: d.explain(),
         });
         // Inside a cut there is nothing to put a marker on.
-        let kept = |mark: &Mark| {
-            let mut cuts = cuts.as_slice().iter();
-            !cuts.any(|c| (c.cut_out..c.cut_in).contains(&mark.at))
-        };
-        own.chain(made).chain(left.filter(kept)).collect()
+        let left = left.filter(|mark| !inside(mark.at));
+        own.chain(made).chain(left).collect()
     }
 }
 
@@ -231,6 +241,9 @@ impl Dropped {
 struct Proposed {
     kind: Kind,
     speaker: Option<String>,
+    /// Others whose ums it takes out as well.
+    #[serde(default)]
+    also: Vec<String>,
     #[serde(flatten)]
     cut: PlanCut,
     /// From what is said before to what is said after, as recorded and with this one cut made.
@@ -244,6 +257,10 @@ struct Proposed {
 
 impl Proposed {
     fn explain(&self) -> String {
+        let who: Vec<&str> = (self.speaker.iter().chain(&self.also))
+            .map(String::as_str)
+            .collect();
+        let who = who.join(", ");
         let check = if self.takes_sound {
             " (check: takes out a sound)"
         } else if self.kind == Kind::Um && self.confidence <= DOUBTFUL {
@@ -253,7 +270,7 @@ impl Proposed {
         };
         format!(
             "{} cut: gap {:.1} s to {:.1} s{check}",
-            name(self.kind, self.speaker.as_deref()),
+            name(self.kind, (!who.is_empty()).then_some(&who)),
             self.gap_before,
             self.gap_after
         )
@@ -497,6 +514,7 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
         .map(|p| Proposed {
             kind: p.kind,
             speaker: p.speaker,
+            also: p.also,
             cut: PlanCut {
                 cut_out: seconds(p.cut.cut_out),
                 cut_in: seconds(p.cut.cut_in),

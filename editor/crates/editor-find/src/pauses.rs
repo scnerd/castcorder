@@ -83,9 +83,16 @@ impl Room {
                 joined.cleanliness = joined.cleanliness.min(other.cleanliness);
             }
             self.doubt(&mut joined);
+            let gone = Span::new(cut.cut_out, cut.cut_in);
+            let ums = (found.proposals.iter().filter(here).map(|p| &p.speaker))
+                .chain((found.dropped.iter().filter(|d| d.at.overlaps(gone))).map(|d| &d.speaker));
+            for speaker in ums.flatten() {
+                if joined.speaker.as_ref() != Some(speaker) && !joined.also.contains(speaker) {
+                    joined.also.push(speaker.clone());
+                }
+            }
             found.proposals.retain(|p| p.gap != gap);
             found.proposals.push(joined);
-            let gone = Span::new(cut.cut_out, cut.cut_in);
             found.dropped.retain(|d| !d.at.overlaps(gone));
         }
     }
@@ -141,6 +148,7 @@ impl Room {
                 kind: Kind::Pause,
                 speaker: None,
                 gap,
+                also: Vec::new(),
                 takes_sound: false,
                 confidence: 1.0,
                 // An um has quiet on either side; here one stretch is both.

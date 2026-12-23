@@ -63,6 +63,11 @@ For a WAV we write `cue ` and `LIST adtl` chunks, which is the common way; not s
 
 - `file` has a `mediaHandler` and `importerPrivateSettings` that depend on the format, so a copy of a
   recording keeps its format. Seen.
+- Audition draws a clip marker's name to the right of it, and a later clip covers it, so a marker
+  just before a join cannot be read. Seen.
+- With groups active, splitting at the playhead cuts every clip of the group there and puts the right
+  side in a new one. Dragging a clip moves its whole group, and crossfades are made where clips come
+  to overlap. The menu's Suspend Groups turns all of that off. Seen.
 - In a finished edit a clip group is nearly always one stretch between two cuts, on every track. We
   put every piece in the group its clip was in.
 

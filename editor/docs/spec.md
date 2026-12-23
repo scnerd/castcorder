@@ -85,12 +85,13 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **I4** A cut copy carries a marker for each cut, saying what was taken out and how long the gap was
   and is. Markers for what was found and left alone say why. Both can be turned off.
+  A cut's marker sits just after the join, where no other clip covers its name.
 
 - **I3** Handoffs are always new files. An existing file is never overwritten.
 
 - **I5** Markers can also go into the audio, so that they follow their clip through later edits. A
-  recording is never written to: the cut copy plays WAV copies that hold the same samples and the
-  markers.
+  recording is never written to: the cut copy plays copies that hold the same samples. For a FLAC
+  the markers are in an `.xmp` file beside the copy, as Audition has them; for a WAV, inside it.
 
 ### Finding ums
 

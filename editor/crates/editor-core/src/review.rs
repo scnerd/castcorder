@@ -37,6 +37,8 @@ pub struct Proposal {
     pub kind: Kind,
     /// Who is speaking, or `None` if nobody is.
     pub speaker: Option<String>,
+    /// Others whose ums it takes out as well.
+    pub also: Vec<String>,
     /// From the end of what is said before it to the start of what is said after it, by anyone.
     /// Ums, breaths and silence say nothing (Q2).
     pub gap: Span,

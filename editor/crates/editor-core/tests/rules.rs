@@ -16,6 +16,7 @@ fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
 fn proposal(cut: Cut) -> Proposal {
     Proposal {
         takes_sound: false,
+        also: vec![],
         cut,
         kind: Kind::Um,
         speaker: Some("A".into()),

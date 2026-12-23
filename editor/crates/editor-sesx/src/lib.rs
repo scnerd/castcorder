@@ -72,6 +72,8 @@ pub struct SessionTrack {
 pub struct Mark {
     /// When, in the uncut recording. It should be a moment that is kept.
     pub at: i64,
+    /// Another moment that will do, if that track plays nothing at the first.
+    pub or: Option<i64>,
     /// Whose track it is about, by the track's name.
     pub track: Option<String>,
     /// What to say.
@@ -193,20 +195,21 @@ impl Session {
     pub fn place(&self, marks: Vec<Mark>) -> Placement {
         let mut placed = Placement::default();
         for mark in marks {
-            let playing = |track: &&SessionTrack| {
+            let playing = |track: &SessionTrack, at: i64| {
                 let clips = track.clips.iter();
                 let mut speech = clips.filter(|c| c.clip.kind == ClipKind::Speech);
                 speech
-                    .find(|c| (c.clip.at.start..c.clip.at.end).contains(&mark.at))
-                    .cloned()
+                    .find(|c| (c.clip.at.start..c.clip.at.end).contains(&at))
+                    .map(|c| (c.clone(), at))
             };
             let own = |t: &&SessionTrack| Some(&t.name) == mark.track.as_ref();
+            let times = || [Some(mark.at), mark.or].into_iter().flatten();
             let on = (self.tracks.iter().filter(own))
                 .chain(&self.tracks)
-                .find_map(|t| playing(&t));
+                .find_map(|t| times().find_map(|at| playing(t, at)));
             match on {
-                Some(on) => {
-                    let at = on.clip.source_start + mark.at - on.clip.at.start;
+                Some((on, at)) => {
+                    let at = on.clip.source_start + at - on.clip.at.start;
                     placed
                         .in_files
                         .entry(on.file)
