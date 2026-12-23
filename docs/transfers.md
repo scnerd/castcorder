@@ -137,8 +137,8 @@ Only these stop or delay a transfer. A new one needs a version bump (see above).
 3. **The host refuses an item.** A device kicked from the room, a call the device was never in,
    an absurd size, a track that cannot fit the disk, a device over its offer bound: the item
    stays on the device.
-4. **FLAC copy grace.** A guest's audio track (not from a phone's browser) waits up to 15 s for its FLAC copy before its
-   WAV is offered; the copy supersedes the WAV whenever it is ready (T11).
+4. **FLAC copy grace.** A guest's audio track (not from a phone's browser) waits up to 15 s for its FLAC
+   copy before its WAV is offered, and the device's video waits with it (audio goes first); the copy supersedes the WAV whenever it is ready (T11).
 
 - Source: David ("with current exceptions, like not transferring while recording",
   2026-12-17); cast-btf; the security review (offer limits).

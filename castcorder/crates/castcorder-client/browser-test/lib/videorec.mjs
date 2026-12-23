@@ -111,7 +111,9 @@ export async function videoRecChecks(A, B) {
   await A.click('#take-stop');
   await waitFor(async () => (await text(A, '#take-status')).startsWith('idle'), 'take 3 stopped', 10000);
 
-  const expected = { A: { audio: 3, video: 6 }, B: { audio: 3, video: chromium ? 0 : 3 } };
+  // Firefox records float: B sends a 24-bit FLAC copy first and the WAV too
+  // (A is on the host's machine and does not).
+  const expected = { A: { audio: 3, video: 6 }, B: { audio: chromium ? 3 : 4, video: chromium ? 0 : 3 } };
   const total = 3 + expected.A.video + 3 + expected.B.video;
   const manifest = () => {
     const m = join(TAKE3, 'manifest.jsonl');
