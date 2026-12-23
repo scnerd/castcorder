@@ -448,7 +448,30 @@ fn q3_a_cut_that_may_take_out_a_word_is_not_sure_of_itself() {
     let found = room.everything(&[], &CURVE, &STYLE).proposals;
     let cut = found[0].cut;
     let takes_it = Span::new(cut.cut_out, cut.cut_in).overlaps(Span::new(at(3.9), at(4.3)));
-    assert!(takes_it && found[0].confidence <= DOUBTFUL);
+    assert!(takes_it && found[0].takes_sound && found[0].confidence <= DOUBTFUL);
     let plain = find(&[speaker("Ann", 1.0, 10.0, &UM)]);
     assert!(plain[0].confidence > DOUBTFUL);
+}
+
+#[test]
+fn q1_ums_too_close_for_a_cut_each_go_together() {
+    // One long pause with an um from each, and breaths that leave no room for two cuts.
+    let ann = [
+        ("so", 1.0, 2.0),
+        ("~", 4.0, 4.6),
+        ("um", 4.8, 5.2),
+        ("yes", 8.0, 9.0),
+    ];
+    let ben = [("um", 5.4, 5.8), ("~", 6.0, 6.6), ("right", 10.0, 11.0)];
+    let room = listen(&[
+        speaker("Ann", 1.0, 20.0, &ann),
+        speaker("Ben", 1.0, 20.0, &ben),
+    ]);
+    let found = room.everything(&[], &CURVE, &STYLE);
+    let [only] = &found.proposals[..] else {
+        panic!("{found:?}")
+    };
+    assert!(only.cut.cut_out < at(4.8) && only.cut.cut_in > at(5.8));
+    assert!(left(only) < 1.55, "{}", left(only));
+    assert!(found.dropped.iter().all(|d| d.kind != Kind::Um));
 }

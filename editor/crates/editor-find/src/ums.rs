@@ -110,6 +110,7 @@ impl Room {
                             kind: Kind::Um,
                             speaker: Some(speaker.name.clone()),
                             gap: self.gap_around(um),
+                            takes_sound: false,
                             confidence: word.confidence,
                             cleanliness: cleanliness(quiet as f64 / f64::from(self.rate)),
                         },

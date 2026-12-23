@@ -237,13 +237,17 @@ struct Proposed {
     gap_before: f64,
     gap_after: f64,
     confidence: f32,
+    #[serde(default)]
+    takes_sound: bool,
     cleanliness: f32,
 }
 
 impl Proposed {
     fn explain(&self) -> String {
-        let check = if self.confidence <= DOUBTFUL {
+        let check = if self.takes_sound {
             " (check: takes out a sound)"
+        } else if self.kind == Kind::Um && self.confidence <= DOUBTFUL {
+            " (check: may not be an um)"
         } else {
             ""
         };
@@ -501,6 +505,7 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
             gap_before: seconds(p.gap.len()),
             gap_after: seconds(p.gap.len() - p.cut.removed()),
             confidence: p.confidence,
+            takes_sound: p.takes_sound,
             cleanliness: p.cleanliness,
         })
         .collect();

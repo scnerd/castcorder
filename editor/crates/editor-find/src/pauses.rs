@@ -35,10 +35,59 @@ impl Room {
         let pauses = self.pauses(&found.proposals, music, curve, style);
         found.proposals.extend(pauses.proposals);
         found.dropped.extend(pauses.dropped);
+        self.join_ums(&mut found, music, curve, style);
         found
             .proposals
             .sort_by(|a, b| b.cleanliness.total_cmp(&a.cleanliness));
         found
+    }
+
+    /// Where a pause with several ums is still long, or one of them was not cut, tries one cut that takes them all out.
+    fn join_ums(&self, found: &mut Found, music: &[Span], curve: &PauseCurve, style: &JoinStyle) {
+        for gap in self.gaps() {
+            let here = |p: &&Proposal| p.gap == gap;
+            let removed: i64 = (found.proposals.iter().filter(here))
+                .map(|p| p.cut.removed())
+                .sum();
+            let left = self.seconds(gap.len() - removed);
+            let mut pause = self.pause(gap);
+            let mut dropped = found.dropped.iter().filter(|d| d.kind == Kind::Um);
+            let one_stays = dropped.any(|d| d.at.overlaps(gap));
+            if (curve.target(left) >= left && !one_stays)
+                || pause.kept.len() < 2
+                || music.iter().any(|m| m.overlaps(gap))
+            {
+                continue;
+            }
+            let ums = std::mem::take(&mut pause.kept);
+            pause.gone = ums
+                .into_iter()
+                .reduce(|a, b| Span::new(a.start.min(b.start), a.end.max(b.end)));
+            let Some(cut) = propose_pause(&pause, curve, style, self.rate) else {
+                continue;
+            };
+            // Only instead of an um's own cut: an um that could not be cut is no reason for one.
+            let um = found.proposals.iter().filter(here);
+            let Some(um) = um
+                .filter(|p| p.kind == Kind::Um)
+                .min_by_key(|p| p.cut.cut_out)
+            else {
+                continue;
+            };
+            if cut.removed() < removed {
+                continue;
+            }
+            let mut joined = Proposal { cut, ..um.clone() };
+            for other in found.proposals.iter().filter(here) {
+                joined.confidence = joined.confidence.min(other.confidence);
+                joined.cleanliness = joined.cleanliness.min(other.cleanliness);
+            }
+            self.doubt(&mut joined);
+            found.proposals.retain(|p| p.gap != gap);
+            found.proposals.push(joined);
+            let gone = Span::new(cut.cut_out, cut.cut_in);
+            found.dropped.retain(|d| !d.at.overlaps(gone));
+        }
     }
 
     /// Proposes a cut in every pause that lasts longer than the show likes (Q1), counting what the
@@ -92,6 +141,7 @@ impl Room {
                 kind: Kind::Pause,
                 speaker: None,
                 gap,
+                takes_sound: false,
                 confidence: 1.0,
                 // An um has quiet on either side; here one stretch is both.
                 cleanliness: cleanliness(self.seconds(tighter) / 2.0),
@@ -125,6 +175,7 @@ impl Room {
         let removed = Span::new(proposal.cut.cut_out, proposal.cut.cut_in);
         let mut unsure = self.heard.iter().flat_map(|h| &h.unsure);
         if unsure.any(|sound| sound.overlaps(removed)) {
+            proposal.takes_sound = true;
             proposal.confidence = proposal.confidence.min(DOUBTFUL);
         }
     }

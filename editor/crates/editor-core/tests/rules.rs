@@ -15,6 +15,7 @@ fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
 
 fn proposal(cut: Cut) -> Proposal {
     Proposal {
+        takes_sound: false,
         cut,
         kind: Kind::Um,
         speaker: Some("A".into()),
@@ -536,7 +537,7 @@ fn j4_an_edge_fades_in_silence_and_not_in_a_breath() {
         extend: 0.5,
         fade: 0.25,
     };
-    let tail = |sounds: &[(i64, i64)]| {
+    let edge = |sounds: &[(i64, i64)]| {
         let recording = Recording {
             length: 1_000_000,
             sounds: (sounds.iter())
@@ -544,11 +545,21 @@ fn j4_an_edge_fades_in_silence_and_not_in_a_breath() {
                 .collect(),
         };
         let soft = soften(&[clip], &[&recording], &CutList::default(), &style, 1000);
-        soft[0].at.end - 6000
+        (soft[0].at.end - 6000, soft[0].fades.fade_out)
     };
+    let tail = |sounds: &[(i64, i64)]| edge(sounds).0;
     assert_eq!(tail(&[]), 500);
     assert_eq!(tail(&[(50, 200)]), 500, "over before the fade");
     assert_eq!(tail(&[(400, 700)]), 400, "stops short of it");
     assert_eq!(tail(&[(50, 600)]), 850, "waits for it to end");
     assert_eq!(tail(&[(0, 5000)]), 500, "there is no silence");
+    // Silence, but nowhere enough for the whole fade.
+    let short = [(0, 200), (350, 700), (750, 5000)];
+    assert_eq!(
+        edge(&short),
+        (350, 150),
+        "a shorter fade in the longest one"
+    );
+    let shorter = [(0, 400), (440, 5000)];
+    assert_eq!(edge(&shorter), (500, 250), "too short to be of use");
 }

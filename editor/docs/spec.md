@@ -54,7 +54,7 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **J4** Clips can be made to start a little earlier and end a little later, with the outermost part
   faded, so that no edge is abrupt. How much is show style, and none by default. What a clip already
   played keeps its level. The fade falls in silence where there is any within reach: an edge stops
-  short of a breath or a bump, or goes on until it is over. An edge also stops halfway to the next
+  short of a breath or a bump, or goes on until it is over, and the fade is shorter where the silence is. An edge also stops halfway to the next
   clip on its track, at the ends of its file, and short of a cut, so nothing that was cut comes
   back. Joins and music are left as they are.
 
@@ -63,8 +63,8 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **Q1** A pause is a stretch in which nobody on any track says anything. One longer than the show
   likes is shortened with a single cut, never past what the **pause curve** asks for. Breaths in it
   stay or go whole. A pause with music under it is left alone. So is one that an um is cut from:
-  that cut is made wide
-  enough to shorten it, or gets a second one beside it. Once the um is rejected, its
+  that cut is made wide enough to shorten it, gets a second one beside it, or is joined with those of other ums in
+  the same pause. Once the um is rejected, its
   pause is looked at like any other.
 
 - **Q2** The **gap** around a cut runs from the end of what is said before it to the start of what is
@@ -72,7 +72,8 @@ Rules carry an id so tests can name them. Never reuse an id.
   recorded and as cut, and follows the edges as they are dragged.
 
 - **Q3** A cut that takes out a sound which may have been a word is never proposed with much
-  confidence, and its marker says to check it.
+  confidence, and its marker says to check it. The marker of an um the transcript is unsure of says
+  that instead.
 
 ### In and out
 

@@ -42,6 +42,8 @@ pub struct Proposal {
     pub gap: Span,
     /// How sure it is that this is what `kind` says, 0 to 1.
     pub confidence: f32,
+    /// Whether it takes out a sound that nobody can put a name to, which may be a word (Q3).
+    pub takes_sound: bool,
     /// How likely the join is to be inaudible, 0 to 1.
     pub cleanliness: f32,
 }
