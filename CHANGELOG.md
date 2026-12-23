@@ -10,6 +10,10 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Each take in Recordings has "Open to edit" on the host machine: it opens the take's lined-up
+  tracks, one file per microphone. A note in each call's folder ("WHICH FILES TO EDIT.txt") says
+  what its files are.
+
 - Before joining, a call link names the room it opens, also to someone new (not for a room with
   a password), and says when the host isn't online yet.
 

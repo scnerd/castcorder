@@ -639,6 +639,7 @@ fn spawn_aligner(
                     Err(e) => warn!(take, error = %e, "take not aligned"),
                 }
                 crate::stillarriving::update(take, &dir);
+                crate::whichfiles::update(dir.root());
                 // Another call's take, once all in: every track as FLAC too, beside
                 // its WAV (cast-4yhj). The open call's tracks are converted as
                 // each lands, by the convert thread (cast-5nbd).
