@@ -452,13 +452,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
         }
     };
     // What happened to the last attempt (refused, failed), in words.
-    let status = move || {
-        let c = ui.connection.get();
-        match c.as_str() {
-            "idle" | "left" => String::new(),
-            _ => format!("Last attempt: {c}"),
-        }
-    };
+    let status = move || crate::connecting::lobby(&ui.connection.get());
     // The background sync after Leave (or on a page opened to finish one).
     let sync_text = move || {
         let left = ui.sync_left.get();
@@ -827,11 +821,11 @@ fn Call(ui: Ui) -> impl IntoView {
         } else if c.starts_with("reconnecting") || c.starts_with("disconnected") {
             if local_rec() {
                 (
-                    "Lost connection to the host. Reconnecting...",
+                    crate::connecting::headline(&c),
                     "You're still recording on this computer, so nothing you say is lost. Keep this page open.",
                 )
             } else {
-                ("Lost connection to the host. Reconnecting...", "")
+                (crate::connecting::headline(&c), "")
             }
         } else {
             ("Connecting to the call...", "")

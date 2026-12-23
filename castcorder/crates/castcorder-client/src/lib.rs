@@ -34,6 +34,7 @@
 pub mod capturepath;
 pub mod chat;
 pub mod chatfmt;
+pub mod connecting;
 pub mod delivery;
 pub mod dropouts;
 pub mod incoming;

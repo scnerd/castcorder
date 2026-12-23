@@ -229,6 +229,8 @@ struct Engine {
     last_rx: f64,
     /// Failed connection attempts in a row, and the pending retry timeout.
     attempts: u32,
+    /// The last one failed because the host is not online.
+    host_off: bool,
     retry: Option<i32>,
     /// The Screen Wake Lock sentinel while one is held.
     wake: Option<JsValue>,

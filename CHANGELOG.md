@@ -43,6 +43,9 @@ moves them under the new version (docs/release.md).
 - When a late recording arrives, the aligned tracks already in the folder keep their timing
   and are left as they are, so editing can start before everyone's is in. Before, a late track
   that had started earliest moved the start of the take and rewrote all of them.
+- A guest who joins before the host has started Castcorder reads that the host isn't online yet
+  and that they will join by themselves, instead of a count of attempts. The host's rooms page
+  says when guests can't join by link because it is not online.
 - Recordings from someone who is not connected say "device offline" instead of "waiting to
   send".
 - Takes of an earlier call are aligned as each recording arrives, as in the open call, instead
