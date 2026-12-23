@@ -121,6 +121,7 @@ import { hostOffChecks } from './lib/hostoff.mjs';
 import { newCallChecks } from './lib/newcall.mjs';
 import { spillChecks } from './lib/spill.mjs';
 import { endCallChecks } from './lib/endcall.mjs';
+import { markChecks } from './lib/marks.mjs';
 import { silentMicChecks } from './lib/silentmic.mjs';
 import { formsChecks } from './lib/forms.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
@@ -422,6 +423,7 @@ try {
   if (FULL && want('newcall')) await section(newCallChecks);
   if (MODE === 'chromium' && want('spill')) await section(spillChecks);
   if (FULL && want('endcall')) await section(endCallChecks);
+  if (FULL && want('marks')) await section(markChecks);
   if (FULL && want('silentmic')) await section(silentMicChecks);
   if (FULL && want('forms')) await section(formsChecks);
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);

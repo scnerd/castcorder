@@ -29,6 +29,24 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// POST to the host machine's page (plain HTTP on localhost).
+fn page_post(addr: std::net::SocketAddr, path: &str, body: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    write!(
+        s,
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    let code = out[9..12].parse().unwrap();
+    let body = out.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    (code, body.to_string())
+}
+
 /// The guest's control channel.
 pub struct End(pub Shared);
 
@@ -65,6 +83,18 @@ impl Part {
         cert: Option<&castcorder_link::DeviceCert>,
         name: &str,
     ) -> Part {
+        Self::offer(host, secret, cert, name, false)
+    }
+
+    /// `at_host`: through the page on the host machine, whose people are
+    /// producers, else through the LAN listener.
+    fn offer(
+        host: &Running,
+        secret: &[u8; 32],
+        cert: Option<&castcorder_link::DeviceCert>,
+        name: &str,
+        at_host: bool,
+    ) -> Part {
         let socket = UdpDatagramSocket::bind_loopback().unwrap();
         let (mut guest, offer) = TestGuest::new(socket, SystemClock::new());
         let proof = identity::sign_offer(secret, host.host_id(), None, now_ms(), &offer);
@@ -79,13 +109,12 @@ impl Part {
         if let Some(c) = cert {
             body["cert"] = serde_json::from_str(&castcorder_link::wire::to_json(c)).unwrap();
         }
-        let (code, answer) = lan_post(
-            &host.lan_links()[0],
-            &format!("/offer?name={name}&room=show"),
-            "application/json",
-            &body.to_string(),
-        )
-        .unwrap();
+        let (path, body) = (format!("/offer?name={name}&room=show"), body.to_string());
+        let (code, answer) = if at_host {
+            page_post(host.http_addr(), &path, &body)
+        } else {
+            lan_post(&host.lan_links()[0], &path, "application/json", &body).unwrap()
+        };
         assert_eq!(code, 200, "{answer}");
         let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
         guest.accept_answer(answer["sdp"].as_str().unwrap());
@@ -111,7 +140,16 @@ impl Part {
         cert: Option<&castcorder_link::DeviceCert>,
         name: &str,
     ) -> Part {
-        let mut p = Part::connect(host, secret, cert, name);
+        Part::connect(host, secret, cert, name).joined(name)
+    }
+
+    /// Join at the host machine, as a producer.
+    pub fn join_at_host(host: &Running, secret: &[u8; 32], name: &str) -> Part {
+        Self::offer(host, secret, None, name, true).joined(name)
+    }
+
+    fn joined(mut self, name: &str) -> Part {
+        let p = &mut self;
         match p.call(Request::Join {
             display_name: name.into(),
             protocol_version: PROTOCOL_VERSION,
@@ -119,7 +157,7 @@ impl Part {
             Response::Joined { participant } => p.id = participant,
             other => panic!("not joined: {other:?}"),
         }
-        p
+        self
     }
 
     pub fn step(&mut self) {

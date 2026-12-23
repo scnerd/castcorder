@@ -70,6 +70,10 @@ _Avoid_: Invite, join URL, room link
 One start-to-stop recording span within a call. A call can have many takes.
 _Avoid_: Recording, clip, segment
 
+**Mark**:
+A moment a producer points out during a take, for the edit, with or without a name (retake, good bit, cut). It becomes a marker in the files an editor opens.
+_Avoid_: Bookmark, flag, tag
+
 **Track**:
 One participant's recording of a single source for one take (e.g. Alice's microphone for take 2). A track's audio is exactly what the device delivered: no echo cancellation, noise suppression, gain, or alignment is ever applied to it.
 _Avoid_: File, stem, recording

@@ -31,7 +31,7 @@ use gst::prelude::*;
 mod live;
 mod playback;
 
-pub use live::{LiveOptions, LiveOpus, OpusPacket, raise_current_thread_priority};
+pub use live::{LiveOptions, LiveOpus, OpusPacket, TopPeak, raise_current_thread_priority};
 pub use playback::Playback;
 
 /// Device class of audio inputs in GStreamer's device monitor.

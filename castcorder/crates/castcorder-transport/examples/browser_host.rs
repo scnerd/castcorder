@@ -239,7 +239,9 @@ impl Call {
                     | Request::Invite(_)
                     | Request::OfferContact { .. }
                     | Request::ChangeSource { .. }
-                    | Request::Chat { .. } => Response::Error {
+                    | Request::Chat { .. }
+                    | Request::Mark
+                    | Request::EditMark { .. } => Response::Error {
                         kind: ErrorKind::NotAllowed,
                         message: "one call only in this example".into(),
                     },

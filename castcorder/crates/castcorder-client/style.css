@@ -371,6 +371,16 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
 .dialog.leave-ask { left: auto; right: 0; bottom: 60px; transform: none; width: 300px; gap: 10px; }
 .leave-ask .btn { justify-content: center; text-align: center; }
 .home-stop-take { height: auto; padding: 8px 14px; font-size: 14px; }
+.dialog.mark-sheet { width: 300px; gap: 10px; }
+.mark-names { display: flex; gap: 6px; }
+.mark-names .btn { flex: 1; justify-content: center; gap: 6px; padding: 0 6px; white-space: nowrap; }
+kbd { font: inherit; font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+.dock-label kbd { margin-left: 5px; }
+.marks-head { margin: 16px 0 0; font-size: 14px; }
+.mark-row { display: flex; align-items: center; gap: 8px; }
+.mark-row .mark-at { flex: none; min-width: 84px; font-variant-numeric: tabular-nums; }
+.mark-row input { flex: 1; min-width: 0; margin: 0; }
+.mark-row .btn { margin: 0; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dialog-head h2 { margin: 0; font-size: 16px; }
 .dialog select { width: 100%; }
@@ -423,9 +433,12 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
   .dock-item.phone-only { display: flex; }
   .dock-item.desk-only { display: contents; }
   .dock-item.desk-only > .dock-btn, .dock-item.desk-only > .dock-label { display: none; }
-  .dock-center { gap: 6px; }
+  /* Its items share rows with Leave: a producer's dock is two rows, not three. */
+  .dock { gap: 6px; }
+  .dock-center { display: contents; }
   .dock-btn { width: 56px; height: 44px; }
   .take-btn + .dock-label { display: none; }
+  kbd { display: none; }
   .dock-side.end { width: auto; }
   #leave { flex-direction: column; min-height: 0; height: auto; padding: 4px 8px; gap: 2px; font-size: 12px;
     border-color: var(--rec); color: var(--rec-text); }
@@ -440,6 +453,9 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
   /* The Devices dialog fits the viewport, not its dock button (cast-lg7). */
   .dialog, .dialog.leave-ask { position: fixed; left: 12px; right: 12px; bottom: 84px; transform: none; width: auto;
     max-width: none; box-sizing: border-box; }
+  /* Over the dock, not on it: Stop take stays in reach. */
+  .mark-item { position: static; }
+  .dialog.mark-sheet { position: absolute; bottom: calc(100% + 8px); left: 12px; right: 12px; width: auto; }
 }
 
 /* Call link (lobby and top bar) */

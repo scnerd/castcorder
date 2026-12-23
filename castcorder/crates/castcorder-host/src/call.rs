@@ -12,7 +12,6 @@ use std::time::Duration;
 use castcorder_core::clocksync::HostTimeline;
 use castcorder_core::diskspace;
 use castcorder_core::library::{CallSet, Library, Puller};
-use castcorder_core::micsound::Hearing;
 use castcorder_core::safety::{self, SafetyRecorder, SafetyWriter};
 use castcorder_port_clock::{Clock, SystemClock};
 use castcorder_port_disk::FsStorage;
@@ -26,6 +25,7 @@ use castcorder_protocol::{
 use std::path::PathBuf;
 
 mod link;
+mod marks;
 mod offer;
 mod routing;
 #[cfg(test)]
@@ -303,10 +303,10 @@ pub enum Command {
         /// Where it stands.
         state: SourceState,
     },
-    /// Whether the host's own microphone gives sound now, no sound, or too
-    /// much, when that changes.
+    /// How the host's own microphone sounds, when that changes: `Recording`
+    /// (fine), `Silent`, `Clipping` or `Spill`.
     #[cfg_attr(not(feature = "native-capture"), allow(dead_code))]
-    NativeSound(Hearing),
+    NativeSound(SourceState),
     /// End the call's thread (after `Shutdown`): the host and its sockets
     /// are dropped.
     Stop,
@@ -513,7 +513,7 @@ pub struct Call<C: Clock = SystemClock> {
     recorders_dirty: bool,
     /// How the host's own microphone sounds, and the take its track records
     /// in now (`None`: none, or it was lost).
-    native_sound: Hearing,
+    native_sound: SourceState,
     native_records: Option<TakeId>,
     /// When the recorders are next checked anyway (roles change too).
     recorders_due_us: i64,
@@ -538,6 +538,8 @@ pub struct Call<C: Clock = SystemClock> {
     transcript: Vec<castcorder_protocol::TranscriptLine>,
     /// The open call's chat.
     chat: crate::chat::Chat,
+    /// The producers' marks in the open call's takes.
+    marks: marks::CallMarks,
 }
 
 /// How often the library volume's free space is read (host timeline, us).
@@ -758,7 +760,7 @@ impl<C: Clock + Clone> Call<C> {
             recorders: Default::default(),
             recorders_sent: BTreeMap::new(),
             recorders_dirty: false,
-            native_sound: Hearing::Fine,
+            native_sound: SourceState::Recording,
             native_records: None,
             recorders_due_us: 0,
             sources: BTreeMap::new(),
@@ -770,6 +772,7 @@ impl<C: Clock + Clone> Call<C> {
             transcripts: None,
             transcript: Vec::new(),
             chat: crate::chat::Chat::default(),
+            marks: marks::CallMarks::default(),
         };
         call.save_room();
         call
@@ -1058,8 +1061,7 @@ impl<C: Clock + Clone> Call<C> {
         };
         self.native_records = (state == SourceState::Recording).then_some(take);
         let state = match (state, self.native_sound) {
-            (SourceState::Recording, Hearing::Silent) => SourceState::Silent,
-            (SourceState::Recording, Hearing::Loud) => SourceState::Clipping,
+            (SourceState::Recording, sounds) => sounds,
             (s, _) => s,
         };
         let ack = SourceAck {
@@ -1864,6 +1866,8 @@ impl<C: Clock + Clone> Call<C> {
         if producers.is_empty() {
             return;
         }
+        // (Whoever became a producer is sent the marks so far.)
+        self.publish_marks();
         let state = self.tracks_state();
         let folder = self.call_dir.as_ref().map(|d| {
             std::path::absolute(d)
@@ -2318,6 +2322,16 @@ impl<C: Clock + Clone> Call<C> {
                         Response::Done
                     }
                     Request::Chat { nonce, text } => self.chat(id, nonce, &text),
+                    Request::Mark => match self.room.authorize(id.0, Need::Producer, "mark") {
+                        Err(message) => not_allowed(message),
+                        Ok(()) => self.drop_mark(id),
+                    },
+                    Request::EditMark { take, mark, name } => {
+                        match self.room.authorize(id.0, Need::Producer, "edit a mark") {
+                            Err(message) => not_allowed(message),
+                            Ok(()) => self.edit_mark(take, mark, name.as_deref()),
+                        }
+                    }
                 };
                 if let Some(rpc) = self.rpc.get_mut(&id) {
                     let _ = rpc.respond(rid, response);

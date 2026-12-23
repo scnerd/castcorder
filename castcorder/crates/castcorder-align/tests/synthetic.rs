@@ -434,12 +434,19 @@ fn fixture(tag: &str) -> Fixture {
 #[test]
 fn aligned_tracks_line_up_within_a_sample() {
     let fx = fixture("resample");
-    let before = hashes(&fx.take);
     let dir = FsStorage::new(&fx.take).unwrap();
     let cfg = AlignConfig {
         min_drift_span_us: 10_000_000,
         ..AlignConfig::default()
     };
+    // Marked 5 s and 6 s into the host's track; only the first got a name.
+    let mut marks = castcorder_core::marks::Marks::default();
+    for s in [5, 6] {
+        let at = s * 1_000_000;
+        marks.drop_at(&dir, H + at, at, "David").unwrap();
+    }
+    marks.edit(&dir, 1, Some("Retake")).unwrap();
+    let before = hashes(&fx.take);
     let s = align_take(&dir, &cfg).unwrap();
     assert_eq!(before, hashes(&fx.take), "raw files changed");
     assert_eq!(s.tracks.len(), 3, "{s:?}");
@@ -536,8 +543,18 @@ fn aligned_tracks_line_up_within_a_sample() {
     assert!(
         labels.contains("Take start")
             && labels.contains("gap")
+            && labels.contains("\tRetake\n")
+            && labels.contains("\tMark 2\n")
             && labels.contains("dropped 4800 frames")
     );
+    // On the aligned timeline, which starts with the earliest track.
+    let retake = s.markers.iter().find(|m| m.name == "Retake").unwrap();
+    let want = (H + 5_000_000 - s.start_host_us) as f64 / 1e6;
+    assert!(
+        (retake.start_s - want).abs() < 1e-6,
+        "{retake:?}, not {want}"
+    );
+    assert!(!labels.contains("segment"), "{labels}");
     let csv = std::fs::read_to_string(aligned.join("take01_markers.csv")).unwrap();
     let mut lines = csv.lines();
     assert_eq!(

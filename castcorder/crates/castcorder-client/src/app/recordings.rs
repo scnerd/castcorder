@@ -148,6 +148,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
                 }
             </For>
         </ul>
+        <super::marks::MarkList ui=ui/>
     }
 }
 
