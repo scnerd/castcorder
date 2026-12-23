@@ -43,9 +43,11 @@ Rules carry an id so tests can name them. Never reuse an id.
   that track gets a shorter fade; nothing stops short at full level. Where clips on a
   track already lay on top of each other, the longest one sets the fade and the others keep the
   edges they had.
+
 - **J2** A proposed fade does not cross a known audible breath. A breath is kept whole or removed
   whole. The faint end of the um itself is not a breath. A sound no transcribed word
   touches is a breath only if it is short and well under the speaker's usual level.
+
 - **J3** If there is no room for a fade the style allows, the cut is not proposed. Neither is one that would
   collide with a cleaner one. Every um left alone says why.
 
@@ -94,14 +96,14 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 Built as settings or behind a small interface, so an answer changes a value rather than a design.
 
-| Open                                          | Now                                   | Settled by                            |
-| --------------------------------------------- | ------------------------------------- | ------------------------------------- |
-| Default fade style                            | Measured from finished sessions       | Listening to the test edit            |
-| Default pause curve                           | Measured from finished sessions       | Listening to the test edit            |
-| Whether Audition draws markers in place       | It opens cut sessions and keeps them  | A look at the test edit               |
-| Whether ums pressed against a word are hidden | A setting                             | The first real fast pass              |
-| An um while someone else is talking           | Not proposed                          | Later: silence that one track instead |
-| False starts                                  | Not found yet                         | A reliable way to tell them apart     |
+| Open                                          | Now                                  | Settled by                            |
+| --------------------------------------------- | ------------------------------------ | ------------------------------------- |
+| Default fade style                            | Measured from finished sessions      | Listening to the test edit            |
+| Default pause curve                           | Measured from finished sessions      | Listening to the test edit            |
+| Whether Audition draws markers in place       | It opens cut sessions and keeps them | A look at the test edit               |
+| Whether ums pressed against a word are hidden | A setting                            | The first real fast pass              |
+| An um while someone else is talking           | Not proposed                         | Later: silence that one track instead |
+| False starts                                  | Not found yet                        | A reliable way to tell them apart     |
 
 ## Shape
 
