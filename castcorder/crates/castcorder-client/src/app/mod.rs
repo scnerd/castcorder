@@ -572,6 +572,9 @@ struct Ui {
     sync: RwSignal<String>,
     /// Background sync: items of this host still to deliver.
     sync_left: RwSignal<usize>,
+    /// Of those, how many recordings: a track with its copy, sidecar and
+    /// timing is one, a log none.
+    sync_recordings: RwSignal<usize>,
     /// Background sync: how it ended (empty while it runs or never did).
     sync_done: RwSignal<String>,
     /// Muted in the call: the live stream's microphone is off. The raw

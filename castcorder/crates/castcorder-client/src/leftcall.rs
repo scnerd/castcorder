@@ -36,34 +36,42 @@ pub fn others_line(names: &[String], rooms: bool) -> Option<String> {
     ))
 }
 
-/// "1 file", "3 files".
-pub fn files(n: usize) -> String {
-    format!("{n} file{}", if n == 1 { "" } else { "s" })
+/// "1 recording", "3 recordings".
+pub fn recordings(n: usize) -> String {
+    format!("{n} recording{}", if n == 1 { "" } else { "s" })
 }
 
 /// The lobby's line while this page sends recordings; `state` is the
-/// connection's ("connected", or empty while there is none).
+/// connection's ("connected", or empty while there is none). `left` counts
+/// recordings; 0 while only what goes with them (logs) is on its way.
 pub fn sending_line(left: usize, state: &str) -> String {
     let how = if state == "connected" {
         ""
     } else {
         " (connecting to the host)"
     };
+    if left == 0 {
+        return format!("Finishing up{how}. Keep this page open.");
+    }
     format!(
         "Sending your recordings to the host: {} left{how}. Keep this page open.",
-        files(left)
+        recordings(left)
     )
 }
 
-/// The "You left" page's count under the bar. `stays` says the files keep
+/// The "You left" page's count under the bar (`left` as in [`sending_line`],
+/// which the bar's percentage is finer than). `stays` says the files keep
 /// going without this page (the host machine's rooms page, or the app).
-pub fn sent_line(sent: usize, whole: usize, stays: bool) -> String {
+pub fn left_line(left: usize, stays: bool) -> String {
     let then = if stays {
         "You can go back to your rooms; this goes on by itself."
     } else {
         "Keep this tab open until it says done."
     };
-    format!("{sent} of {} sent. {then}", files(whole))
+    if left == 0 {
+        return format!("Finishing up. {then}");
+    }
+    format!("{} still to send. {then}", recordings(left))
 }
 
 /// Why nothing moves yet, or empty: the call left was mid-take and no file
@@ -134,14 +142,16 @@ mod tests {
     }
 
     #[test]
-    fn files_are_counted_in_plain_words() {
+    fn recordings_are_counted_in_plain_words() {
         assert_eq!(
             sending_line(1, "connected"),
-            "Sending your recordings to the host: 1 file left. Keep this page open."
+            "Sending your recordings to the host: 1 recording left. Keep this page open."
         );
-        assert!(sending_line(3, "").contains("3 files left (connecting to the host)"));
-        assert!(sent_line(0, 5, false).starts_with("0 of 5 files sent. Keep this tab open"));
-        assert!(!sent_line(0, 5, true).contains("Keep this tab open"));
+        assert!(sending_line(3, "").contains("3 recordings left (connecting to the host)"));
+        assert!(sending_line(0, "connected").starts_with("Finishing up."));
+        assert!(left_line(2, false).starts_with("2 recordings still to send. Keep this tab open"));
+        assert!(!left_line(2, true).contains("Keep this tab open"));
+        assert!(left_line(0, false).starts_with("Finishing up. Keep this tab open"));
     }
 
     #[test]

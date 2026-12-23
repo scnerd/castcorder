@@ -29,7 +29,7 @@ export async function missingChecks() {
   const away = await waitFor(async () => (await gus.getAttribute('data-state').catch(() => '')) === 'offline', 'Gus is listed', 20000).catch(() => false);
   check(away, 'the Recordings panel lists who dropped out, as offline');
   if (!away) return;
-  await waitFor(async () => (await text(P, '#sync-banner-others')).includes('Gus, 1 file, device offline'), 'the banner names Gus', 10000);
+  await waitFor(async () => (await text(P, '#sync-banner-others')).includes('Gus, 1 recording, device offline'), 'the banner names Gus', 10000);
   check((await P.locator('.take[data-take="1"] .take-line').innerText()).includes('waiting for Gus'), 'the take says whom it waits for');
 
   // The folder an editor opens says so too.

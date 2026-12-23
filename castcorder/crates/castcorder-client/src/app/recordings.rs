@@ -137,7 +137,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
                                         <li class="track" data-participant=tr.participant.clone() data-file=tr.file.clone()
                                             data-state=state_key(tr.state)>
                                             {format!("{}: {} - {}", tr.participant,
-                                                if !tr.file.is_empty() { tr.file.clone() } else if tr.state == TrackState::Offline { "(nothing sent yet)".to_string() } else { "(being recorded)".to_string() },
+                                                if !tr.file.is_empty() { tr.file.clone() } else if tr.state == TrackState::Recording { "(being recorded)".to_string() } else { "(nothing sent yet)".to_string() },
                                                 track_state_label(tr.state))}
                                         </li>
                                     }).collect_view()}

@@ -1813,16 +1813,19 @@ impl<C: Clock + Clone> Call<C> {
                     continue;
                 }
             };
-            // Not connected and nothing offered. A connected device that has
-            // offered nothing yet is just finishing its file.
-            let missing: Vec<String> = expected
+            // Nothing offered: a connected device is finishing its file
+            // (or making its copy), another is gone with it.
+            let (finishing, missing): (Vec<_>, Vec<_>) = expected
                 .missing(&entries)
                 .into_iter()
                 // While the take records, who dropped out is said as such,
                 // and may well be back before it stops.
-                .filter(|m| recording_take != Some(take) && !connected.contains(&m.device))
-                .map(|m| m.name)
-                .collect();
+                .filter(|_| recording_take != Some(take))
+                .partition(|m| connected.contains(&m.device));
+            let names = |v: Vec<castcorder_core::expected::Missing>| -> Vec<String> {
+                v.into_iter().map(|m| m.name).collect()
+            };
+            let (finishing, missing) = (names(finishing), names(missing));
             let recording: &[String] = if recording_take == Some(take) {
                 &who
             } else {
@@ -1843,6 +1846,7 @@ impl<C: Clock + Clone> Call<C> {
                     recording,
                     connected: &connected,
                     missing: &missing,
+                    finishing: &finishing,
                 },
                 length_s,
             ));
