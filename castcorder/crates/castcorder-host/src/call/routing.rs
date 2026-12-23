@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use castcorder_core::expected::Expected;
@@ -438,6 +439,8 @@ impl<C: Clock + Clone> Call<C> {
     }
 
     fn reset_call_state(&mut self) {
+        // What the align thread still renders is another call's from here.
+        self.call_epoch.fetch_add(1, Ordering::SeqCst);
         if let Ok(mut a) = self.aligned.lock() {
             a.clear();
         }
@@ -472,8 +475,8 @@ impl<C: Clock + Clone> Call<C> {
         self.open_call(&id)
     }
 
-    /// Open call `id` of the loaded room: everyone in moves into it (their
-    /// syncing is idle: checked by the caller).
+    /// Open call `id` of the loaded room: everyone in moves into it, and what
+    /// they still deliver goes on into the call it was recorded in.
     fn open_call(&mut self, id: &str) -> Result<(), String> {
         let room_dir = self.rooms.room_dir(&self.room_name);
         let call_dir = room_dir.join(id);
@@ -486,6 +489,14 @@ impl<C: Clock + Clone> Call<C> {
             None => Library::open(&root, id, SyncConfig::default())
                 .map_err(|e| format!("open call {id}: {e}"))?,
         };
+        // Everyone's transfers go on, filed into the call they were recorded
+        // in: which call is open now does not matter (docs/transfers.md T12).
+        if let Some(old) = &self.call_id {
+            let key = format!("{}/{old}", self.room_name);
+            for p in self.pullers.values_mut() {
+                p.moved(&key, id);
+            }
+        }
         self.park_open();
         if rooms::read_meta(&call_dir).is_none()
             && let Err(e) = rooms::touch(&call_dir, self.rooms.now_ms())
@@ -500,12 +511,6 @@ impl<C: Clock + Clone> Call<C> {
             &self.rooms.host_device,
             self.keep_wav_for(&self.room_name.clone()),
         );
-        let moving: Vec<GuestId> = self.pullers.keys().copied().collect();
-        for g in &moving {
-            self.drop_puller(*g);
-        }
-        // No puller is left to file into another call (and this one may
-        // have been among them); sync-only connections may still be.
         self.forget_elsewhere();
         self.library = Some(library);
         self.last_take = takes.last().copied().unwrap_or(0);
@@ -518,17 +523,19 @@ impl<C: Clock + Clone> Call<C> {
             safety::DEFAULT_CAPACITY,
         );
         self.reset_call_state();
-        for g in moving {
-            if let (Some(ch), Some(name)) = (self.data.get(&g), self.names.get(&g)) {
-                self.pullers
-                    .insert(g, Puller::new(id, name.clone(), ch.clone()));
-            }
-        }
         self.touch_call();
         info!(room = %self.room_name, call = %id, takes = self.last_take, "call open");
         self.align_recovered(recovered.iter().map(|r| r.take).collect::<Vec<TakeId>>());
         let everyone: Vec<GuestId> = self.rpc.keys().copied().collect();
         self.send_call(&everyone);
+        // Each page dropped the last call's transcript and chat: this one's.
+        // (Whoever is only joining is sent them once in.)
+        for g in everyone {
+            if self.room.joined_person(g.0).is_some() {
+                self.send_transcript(g);
+                self.send_chat(g);
+            }
+        }
         self.broadcast();
         Ok(())
     }
@@ -538,9 +545,6 @@ impl<C: Clock + Clone> Call<C> {
     pub(super) fn switch_call(&mut self, target: Option<String>) -> Result<String, String> {
         if let TakeStatus::Recording { take, .. } = self.status {
             return Err(format!("stop take {} first", take.0));
-        }
-        if self.pullers.values().any(|p| !p.is_idle()) {
-            return Err("wait until every device has synced its recordings".into());
         }
         if !self.local_busy.is_empty() {
             return Err("the host microphone is still finishing the last take".into());

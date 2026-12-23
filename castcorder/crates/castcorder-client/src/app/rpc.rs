@@ -249,6 +249,12 @@ pub(super) fn pump_rpc(ui: Ui) {
                 e.producer_requests.push((id, debug));
                 continue;
             };
+            if !debug {
+                ui.refused.set(match &r {
+                    Response::Error { message, .. } => Some(message.clone()),
+                    _ => None,
+                });
+            }
             let text = match r {
                 Response::TakeStartedAt { take, host_us }
                 | Response::TakeStoppedAt { take, host_us } => {
@@ -345,7 +351,10 @@ pub(super) fn pump_rpc(ui: Ui) {
                     // recorded in.
                     let scope = format!("{}/{}/{}", e.ctx.host_scope, c.room, c.call);
                     if e.ctx.call != scope {
-                        // Another call: another chat (the host sends its own next).
+                        // Another call: another chat and transcript (the host
+                        // sends its own next).
+                        ui.transcript.set(Vec::new());
+                        ui.transcript_drafts.set(Vec::new());
                         ui.chat.set(Vec::new());
                         ui.chat_unread.set(0);
                         ui.chat_toast.set(None);

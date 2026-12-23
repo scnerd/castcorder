@@ -549,7 +549,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     </div>
                     <div class="field">
                         <label for="name">"Your name"</label>
-                        <input id="name" placeholder="How others will see you" autocomplete="name" prop:value=move || ui.name.get()
+                        <input id="name" maxlength="32" placeholder="How others will see you" autocomplete="name" prop:value=move || ui.name.get()
                             on:input=move |ev| ui.name.set(event_target_value(&ev)) on:keydown=join_on_enter />
                     </div>
                     <div class="field" hidden=move || !show_password()>
@@ -1021,6 +1021,11 @@ fn Call(ui: Ui) -> impl IntoView {
                             <span><strong>{head}</strong>{more}</span>
                             <button id="dropouts-dismiss" class="btn" on:click=move |_| gone_dismissed.set(gone.get_untracked())>"Dismiss"</button></div>
                     })}
+                    {move || ui.refused.get().map(|why| view! {
+                        <div id="refused" class="banner" role="alert"><Icon name="alert" small=true/>
+                            <span><strong>"That did not happen: "</strong>{why}"."</span>
+                            <button id="refused-dismiss" class="btn" on:click=move |_| ui.refused.set(None)>"Dismiss"</button></div>
+                    })}
                     {move || ui.ended_unseen.get().map(|n| {
                         let (head, more) = crate::connecting::ended_unseen(n, producer());
                         view! {
@@ -1307,6 +1312,7 @@ pub(super) fn App() -> impl IntoView {
         chat_draft: RwSignal::new(String::new()),
         chat_error: RwSignal::new(String::new()),
         producer_result: RwSignal::new(String::new()),
+        refused: RwSignal::new(None),
         debug_result: RwSignal::new(String::new()),
         // `?camera=off` joins with the camera off.
         camera: RwSignal::new(query_param("camera").as_deref() != Some("off")),

@@ -25,6 +25,14 @@ moves them under the new version (docs/release.md).
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
 
+- "Start new call" works while recordings are still being sent: they go on into the call they
+  were recorded in. Moving to another call shows that call's own chat and transcript.
+
+- Whatever the host refuses a producer is said in the call; before, the button just did nothing.
+
+- A last row of tiles that is not full sits in the middle, and on a phone your own picture no
+  longer covers the last person's level.
+
 - A microphone that gives no sound at all is said, before and during a take: to the person whose
   it is, and to producers ("No sound" on that tile, "2 of 2 recording, 1 silent").
 

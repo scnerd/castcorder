@@ -87,4 +87,5 @@ pub(super) fn leave(ui: Ui) {
     }));
     super::leave(ui);
     ui.ended_unseen.set(None);
+    ui.refused.set(None);
 }

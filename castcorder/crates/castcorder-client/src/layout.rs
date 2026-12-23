@@ -64,6 +64,20 @@ pub fn grid(n: u32, width: f64, height: f64, gap: f64) -> Grid {
     }
 }
 
+/// The first of the half columns that tile `i` (from 0) of `n` starts at,
+/// from 1: every tile is two half columns wide, so a last row that is not
+/// full sits in the middle.
+pub fn half_column(n: u32, cols: u32, i: u32) -> u32 {
+    let cols = cols.max(1);
+    let last = n % cols;
+    let shift = if last > 0 && i >= n - last {
+        cols - last
+    } else {
+        0
+    };
+    shift + 2 * (i % cols) + 1
+}
+
 /// Where a spotlight's strip goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Strip {
@@ -118,6 +132,15 @@ pub fn spotlight(others: u32, width: f64, height: f64, gap: f64) -> Spotlight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_last_row_that_is_not_full_is_centred() {
+        let at = |n, cols| (0..n).map(|i| half_column(n, cols, i)).collect::<Vec<_>>();
+        assert_eq!(at(4, 2), [1, 3, 1, 3]);
+        assert_eq!(at(5, 2), [1, 3, 1, 3, 2]);
+        assert_eq!(at(5, 3), [1, 3, 5, 2, 4]);
+        assert_eq!(at(1, 1), [1]);
+    }
 
     #[test]
     fn three_people_beside_two_panels_are_not_a_thin_column() {

@@ -496,6 +496,9 @@ pub(super) fn producer_request(ui: Ui, request: Request, debug: bool) {
             ui.producer_result
         };
         s.set("not connected to the host".into());
+        if !debug {
+            ui.refused.set(Some("not connected to the host".into()));
+        }
     }
 }
 
