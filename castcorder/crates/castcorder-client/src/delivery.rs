@@ -51,6 +51,36 @@ pub fn in_words(track: &str) -> String {
     words().unwrap_or_else(|| track.to_string())
 }
 
+/// The take a track of this device belongs to: `take0003-<time>-mic` is 3.
+pub fn take_of(track: &str) -> Option<u32> {
+    let (take, _) = track.strip_prefix("take")?.split_once('-')?;
+    take.parse().ok()
+}
+
+/// [`in_words`] for a list of tracks, told apart: a microphone changed or
+/// lost mid-take leaves its take in parts ("Take 3, microphone, part 2").
+pub fn all_in_words(tracks: &[&str]) -> Vec<String> {
+    let words: Vec<String> = tracks.iter().map(|t| in_words(t)).collect();
+    tracks
+        .iter()
+        .zip(&words)
+        .map(|(track, w)| {
+            let mut same: Vec<&str> = tracks
+                .iter()
+                .zip(&words)
+                .filter(|(_, x)| *x == w)
+                .map(|(t, _)| *t)
+                .collect();
+            // Their names carry the time they began.
+            same.sort_unstable();
+            match same.iter().position(|t| t == track) {
+                Some(i) if same.len() > 1 => format!("{w}, part {}", i + 1),
+                _ => w.clone(),
+            }
+        })
+        .collect()
+}
+
 /// The track an outbox item belongs to: a track's sidecar (`<track>-sidecar`)
 /// and timing metadata (`<track>-timing`) travel as items of their own.
 pub fn track_of(item: &str) -> &str {
@@ -202,6 +232,21 @@ mod tests {
         assert_eq!(in_words("take0003-1798-mic"), "Take 3, microphone");
         assert_eq!(in_words("take0012-1798-cam"), "Take 12, camera");
         assert_eq!(in_words("take0001-9-mic-2"), "Take 1, backup microphone");
+        assert_eq!(take_of("take0012-1798-cam"), Some(12));
+        assert_eq!(take_of("notes"), None);
+        // A microphone changed mid-take, listed newest first.
+        assert_eq!(
+            all_in_words(&[
+                "take0001-1799-mic",
+                "take0001-1798-mic",
+                "take0002-1800-mic"
+            ]),
+            [
+                "Take 1, microphone, part 2",
+                "Take 1, microphone, part 1",
+                "Take 2, microphone"
+            ]
+        );
         assert_eq!(in_words("take0001"), "take0001");
     }
 

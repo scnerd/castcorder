@@ -10,6 +10,7 @@
 //! A participant is Ready while no take records, Starting from the take start
 //! until its device acknowledges a microphone, then Recording; a microphone
 //! lost mid-take is Mic lost until its new segment records (Recording again).
+//! One that records but gives no sound at all is Silent until it does.
 //! Acks for any other take are ignored, so a late ack from a stopped take
 //! changes nothing.
 
@@ -44,6 +45,8 @@ impl Person {
             RecorderState::Starting
         } else if audio().any(|s| s == SourceState::Lost) {
             RecorderState::MicLost
+        } else if audio().any(|s| s == SourceState::Silent) {
+            RecorderState::Silent
         } else if audio().any(|s| s == SourceState::Recording) {
             RecorderState::Recording
         } else {
@@ -135,11 +138,12 @@ impl Recorders {
             .collect()
     }
 
-    /// Participants whose microphone is lost now (the tray's "needs a look").
-    pub fn mic_lost(&self) -> usize {
+    /// Participants whose microphone is lost or silent now (the tray's
+    /// "needs a look").
+    pub fn mic_trouble(&self) -> usize {
         self.list()
             .iter()
-            .filter(|r| r.state == RecorderState::MicLost)
+            .filter(|r| matches!(r.state, RecorderState::MicLost | RecorderState::Silent))
             .count()
     }
 }
@@ -209,11 +213,27 @@ mod tests {
         r.ack(1, &mic(3, SourceState::Recording));
         r.ack(1, &mic(3, SourceState::Lost));
         assert_eq!(r.list()[0].state, RecorderState::MicLost);
-        assert_eq!(r.mic_lost(), 1);
+        assert_eq!(r.mic_trouble(), 1);
         // The new segment records.
         r.ack(1, &mic(3, SourceState::Recording));
         assert_eq!(r.list()[0].state, RecorderState::Recording);
-        assert_eq!(r.mic_lost(), 0);
+        assert_eq!(r.mic_trouble(), 0);
+    }
+
+    #[test]
+    fn a_silent_mic_records_and_needs_a_look_until_it_gives_sound() {
+        let mut r = Recorders::default();
+        r.joined(1, "Ann");
+        r.take_started(TakeId(3));
+        r.ack(1, &mic(3, SourceState::Silent));
+        assert_eq!(r.list()[0].state, RecorderState::Silent);
+        assert_eq!(r.mic_trouble(), 1);
+        r.ack(1, &mic(3, SourceState::Recording));
+        assert_eq!(r.list()[0].state, RecorderState::Recording);
+        assert_eq!(r.mic_trouble(), 0);
+        // A silent backup is told too, beside a microphone that is heard.
+        r.ack(1, &ack(3, "mic-2", SourceKind::Audio, SourceState::Silent));
+        assert_eq!(r.list()[0].state, RecorderState::Silent);
     }
 
     #[test]

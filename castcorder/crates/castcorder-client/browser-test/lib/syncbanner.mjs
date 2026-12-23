@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
 import { ctx } from './ctx.mjs';
-import { sleep, waitFor, text, check, withLan } from './helpers.mjs';
+import { sleep, waitFor, text, check, unfold, withLan } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 
 const shown = (p, sel) => p.evaluate((s) => {
@@ -43,6 +43,8 @@ export async function syncBannerChecks() {
   await waitFor(async () => (await text(G, '#participant')).length > 0, 'G joined', 30000);
   check(!(await shown(G, '#sync-banner')) && !(await shown(P, '#sync-banner')), 'sync banner: nothing owed, no banner');
 
+  await unfold(P); await P.click('#record-video');
+  await waitFor(async () => P.isChecked('#record-video'), 'the take will record video', 10000);
   await G.evaluate(() => { window.__castcorderHoldUpload = true; });
   await P.click('#take-start');
   await waitFor(async () => (await text(P, '#take-status')).startsWith('recording'), 'the take records', 15000);
@@ -65,6 +67,10 @@ export async function syncBannerChecks() {
     return r.length > 0 && (await shown(G, '#your-recordings')) ? r : null;
   }, 'sync banner: Show files lists each of the guest\x27s files', 10000);
   check(rows.every((s) => s === 'waiting' || s === 'uploading'), 'sync banner: each file says where it stands: ' + rows.join(' '));
+
+  const cam = await waitFor(async () => G.locator(`#your-recordings li[data-name$="-cam"]`).innerText({ timeout: 300 }).catch(() => null), 'the camera is listed', 5000).catch(() => null);
+  check(/^Take 1, camera: /.test(cam || '') && /^2 of your/.test(await text(G, '#sync-banner-mine')),
+    'sync banner: the guest\x27s camera is listed and counted before it is sent: ' + cam);
 
   await G.evaluate(() => { window.__castcorderHoldUpload = false; });
   await waitFor(async () => !(await shown(G, '#sync-banner')), 'sync banner: the guest\x27s banner clears once the host has everything', 60000);

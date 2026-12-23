@@ -20,8 +20,9 @@ struct Popup {
 
 thread_local! {
     static POPUPS: RefCell<Vec<Popup>> = const { RefCell::new(Vec::new()) };
-    /// The popups that were open when the current click began (by key): a
-    /// popup that the click itself opens is not closed by it.
+    /// The popups that were open when the current click began outside them (by
+    /// key): a popup that the click itself opens is not closed by it, nor one
+    /// whose clicked button is gone from the page by now (a list row removed).
     static OPEN_AT_CLICK: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -96,13 +97,15 @@ pub(super) fn install() {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
-    // Which popups are open when the click starts (capture), so that closing
-    // after the button's own handler ran (bubble) spares one it just opened.
-    let begin = Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
+    // Which popups are open, and not clicked in, when the click starts
+    // (capture): closing comes after the button's own handler ran (bubble),
+    // which may have opened one or taken the button off the page.
+    let begin = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        let target = target_of(&ev);
         let open: Vec<&'static str> = POPUPS.with(|p| {
             p.borrow()
                 .iter()
-                .filter(|x| (x.is_open)())
+                .filter(|x| (x.is_open)() && !within(&target, x.root))
                 .map(|x| x.key)
                 .collect()
         });
@@ -115,16 +118,19 @@ pub(super) fn install() {
     );
     begin.forget();
     let end = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-        let target = target_of(&ev);
         let was_open = OPEN_AT_CLICK.with(|o| std::mem::take(&mut *o.borrow_mut()));
         POPUPS.with(|p| {
             for x in p.borrow().iter() {
-                if was_open.contains(&x.key) && (x.is_open)() && !within(&target, x.root) {
+                if was_open.contains(&x.key) && (x.is_open)() {
                     (x.close)();
                 }
             }
         });
-        close_details(target.as_ref());
+        // (A menu item that is off the page by now was in a menu.)
+        let target = target_of(&ev);
+        if target.as_ref().is_none_or(|t| t.is_connected()) {
+            close_details(target.as_ref());
+        }
     });
     let _ = doc.add_event_listener_with_callback("click", end.as_ref().unchecked_ref());
     end.forget();

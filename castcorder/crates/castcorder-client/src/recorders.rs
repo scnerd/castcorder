@@ -3,6 +3,7 @@
 //! source acks), kept free of the browser so it is unit tested.
 //!
 //! Every state has a word. "Recording" is the track's REC (red); "Mic lost",
+//! "No sound" (it records, but only silence),
 //! "Cannot record video" and "Cannot record" are amber (things to check, the
 //! take goes on); "Ready" and "Starting" are quiet.
 
@@ -18,6 +19,7 @@ pub fn chip(r: &Recorder) -> (&'static str, &'static str) {
         RecorderState::Recording => ("Recording", "recording"),
         RecorderState::MicLost => ("Mic lost", "mic-lost"),
         RecorderState::Unavailable => ("Cannot record", "unavailable"),
+        RecorderState::Silent => ("No sound", "silent"),
     }
 }
 
@@ -27,7 +29,7 @@ pub fn chip(r: &Recorder) -> (&'static str, &'static str) {
 pub fn rollup(list: &[Recorder]) -> (usize, usize) {
     let n = list
         .iter()
-        .filter(|r| r.state == RecorderState::Recording)
+        .filter(|r| matches!(r.state, RecorderState::Recording | RecorderState::Silent))
         .count();
     (n, list.len())
 }
@@ -36,10 +38,23 @@ pub fn rollup(list: &[Recorder]) -> (usize, usize) {
 /// take, whom the list no longer holds.
 pub fn rollup_text(list: &[Recorder], gone: usize) -> String {
     let (n, m) = rollup(list);
-    match gone {
-        0 => format!("{n} of {m} recording"),
-        g => format!("{n} of {m} recording, {g} gone"),
+    let mut text = format!("{n} of {m} recording");
+    match silent(list) {
+        0 => {}
+        s => text.push_str(&format!(", {s} silent")),
     }
+    match gone {
+        0 => {}
+        g => text.push_str(&format!(", {g} gone")),
+    }
+    text
+}
+
+/// How many record only silence.
+pub fn silent(list: &[Recorder]) -> usize {
+    list.iter()
+        .filter(|r| r.state == RecorderState::Silent)
+        .count()
 }
 
 #[cfg(test)]
@@ -65,6 +80,7 @@ mod tests {
             (RecorderState::Recording, true, "Cannot record video"),
             (RecorderState::MicLost, true, "Mic lost"),
             (RecorderState::Unavailable, false, "Cannot record"),
+            (RecorderState::Silent, false, "No sound"),
         ];
         for (state, video, words) in cases {
             assert_eq!(chip(&r(1, state, video)).0, words);
@@ -82,6 +98,11 @@ mod tests {
         assert_eq!(rollup(&list), (2, 4));
         assert_eq!(rollup_text(&list[..1], 0), "1 of 1 recording");
         assert_eq!(rollup_text(&list[..1], 1), "1 of 1 recording, 1 gone");
+        let quiet = [
+            r(1, RecorderState::Recording, false),
+            r(2, RecorderState::Silent, false),
+        ];
+        assert_eq!(rollup_text(&quiet, 0), "2 of 2 recording, 1 silent");
         assert_eq!(rollup(&[]), (0, 0));
     }
 }

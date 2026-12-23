@@ -118,6 +118,7 @@ import { lateCameraChecks } from './lib/latecamera.mjs';
 import { leaveTakeChecks } from './lib/leavetake.mjs';
 import { missingChecks } from './lib/missing.mjs';
 import { hostOffChecks } from './lib/hostoff.mjs';
+import { silentMicChecks } from './lib/silentmic.mjs';
 import { formsChecks } from './lib/forms.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
@@ -411,6 +412,7 @@ try {
   if (FULL && want('leavetake')) await section(leaveTakeChecks);
   if (FULL && want('missing')) await section(missingChecks);
   if (FULL && want('hostoff')) await section(hostOffChecks);
+  if (FULL && want('silentmic')) await section(silentMicChecks);
   if (FULL && want('forms')) await section(formsChecks);
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);
   // Every mode: in fallback the backups take the AudioWorklet path too.

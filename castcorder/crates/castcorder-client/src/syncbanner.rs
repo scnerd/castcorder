@@ -9,16 +9,21 @@
 
 use castcorder_protocol::{TrackState, TracksState};
 
-use crate::delivery::Delivery;
+use crate::delivery::{Delivery, take_of};
 use crate::takes::{Saved, state_of};
 
 /// This device's files not yet with the host: how many, and how far the
 /// ones on their way have got together (0 to 99), or none when nothing is
-/// owed. Tracks still recording are not owed yet.
-pub fn mine(rows: &[(String, Delivery)]) -> Option<(usize, u8)> {
+/// owed. Tracks still recording are not owed yet, nor is any other track of
+/// the take recording now (`take`): changing the microphone mid-take
+/// finishes a track, and that is nothing to act on until the take stops.
+pub fn mine(rows: &[(String, Delivery)], take: Option<u32>) -> Option<(usize, u8)> {
     let mut n = 0usize;
     let mut sum = 0u32;
-    for (_, d) in rows {
+    for (name, d) in rows {
+        if take.is_some() && take_of(name) == take {
+            continue;
+        }
         match d {
             Delivery::Waiting => n += 1,
             Delivery::Uploading(p) => {
@@ -61,11 +66,12 @@ pub struct Owed {
 
 /// Everyone but `me` whose finished files the host does not hold yet,
 /// across every take of the call, in the host's order. Tracks still
-/// recording are left out: they are not owed until the take stops.
-pub fn others(state: &TracksState, me: &str) -> Vec<Owed> {
+/// recording are left out, with every track of the take recording now
+/// (`take`): they are not owed until the take stops.
+pub fn others(state: &TracksState, me: &str, take: Option<u32>) -> Vec<Owed> {
     let mut names: Vec<&str> = Vec::new();
     let mut by: Vec<Vec<&TrackState>> = Vec::new();
-    for t in &state.takes {
+    for t in state.takes.iter().filter(|t| Some(t.take.0) != take) {
         for tr in &t.tracks {
             let owed = matches!(
                 tr.state,
@@ -123,17 +129,23 @@ mod tests {
 
     #[test]
     fn my_files_owed_count_waiting_and_uploading_only() {
-        assert_eq!(mine(&[]), None);
+        assert_eq!(mine(&[], None), None);
         assert_eq!(
-            mine(&[row("a", Delivery::Recording), row("b", Delivery::Delivered)]),
+            mine(
+                &[row("a", Delivery::Recording), row("b", Delivery::Delivered)],
+                None
+            ),
             None
         );
         assert_eq!(
-            mine(&[
-                row("a", Delivery::Waiting),
-                row("b", Delivery::Uploading(60)),
-                row("c", Delivery::Delivered),
-            ]),
+            mine(
+                &[
+                    row("a", Delivery::Waiting),
+                    row("b", Delivery::Uploading(60)),
+                    row("c", Delivery::Delivered),
+                ],
+                None
+            ),
             Some((2, 30))
         );
         assert_eq!(
@@ -144,6 +156,32 @@ mod tests {
             mine_text(3, 30)
                 .starts_with("3 of your recordings are not with the host yet (30% sent).")
         );
+    }
+
+    #[test]
+    fn a_track_finished_mid_take_is_not_owed_until_the_take_stops() {
+        let rows = [
+            row("take0002-1-mic", Delivery::Waiting),
+            row("take0002-9-mic", Delivery::Recording),
+        ];
+        assert_eq!(mine(&rows, Some(2)), None);
+        assert_eq!(mine(&rows, None), Some((1, 0)));
+        assert_eq!(
+            mine(&rows, Some(3)),
+            Some((1, 0)),
+            "an earlier take is owed"
+        );
+        let state = TracksState {
+            folder: None,
+            takes: vec![TakeTracks {
+                take: TakeId(2),
+                dir: "take02".into(),
+                tracks: vec![tr("Greg", TrackState::Pending)],
+                length_s: None,
+            }],
+        };
+        assert!(others(&state, "Ann", Some(2)).is_empty());
+        assert_eq!(others(&state, "Ann", None).len(), 1);
     }
 
     fn tr(who: &str, state: TrackState) -> TrackStatus {
@@ -184,7 +222,7 @@ mod tests {
                 ),
             ],
         };
-        let o = others(&s, "Ann");
+        let o = others(&s, "Ann", None);
         assert_eq!(
             o,
             vec![
@@ -210,13 +248,13 @@ mod tests {
             takes: vec![take(1, vec![tr("Greg", TrackState::Offline)])],
         };
         assert_eq!(
-            others_text(&others(&gone, "Ann")),
+            others_text(&others(&gone, "Ann", None)),
             "Still to arrive at the host: Greg, 1 file, device offline."
         );
         let done = TracksState {
             folder: None,
             takes: vec![take(1, vec![tr("Greg", TrackState::Aligned)])],
         };
-        assert!(others(&done, "Ann").is_empty());
+        assert!(others(&done, "Ann", None).is_empty());
     }
 }

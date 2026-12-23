@@ -554,7 +554,7 @@ struct Ui {
     delivered: RwSignal<BTreeSet<String>>,
     /// Video items of this device still waiting for the host to pull them, as
     /// the outbox last listed them (the track list holds audio only).
-    video_pending: RwSignal<usize>,
+    video_pending: RwSignal<Vec<String>>,
     /// The background sync, in words (empty: none): what a sync-only
     /// connection is doing after Leave, until everything is delivered.
     sync: RwSignal<String>,
@@ -758,6 +758,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
             "level" => {
                 let peak = num(&d, "peak");
                 ui.level.set(peak);
+                devices::heard(ui, "mic", peak);
                 if ui.muted.get_untracked() {
                     // Muted: the others still see this microphone move.
                     report_mic(ui);
@@ -776,7 +777,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     .set(format!("recording {}", string(&d, "name")));
                 // The track (this segment) is open: acknowledge the mic.
                 if let Some(take) = with_engine(|e| e.recording) {
-                    rpc::ack_source(take, "mic", SourceKind::Audio, SourceState::Recording);
+                    rpc::ack_source(take, "mic", SourceKind::Audio, devices::mic_state("mic"));
                 }
             }
             "stopped" => {
@@ -813,7 +814,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
             "outbox" => {
                 let video = data::video_offers(&d);
                 info!(
-                    video,
+                    video = video.len(),
                     offers = Array::from(&get(&d, "offers")).length(),
                     "outbox listed"
                 );

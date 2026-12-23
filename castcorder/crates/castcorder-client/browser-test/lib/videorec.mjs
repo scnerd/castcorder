@@ -67,9 +67,9 @@ export async function videoRecChecks(A, B) {
   const TAKE3 = join(callDir(LIBRARY, 'browser-test'), 'take03');
 
   // The producer turns video recording on (default off: takes 1 and 2 had none).
-  check((await text(A, '#room-record-video')) === 'audio only', 'the recording profile records no video by default');
+  check(!(await A.isChecked('#record-video')), 'the recording profile records no video by default');
   await unfold(A); await A.click('#record-video');
-  await waitFor(async () => (await text(A, '#room-record-video')) === 'audio and video', 'producer turned video recording on', 10000);
+  await waitFor(async () => A.isChecked('#record-video'), 'producer turned video recording on', 10000);
   const roomJson = join(LIBRARY, 'browser-test', 'room.json');
   if (existsSync(roomJson)) {
     check(JSON.parse(readFileSync(roomJson, 'utf8')).record_video === true, 'the setting is saved with the call (room.json)');
@@ -210,5 +210,5 @@ export async function videoRecChecks(A, B) {
   }
   // Back to audio only for what follows.
   await unfold(A); await A.click('#record-video');
-  await waitFor(async () => (await text(A, '#room-record-video')) === 'audio only', 'producer turned video recording off', 10000);
+  await waitFor(async () => !(await A.isChecked('#record-video')), 'producer turned video recording off', 10000);
 }
