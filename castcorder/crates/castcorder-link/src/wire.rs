@@ -457,6 +457,10 @@ pub struct HostStatus {
 pub struct RoomStatus {
     /// The room's name.
     pub room: String,
+    /// The name it shows, blank for its folder's (`None`: an older host, or
+    /// a device that was removed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// A producer removed this device from the room: nothing else is told
     /// and it cannot rejoin.
     #[serde(default, skip_serializing_if = "is_false")]

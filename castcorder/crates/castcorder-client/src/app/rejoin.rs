@@ -344,6 +344,9 @@ fn merge(host: &str, st: &HostStatus) {
         };
         let r = &mut list[i];
         r.removed = rs.removed;
+        if let Some(t) = &rs.title {
+            r.title = t.clone();
+        }
         if let Some(l) = &rs.link
             && !host.starts_with("http")
         {

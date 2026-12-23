@@ -653,7 +653,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                     <Show when=move || place.get() == Place::Settings>
                         <div class="home-subnav" aria-label="Settings sections">
                             {[("person", "You and your devices"), ("settings-appearance", "Appearance"),
-                              ("settings-storage", "Recordings folder"), ("settings-connection", "Connection")]
+                              ("settings-storage", "Recordings folder"), ("settings-updates", "Updates"), ("settings-connection", "Connection")]
                                 .into_iter().map(|(id, label)| view! {
                                     <button class="home-subnav-item" data-section=id on:click=move |_| {
                                         if let Some(e) = window().document().and_then(|d| d.get_element_by_id(id)) {
