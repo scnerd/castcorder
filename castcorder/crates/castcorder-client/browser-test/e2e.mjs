@@ -114,6 +114,7 @@ import { roomsChecks } from './lib/rooms.mjs';
 import { rejoinChecks } from './lib/rejoin.mjs';
 import { hostRestartChecks } from './lib/hostrestart.mjs';
 import { joinFailChecks, cameraHangChecks, ownPageBridgeChecks } from './lib/joinfail.mjs';
+import { lateCameraChecks } from './lib/latecamera.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
 import { transcriptChecks } from './lib/transcript.mjs';
@@ -402,6 +403,7 @@ try {
   if (MODE !== 'fallback' && want('restart')) await section(hostRestartChecks);
   if ((FULL || MODE === 'firefox') && want('rejoin')) await section(rejoinChecks);
   if (FULL && want('joinfail')) await section(joinFailChecks, cameraHangChecks, ownPageBridgeChecks);
+  if (FULL && want('latecamera')) await section(lateCameraChecks);
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);
   // Every mode: in fallback the backups take the AudioWorklet path too.
   if (want('devices')) await section(devicesChecks);
@@ -415,6 +417,7 @@ try {
 } finally {
   for (const b of browsers) await b.close().catch(() => {});
   host.kill();
+  for (const p of ctx.procs || []) p.p.kill();
   if (ctx.host2) ctx.host2.kill();
   if (ctx.host3) ctx.host3.kill();
   if (ctx.host4) ctx.host4.kill();
@@ -437,6 +440,7 @@ try {
   if (ctx.host11) ctx.host11.kill();
 }
 writeFileSync(join(RESULTS, 'host' + (FULL ? '' : '-' + MODE) + '.log'), ctx.hostLog);
+for (const p of ctx.procs || []) writeFileSync(join(RESULTS, p.name + '-' + MODE + '.log'), p.err);
 if (ctx.host2) writeFileSync(join(RESULTS, 'host-security.log'), ctx.host2Log);
 if (ctx.host3) writeFileSync(join(RESULTS, 'host-identity-' + MODE + '.log'), ctx.host3Log);
 if (ctx.host4) writeFileSync(join(RESULTS, 'host-cap-' + MODE + '.log'), ctx.host4Log);
