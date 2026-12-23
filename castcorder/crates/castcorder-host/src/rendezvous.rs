@@ -1027,6 +1027,7 @@ pub(crate) fn answer_offer(
         // rooms the device's key was in, so a regenerated link still works.
         Ok((current, o)) if o.status => {
             // Only whether the link it came through still opens a room (cast-lot).
+            // and the name of that room, for the lobby.
             let link_changed = current.is_none();
             let (reply_tx, rx) = mpsc::channel();
             let sent = ask(Command::HostStatus {
@@ -1035,6 +1036,7 @@ pub(crate) fn answer_offer(
                 cert: o.cert,
                 nonce: o.sdp,
                 audience: a.key.id().encode(),
+                via: current,
                 reply: reply_tx,
             });
             match sent

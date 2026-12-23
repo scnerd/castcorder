@@ -466,6 +466,15 @@ impl Room {
         self.saved.title.as_deref()
     }
 
+    /// The name whoever holds the room's current call link reads before
+    /// joining; `folder` is what it shows when nobody named it. Not told to a
+    /// device removed from the room, nor for a room with a password: there
+    /// the link alone lets nobody in.
+    pub fn name_by_link(&self, folder: &str, removed: bool) -> Option<String> {
+        (!removed && self.saved.password.is_none())
+            .then(|| self.title().unwrap_or(folder).to_string())
+    }
+
     /// Name the room; blank goes back to its folder name. Whether it changed.
     pub fn set_title(&mut self, title: &str) -> Result<bool, String> {
         let t = title.split_whitespace().collect::<Vec<_>>().join(" ");

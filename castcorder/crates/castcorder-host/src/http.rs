@@ -932,6 +932,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     cert: offer.cert,
                     nonce: offer.sdp,
                     audience: app.host_id.clone(),
+                    via: None,
                     reply,
                 }) {
                     Some(Ok(st)) => json(200, castcorder_link::wire::to_json(&st)),

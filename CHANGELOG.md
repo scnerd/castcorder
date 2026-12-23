@@ -10,6 +10,9 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Before joining, a call link names the room it opens, also to someone new (not for a room with
+  a password), and says when the host isn't online yet.
+
 - "End call for everyone", for producers in the call and on the host's rooms page: the take
   stops, everyone leaves, and recordings still being sent go on.
 

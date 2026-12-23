@@ -126,6 +126,8 @@ pub enum Command {
         nonce: String,
         /// This host's id (encoded): what the proof must be signed for.
         audience: String,
+        /// The room whose current call link it came through, if any.
+        via: Option<String>,
         /// The rooms, or why the query was refused.
         reply: mpsc::Sender<Result<castcorder_link::wire::HostStatus, String>>,
     },
@@ -2664,6 +2666,7 @@ impl<C: Clock + Clone> Call<C> {
                 cert,
                 nonce,
                 audience,
+                via,
                 reply,
             } => {
                 let owner = self
@@ -2679,7 +2682,8 @@ impl<C: Clock + Clone> Call<C> {
                     Err(e) => {
                         let _ = reply.send(Err(e));
                     }
-                    Ok(plan) => {
+                    Ok(mut plan) => {
+                        plan.opens = via.and_then(|room| self.link_opens(&room, &plan));
                         let spawned = std::thread::Builder::new()
                             .name("host-status".into())
                             .spawn(move || {

@@ -1153,3 +1153,19 @@ fn a_producer_ends_the_call_and_a_guest_cannot() {
     room.left(2);
     assert!(enter(&mut room, 3, "dev-b", false, None).is_ok());
 }
+
+#[test]
+fn a_call_link_names_its_room_unless_a_password_guards_it() {
+    let mut room = Room::new(true);
+    assert_eq!(room.name_by_link("late", false).as_deref(), Some("late"));
+    room.set_title("The Late Show").unwrap();
+    assert_eq!(
+        room.name_by_link("late", false).as_deref(),
+        Some("The Late Show")
+    );
+    assert_eq!(room.name_by_link("late", true), None, "removed from it");
+    let h = host_page(&mut room);
+    room.apply(h, &RoomAction::SetPassword(Some("pw".into())), SALT)
+        .unwrap();
+    assert_eq!(room.name_by_link("late", false), None);
+}

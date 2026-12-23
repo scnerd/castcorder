@@ -504,9 +504,14 @@ fn Lobby(ui: Ui) -> impl IntoView {
             });
         }
     }
+    let link = rejoin::ask_link(ui);
     let room_title = move || {
         let r = ui.shown_room();
         if r.is_empty() {
+            let opens = link.opens.get();
+            if !opens.is_empty() {
+                return opens;
+            }
             rejoin::known_title().unwrap_or_else(|| "A Castcorder call".to_string())
         } else {
             r
@@ -562,6 +567,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                         </Show>
                         <Show when=home::is_local_page>
                             <a class="small lobby-room" href="/" id="back-to-rooms">"All rooms"</a>
+                        </Show>
+                        <Show when=move || link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
+                            <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. You can join now: you get in by yourself once they are."</span>
                         </Show>
                     </div>
                     <div class="field">
