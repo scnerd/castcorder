@@ -1,38 +1,22 @@
-// App guests' FLAC copies (cast-4yhj): a guest whose page is an app guest's
-// call window (here `?flacCopies=1`, the stand-in for the app's bridge)
+// Guests' FLAC copies (cast-4yhj): every guest whose page is not the host
+// machine's own, nor a phone's (walkthrough, 2026-12-23; app guests before),
 // sends each audio track first as a 24-bit FLAC copy, every sample the
 // float WAV's to the nearest 24-bit step, then the WAV itself as
 // `<track>-original`. The host aligns from the copy as soon as it is in,
 // then again from the original once that arrives, still one track; and the
 // guest's store is empty once the original is delivered.
-import { spawn } from 'node:child_process';
 import { join } from 'node:path';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { parseWav } from '../analyze.mjs';
-import { ctx } from './ctx.mjs';
-import { waitFor, check, opfsNames, callDir, withLan, flacInfo } from './helpers.mjs';
+import { waitFor, check, opfsNames, callDir, flacInfo } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
+import { ownHost } from './ownhost.mjs';
 
 export async function flacCopyChecks() {
-  const { MODE, exe, dist, RESULTS } = ctx;
-  const LIB = join(RESULTS, 'library-flaccopy-' + MODE);
-  rmSync(LIB, { recursive: true, force: true });
-  mkdirSync(RESULTS, { recursive: true });
-  ctx.host14 = spawn(exe, ['--dist', dist, '--library', LIB, '--room', 'flac-copy', '--bind', '127.0.0.1',
-    '--port', '0', '--http-port', '0', '--udp-port', '0', '--open'], { stdio: ['ignore', 'pipe', 'pipe'] });
-  ctx.host14Log = '';
-  ctx.host14.stderr.on('data', (d) => { ctx.host14Log += d.toString(); });
-  const [HTTP, HTTPS] = await new Promise((resolve, reject) => {
-    let buf = '';
-    const t = setTimeout(() => reject(new Error('flac-copy host did not print HOST_READY')), 20000);
-    ctx.host14.stdout.on('data', (d) => {
-      buf += d.toString();
-      const m = buf.match(/HOST_READY http=(\S+) https=(\S+)/);
-      if (m) { clearTimeout(t); resolve([m[1], m[2]]); }
-    });
-  });
-  const P = await openGuest('P', [], HTTP);
-  const G = await openGuest('G', [], withLan(HTTPS, LIB, 'flac-copy'), undefined, 'G', '&flacCopies=1');
+  const { HTTP, LIB, link } = await ownHost('flac-copy', { rendezvous: true, args: ['--open'] });
+  const [base, frag] = link.replace('127.0.0.1', 'guest.localhost').split('/#');
+  const P = await openGuest('P', [], HTTP, undefined, 'P', '&room=flac-copy');
+  const G = await openGuest('G', [], base, undefined, 'G', '#' + frag);
   for (const p of [P, G]) await p.click('#join');
   await waitFor(async () => P.isEnabled('#take-start'), 'P can start a take', 30000);
   await P.click('#take-start');

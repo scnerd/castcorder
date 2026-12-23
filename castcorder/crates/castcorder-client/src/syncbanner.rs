@@ -77,7 +77,8 @@ pub fn others(state: &TracksState, me: &str, take: Option<u32>) -> Vec<Owed> {
                 tr.state,
                 TrackState::Pending | TrackState::Receiving { .. } | TrackState::Offline
             );
-            if !owed || tr.participant == me {
+            // Nor an original whose copy is here: the take can be edited.
+            if !owed || tr.participant == me || crate::takes::copy_is_here(t, tr) {
                 continue;
             }
             match names.iter().position(|n| *n == tr.participant) {

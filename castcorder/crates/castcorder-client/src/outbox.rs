@@ -22,8 +22,8 @@
 //! - On a transfer DONE the worker closes the file, removes it from OPFS and
 //!   posts `synced {name}`: the host holds it verified, so this is the only
 //!   delete. `xfer-reset` forgets work in flight (channel gone).
-//! - FLAC copies (cast-4yhj; `outbox {flacCopies: true}`, an app guest's
-//!   call window): each finished audio track is first made into
+//! - FLAC copies (cast-4yhj; `outbox {flacCopies: true}`, every guest's
+//!   page but a phone's): each finished audio track is first made into
 //!   `<track>.flac`, 24-bit, every sample the WAV's to the nearest 24-bit
 //!   step (castcorder-recorder `Floats::Nearest24`), a step at a time with
 //!   the worker free between steps (it also records), then read back and
@@ -327,7 +327,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         }
         // How this track goes: as before, or its FLAC copy first (made now
         // if it is not yet), or, the copy delivered, only the original.
-        // An app guest's page (`flacCopies`), or a track already copied.
+        // A guest's page (`flacCopies`), or a track already copied.
         let copy = !has(format!("{track}{NO_FLAC}"))
             && (FLAC_COPIES.get()
                 || has(format!("{track}{FLAC_OK}"))

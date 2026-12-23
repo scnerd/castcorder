@@ -105,6 +105,10 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- A take can be edited much sooner when guests join from a browser: like the app, their browser
+  sends a compact 24-bit copy of each track first (about a quarter of the size for speech), then the
+  original. Recordings says "ready to edit" once every copy is in. Phones send only the original.
+
 - Someone who switches microphone or reconnects during a take is one lined-up file to edit. Each
   part used to be a file of its own.
 
