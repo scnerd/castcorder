@@ -1,0 +1,27 @@
+version: "3"
+
+# The editor's Rust workspace. Included by the root Taskfile.yml under `editor:`, so run these
+# from the repo root: `task editor:check`.
+
+tasks:
+  fmt:
+    desc: Format the editor's Rust code
+    cmds:
+      - cargo fmt --all
+
+  lint:
+    desc: Formatting and clippy for the editor, warnings denied
+    cmds:
+      - cargo fmt --all --check
+      - cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    desc: The editor's tests
+    cmds:
+      - cargo test --workspace --locked
+
+  check:
+    desc: Everything that must pass before editor work is done
+    cmds:
+      - task: lint
+      - task: test

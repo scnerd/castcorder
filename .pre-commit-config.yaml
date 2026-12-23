@@ -59,6 +59,14 @@ repos:
         files: '^castcorder/worker/.*\.rs$'
         pass_filenames: false
 
+      # The podcast editor is its own workspace (editor/).
+      - id: cargo-fmt-editor
+        name: cargo fmt (editor)
+        language: system
+        entry: cargo fmt --all --manifest-path editor/Cargo.toml
+        files: '^editor/.*\.rs$'
+        pass_filenames: false
+
       # The Worker's own lockfile goes stale when the crates it path-depends on change deps.
       - id: worker-lock
         name: castcorder/worker/Cargo.lock up to date (fix with task worker:lock)

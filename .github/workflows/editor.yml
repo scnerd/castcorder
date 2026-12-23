@@ -1,0 +1,48 @@
+name: Editor
+
+# The podcast editor (editor/) is a separate app in its own workspace, so its checks run only
+# when it, or the toolchain it shares with Castcorder, changes.
+on:
+  pull_request:
+    paths: &paths
+      - editor/**
+      - rust-toolchain.toml
+      - .github/workflows/editor.yml
+  push:
+    branches: [main]
+    paths: *paths
+
+concurrency:
+  group: editor-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: editor (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install Task
+        uses: arduino/setup-task@v3.0.0
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Ensure toolchain
+        run: rustup show active-toolchain
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: editor
+
+      - name: Format, clippy and tests
+        run: task editor:check

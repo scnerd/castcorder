@@ -1,0 +1,296 @@
+//! Tests are named after the rule in `docs/spec.md` they hold the code to.
+
+use editor_core::*;
+use proptest::prelude::*;
+
+const LENGTH: i64 = 100_000;
+
+fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
+    Cut {
+        cut_out,
+        cut_in,
+        fade,
+    }
+}
+
+fn proposal(cut: Cut) -> Proposal {
+    Proposal {
+        cut,
+        speaker: "A".into(),
+        reason: "um".into(),
+        confidence: 0.9,
+        cleanliness: 0.8,
+    }
+}
+
+fn review(cuts: &[Cut]) -> (Review, Vec<SuggestionId>) {
+    let mut review = Review::new(LENGTH);
+    review
+        .propose(cuts.iter().copied().map(proposal).collect())
+        .unwrap();
+    let ids = review.suggestions().iter().map(Suggestion::id).collect();
+    (review, ids)
+}
+
+/// Well-formed cut lists: gaps and lengths first, so none collide.
+fn cut_lists() -> impl Strategy<Value = CutList> {
+    prop::collection::vec((0..3000i64, 1..3000i64, 0..800i64), 0..12).prop_map(|parts| {
+        let mut at = 0;
+        let cuts = parts.into_iter().map(|(gap, removed, fade)| {
+            let cut_out = at + gap + fade / 2;
+            let c = cut(cut_out, cut_out + removed, fade);
+            at = c.reach().end;
+            c
+        });
+        CutList::new(cuts.collect::<Vec<_>>()).unwrap()
+    })
+}
+
+fn clips() -> impl Strategy<Value = Vec<Clip>> {
+    let clip = (0..60_000i64, 1..40_000i64, 0..5000i64, any::<bool>()).prop_map(
+        |(start, len, source_start, music)| Clip {
+            at: Span::new(start, start + len),
+            source_start,
+            kind: if music {
+                ClipKind::Music
+            } else {
+                ClipKind::Speech
+            },
+            fades: Fades::default(),
+        },
+    );
+    prop::collection::vec(clip, 1..8)
+}
+
+/// The moment of the recording a piece plays at `at` in the edited episode.
+fn recorded_at(clip: &Clip, piece: &Piece, at: i64) -> i64 {
+    clip.at.start + (piece.source_start - clip.source_start) + (at - piece.at.start)
+}
+
+proptest! {
+    #[test]
+    fn t1_fade_length_never_changes_the_time_removed(out in 1000..5000i64, len in 1..5000i64, fade in 0..2000i64) {
+        let faded = CutList::new([cut(out, out + len, fade)]).unwrap();
+        prop_assert_eq!(faded.removed(), len);
+        prop_assert_eq!(faded.map(LENGTH), LENGTH - len);
+    }
+
+    #[test]
+    fn t2_speech_kept_on_any_track_lands_where_the_cuts_say(clips in clips(), cuts in cut_lists()) {
+        for piece in arrange(&clips, &cuts).unwrap() {
+            let clip = &clips[piece.clip];
+            if clip.kind == ClipKind::Music { continue; }
+            // Outside its fades, every sample of a piece sits exactly where the shared map puts it.
+            let trim = |e: Edge| if let Edge::Join { fade } = e { fade } else { 0 };
+            for at in [piece.at.start + trim(piece.start), piece.at.end - trim(piece.end) - 1] {
+                if at < piece.at.start + trim(piece.start) || at >= piece.at.end - trim(piece.end) { continue; }
+                let recorded = recorded_at(clip, &piece, at);
+                let in_a_cut = cuts.as_slice().iter().any(|c| (c.reach().start..c.reach().end).contains(&recorded));
+                if !in_a_cut { prop_assert_eq!(cuts.map(recorded), at); }
+            }
+        }
+    }
+
+    #[test]
+    fn t2_no_kept_sample_is_lost_or_doubled(cuts in cut_lists()) {
+        let clip = Clip { at: Span::new(0, LENGTH), source_start: 0, kind: ClipKind::Speech, fades: Fades::default() };
+        let pieces = arrange(&[clip], &cuts).unwrap();
+        prop_assert_eq!(pieces.len(), cuts.as_slice().len() + 1);
+        prop_assert_eq!(pieces.last().unwrap().at.end, LENGTH - cuts.removed());
+        for (pair, c) in pieces.windows(2).zip(cuts.as_slice()) {
+            // Neighbours overlap by exactly the fade, and both sides agree on its length.
+            prop_assert_eq!(pair[0].at.end - pair[1].at.start, c.fade);
+        }
+    }
+
+    #[test]
+    fn t3_music_is_never_sliced(clips in clips(), cuts in cut_lists()) {
+        let pieces = arrange(&clips, &cuts).unwrap();
+        for (i, clip) in clips.iter().enumerate().filter(|(_, c)| c.kind == ClipKind::Music) {
+            let own: Vec<_> = pieces.iter().filter(|p| p.clip == i).collect();
+            prop_assert_eq!(own.len(), 1);
+            prop_assert_eq!(own[0].at.len(), clip.at.len());
+            prop_assert_eq!(own[0].source_start, clip.source_start);
+            prop_assert_eq!(own[0].at.start, cuts.map(clip.at.start));
+        }
+    }
+
+    #[test]
+    fn j2_j3_a_proposed_fade_touches_no_word_um_or_breath(
+        quiet_before in 0..60_000i64, um in 1..30_000i64, quiet_after in 0..60_000i64,
+        breaths in prop::collection::vec((0..150_000i64, 1..20_000i64), 0..3),
+    ) {
+        let um = Span::new(quiet_before, quiet_before + um);
+        let around = Surroundings {
+            previous_word_end: 0, um, next_word_start: um.end + quiet_after,
+            breaths: breaths.into_iter().map(|(s, l)| Span::new(s, s + l)).collect(),
+        };
+        if let Some(c) = propose_cut(&around, &STYLE, 48_000) {
+            prop_assert!(c.fade >= 4800);
+            prop_assert!(c.outgoing().start >= 0 && c.outgoing().end <= um.start);
+            prop_assert!(c.incoming().start >= um.end && c.incoming().end <= around.next_word_start);
+            for b in &around.breaths {
+                prop_assert!(!b.overlaps(c.outgoing()) && !b.overlaps(c.incoming()));
+            }
+        }
+    }
+}
+
+const STYLE: JoinStyle = JoinStyle {
+    fade_share: 0.6,
+    min_fade: 0.1,
+    max_fade: 1.0,
+    before_next: 0.1,
+    pause: 0.8,
+};
+
+#[test]
+fn j1_a_roomy_um_gets_the_style_it_asked_for() {
+    // One second of quiet, half a second of um, one second of quiet, at 1000 samples a second.
+    let around = Surroundings {
+        previous_word_end: 0,
+        um: Span::new(1000, 1500),
+        next_word_start: 2500,
+        breaths: vec![],
+    };
+    let c = propose_cut(&around, &STYLE, 1000).unwrap();
+    assert_eq!(c.fade, 600);
+    assert_eq!(c.incoming().end, 2400, "ends 0.1 s before the next word");
+    assert_eq!(2500 - c.removed(), 800, "leaves 0.8 s of pause");
+}
+
+#[test]
+fn j3_no_room_means_no_proposal() {
+    let around = Surroundings {
+        previous_word_end: 0,
+        um: Span::new(50, 550),
+        next_word_start: 1550,
+        breaths: vec![],
+    };
+    assert_eq!(propose_cut(&around, &STYLE, 1000), None);
+}
+
+#[test]
+fn t2_a_cut_through_a_clips_own_fade_is_refused() {
+    let clip = Clip {
+        at: Span::new(0, 1000),
+        source_start: 0,
+        kind: ClipKind::Speech,
+        fades: Fades {
+            fade_in: 100,
+            fade_out: 0,
+        },
+    };
+    let near = CutList::new([cut(80, 200, 0)]).unwrap();
+    assert_eq!(
+        arrange(&[clip], &near),
+        Err(TimelineError::InsideFade {
+            clip: 0,
+            cut_out: 80
+        })
+    );
+    let clear = CutList::new([cut(300, 400, 20)]).unwrap();
+    assert!(arrange(&[clip], &clear).is_ok());
+}
+
+#[test]
+fn d2_accept_takes_the_edit_as_it_stands() {
+    let (mut r, ids) = review(&[cut(1000, 2000, 100)]);
+    r.adjust(ids[0], cut(1100, 1900, 300)).unwrap();
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    assert_eq!(r.cuts().unwrap().as_slice(), [cut(1100, 1900, 300)]);
+    assert_eq!(r.suggestions()[0].proposal().cut, cut(1000, 2000, 100));
+}
+
+#[test]
+fn d3_a_marker_goes_with_any_decision() {
+    let (mut r, ids) = review(&[cut(1000, 2000, 0), cut(3000, 4000, 0), cut(5000, 6000, 0)]);
+    for id in &ids {
+        r.mark(*id, Some("look here".into())).unwrap();
+    }
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    r.decide(ids[1], Decision::Rejected).unwrap();
+    assert!(
+        r.suggestions()
+            .iter()
+            .all(|s| s.marker() == Some("look here"))
+    );
+    let places: Vec<_> = r.markers().unwrap().into_iter().map(|(at, _)| at).collect();
+    assert_eq!(places, [1000, 2000, 4000], "in the edited episode's time");
+}
+
+#[test]
+fn d4_finding_again_respects_everything_touched() {
+    let cuts: Vec<_> = (0..5)
+        .map(|i| cut(1000 + i * 5000, 2000 + i * 5000, 100))
+        .collect();
+    let (mut r, ids) = review(&cuts);
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    r.decide(ids[1], Decision::Rejected).unwrap();
+    r.mark(ids[2], Some("later".into())).unwrap();
+    r.adjust(ids[3], cut(16_100, 16_900, 50)).unwrap();
+    let touched = r.suggestions()[..4].to_vec();
+
+    // The same spots, found slightly differently, plus one new spot. Number 4 is not found again.
+    let mut again: Vec<_> = cuts[..4]
+        .iter()
+        .map(|c| proposal(cut(c.cut_out + 7, c.cut_in + 7, 90)))
+        .collect();
+    again.push(proposal(cut(40_000, 41_000, 100)));
+    r.propose(again).unwrap();
+
+    assert_eq!(r.suggestions()[..4], touched);
+    assert_eq!(r.suggestions().len(), 5);
+    assert_eq!(r.suggestions()[4].cut().cut_out, 40_000);
+    assert!(
+        !ids.contains(&r.suggestions()[4].id()),
+        "ids are never reused"
+    );
+}
+
+#[test]
+fn d5_accepted_cuts_never_collide() {
+    // The fades meet although the removed spans do not.
+    let (mut r, ids) = review(&[cut(1000, 2000, 400), cut(2300, 3000, 400)]);
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    assert_eq!(
+        r.decide(ids[1], Decision::Accepted),
+        Err(ReviewError::Collides(ids[0]))
+    );
+    r.adjust(ids[1], cut(2300, 3000, 100)).unwrap();
+    r.decide(ids[1], Decision::Accepted).unwrap();
+    // Dragging an accepted cut is held to the same rule, and a refusal changes nothing.
+    assert_eq!(
+        r.adjust(ids[1], cut(2100, 3000, 100)),
+        Err(ReviewError::Collides(ids[0]))
+    );
+    assert_eq!(r.get(ids[1]).unwrap().cut(), cut(2300, 3000, 100));
+    assert_eq!(r.cuts().unwrap().as_slice().len(), 2);
+}
+
+#[test]
+fn a_review_survives_being_saved() {
+    let (mut r, ids) = review(&[cut(1000, 2000, 100), cut(3000, 4000, 100)]);
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    r.mark(ids[1], Some("hm".into())).unwrap();
+    let saved = serde_json::to_string(&r).unwrap();
+    assert_eq!(serde_json::from_str::<Review>(&saved).unwrap(), r);
+}
+
+#[test]
+fn malformed_cuts_are_refused() {
+    let (mut r, ids) = review(&[cut(1000, 2000, 100)]);
+    for bad in [
+        cut(2000, 2000, 0),
+        cut(2000, 1000, 0),
+        cut(10, 500, 100),
+        cut(500, LENGTH, 100),
+        cut(500, 600, -2),
+    ] {
+        assert!(r.adjust(ids[0], bad).is_err(), "{bad:?}");
+        assert!(
+            Review::new(LENGTH).propose(vec![proposal(bad)]).is_err(),
+            "{bad:?}"
+        );
+    }
+}

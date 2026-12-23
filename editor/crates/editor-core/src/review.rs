@@ -1,0 +1,230 @@
+use crate::{Cut, CutError, CutList, Span};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Identifies a suggestion for as long as the review exists. Never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SuggestionId(u64);
+
+/// What the person has said about a suggestion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    /// Not decided. The audio stays in.
+    Open,
+    /// Cut, as the edit stands.
+    Accepted,
+    /// Leave the audio alone.
+    Rejected,
+}
+
+/// A cut that something thinks is worth making.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Proposal {
+    /// The suggested edit.
+    pub cut: Cut,
+    /// Who is speaking.
+    pub speaker: String,
+    /// Shown to the person, such as "um".
+    pub reason: String,
+    /// How sure it is that this is what `reason` says, 0 to 1.
+    pub confidence: f32,
+    /// How likely the join is to be inaudible, 0 to 1.
+    pub cleanliness: f32,
+}
+
+/// A proposal plus everything the person has done to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    id: SuggestionId,
+    proposal: Proposal,
+    cut: Cut,
+    decision: Decision,
+    marker: Option<String>,
+}
+
+impl Suggestion {
+    /// Names it in every call on [`Review`].
+    pub fn id(&self) -> SuggestionId {
+        self.id
+    }
+
+    /// The suggestion as first made. Comparing it with [`Self::cut`] shows what the person changed.
+    pub fn proposal(&self) -> &Proposal {
+        &self.proposal
+    }
+
+    /// The edit as it stands now. Playback and accept both use this (D2).
+    pub fn cut(&self) -> Cut {
+        self.cut
+    }
+
+    /// What the person has said so far.
+    pub fn decision(&self) -> Decision {
+        self.decision
+    }
+
+    /// The marker's text, if it has one.
+    pub fn marker(&self) -> Option<&str> {
+        self.marker.as_deref()
+    }
+
+    fn is_touched(&self) -> bool {
+        self.decision != Decision::Open || self.marker.is_some() || self.cut != self.proposal.cut
+    }
+
+    fn covers(&self, cut: Cut) -> bool {
+        let removed = |c: Cut| Span::new(c.cut_out, c.cut_in);
+        removed(self.cut).overlaps(removed(cut))
+            || removed(self.proposal.cut).overlaps(removed(cut))
+    }
+}
+
+/// Why a change to the review is refused. A refused change changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ReviewError {
+    /// Nothing here has that id.
+    #[error("no such suggestion")]
+    Unknown,
+    /// Longer than the episode.
+    #[error("the cut reaches past the end of the episode")]
+    PastEnd,
+    /// It would collide with this accepted suggestion (D5).
+    #[error("it runs into another accepted cut")]
+    Collides(SuggestionId),
+    /// The cut makes no sense by itself.
+    #[error(transparent)]
+    Cut(#[from] CutError),
+}
+
+/// Every suggestion for one episode and the decisions on them (D1). Recordings are not in here:
+/// an edit is only ever this list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    length: i64,
+    next_id: u64,
+    suggestions: Vec<Suggestion>,
+}
+
+impl Review {
+    /// `length` is the episode's length in samples before any cut.
+    pub fn new(length: i64) -> Self {
+        Self {
+            length,
+            next_id: 0,
+            suggestions: Vec::new(),
+        }
+    }
+
+    /// Replaces the suggestions nobody has touched, and leaves the rest exactly as they are (D4).
+    /// A proposal for a spot the person has already dealt with is dropped.
+    pub fn propose(&mut self, proposals: Vec<Proposal>) -> Result<(), ReviewError> {
+        for proposal in &proposals {
+            self.check(proposal.cut)?;
+        }
+        self.suggestions.retain(Suggestion::is_touched);
+        let touched = self.suggestions.len();
+        for proposal in proposals {
+            if self.suggestions[..touched]
+                .iter()
+                .any(|s| s.covers(proposal.cut))
+            {
+                continue;
+            }
+            self.suggestions.push(Suggestion {
+                id: SuggestionId(self.next_id),
+                cut: proposal.cut,
+                proposal,
+                decision: Decision::Open,
+                marker: None,
+            });
+            self.next_id += 1;
+        }
+        self.suggestions.sort_by_key(|s| (s.cut.cut_out, s.id));
+        Ok(())
+    }
+
+    /// Suggestions in episode order.
+    pub fn suggestions(&self) -> &[Suggestion] {
+        &self.suggestions
+    }
+
+    /// One suggestion by id.
+    pub fn get(&self, id: SuggestionId) -> Option<&Suggestion> {
+        self.suggestions.iter().find(|s| s.id == id)
+    }
+
+    /// Moves the edges or changes the fade. Allowed at any time, also after a decision, which it
+    /// leaves alone.
+    pub fn adjust(&mut self, id: SuggestionId, cut: Cut) -> Result<(), ReviewError> {
+        self.check(cut)?;
+        if self.find(id)?.decision == Decision::Accepted {
+            self.check_clear(id, cut)?;
+        }
+        self.find(id)?.cut = cut;
+        self.suggestions.sort_by_key(|s| (s.cut.cut_out, s.id));
+        Ok(())
+    }
+
+    /// Accepts, rejects or reopens. Accepting is refused if the cut would run into another
+    /// accepted one, because quietly changing either would break D2 (D5).
+    pub fn decide(&mut self, id: SuggestionId, decision: Decision) -> Result<(), ReviewError> {
+        if decision == Decision::Accepted {
+            let cut = self.find(id)?.cut;
+            self.check_clear(id, cut)?;
+        }
+        self.find(id)?.decision = decision;
+        Ok(())
+    }
+
+    /// Adds, changes or (with `None`) removes a marker, whatever the decision is (D3).
+    pub fn mark(&mut self, id: SuggestionId, marker: Option<String>) -> Result<(), ReviewError> {
+        self.find(id)?.marker = marker;
+        Ok(())
+    }
+
+    /// The edit as it stands: every accepted cut.
+    pub fn cuts(&self) -> Result<CutList, CutError> {
+        CutList::new(self.accepted().map(|s| s.cut))
+    }
+
+    /// Markers with their place in the edited episode.
+    pub fn markers(&self) -> Result<Vec<(i64, &str)>, CutError> {
+        let cuts = self.cuts()?;
+        Ok(self
+            .suggestions
+            .iter()
+            .filter_map(|s| Some((cuts.map(s.cut.cut_out), s.marker()?)))
+            .collect())
+    }
+
+    fn accepted(&self) -> impl Iterator<Item = &Suggestion> {
+        self.suggestions
+            .iter()
+            .filter(|s| s.decision == Decision::Accepted)
+    }
+
+    fn find(&mut self, id: SuggestionId) -> Result<&mut Suggestion, ReviewError> {
+        self.suggestions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or(ReviewError::Unknown)
+    }
+
+    fn check(&self, cut: Cut) -> Result<(), ReviewError> {
+        if cut.check()?.reach().end > self.length {
+            return Err(ReviewError::PastEnd);
+        }
+        Ok(())
+    }
+
+    fn check_clear(&self, id: SuggestionId, cut: Cut) -> Result<(), ReviewError> {
+        match self
+            .accepted()
+            .find(|s| s.id != id && s.cut.reach().overlaps(cut.reach()))
+        {
+            Some(other) => Err(ReviewError::Collides(other.id)),
+            None => Ok(()),
+        }
+    }
+}
