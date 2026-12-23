@@ -786,6 +786,12 @@ pub async fn xfer_in(msg: JsValue) -> Result<(), JsValue> {
         // copy of it too (cast-5udb.1).
         set(&o, "offer", offer_hex(&c));
         set(&o, "log", log);
+        // A FLAC copy: the original it was made from is still to come.
+        set(
+            &o,
+            "copy",
+            c.kind == SourceKind::Audio && c.format == "flac",
+        );
         post(&o);
     }
     list_locked().await?;

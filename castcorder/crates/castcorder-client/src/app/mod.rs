@@ -851,7 +851,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     .collect(),
             ),
             "synced" => {
-                if !get(&d, "log").is_truthy() {
+                if !get(&d, "log").is_truthy() && !get(&d, "copy").is_truthy() {
                     ui.delivered.update(|s| {
                         s.insert(string(&d, "name"));
                     });
