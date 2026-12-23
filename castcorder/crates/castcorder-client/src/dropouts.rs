@@ -47,17 +47,30 @@ impl Dropouts {
     }
 }
 
+/// Names as said in a sentence: "Greg", "Greg and Rachel", "Greg, Bo and
+/// Rachel".
+pub fn list(names: &[&str]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The banner's two parts for the people missing; `None` when nobody is.
 pub fn text(names: &[String]) -> Option<(String, &'static str)> {
-    let (last, rest) = names.split_last()?;
-    if rest.is_empty() {
+    let who = list(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    if names.is_empty() {
+        return None;
+    }
+    if names.len() == 1 {
         return Some((
-            format!("{last} is no longer in the call"),
+            format!("{who} is no longer in the call"),
             "If only their connection dropped, their device keeps recording and rejoins by itself.",
         ));
     }
     Some((
-        format!("{} and {last} are no longer in the call", rest.join(", ")),
+        format!("{who} are no longer in the call"),
         "If only their connections dropped, their devices keep recording and rejoin by themselves.",
     ))
 }

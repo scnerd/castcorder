@@ -12,6 +12,26 @@ pub struct Summary {
     pub takes: usize,
     /// A take was still recording: the host asks for no files until it stops.
     pub mid_take: bool,
+    /// Whose recordings had not all reached the host (a producer knows).
+    pub others: Vec<String>,
+}
+
+/// The "You left" page's line on everyone else's recordings, for a producer;
+/// `rooms` if this person's own rooms page follows them.
+pub fn others_line(names: &[String], rooms: bool) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let who: Vec<&str> = names.iter().map(String::as_str).collect();
+    let after = if rooms {
+        "Your rooms page shows what is still missing."
+    } else {
+        "The host's rooms page shows what is still missing."
+    };
+    Some(format!(
+        "Not everything was here when you left: recordings from {} were still to arrive. {after}",
+        crate::dropouts::list(&who)
+    ))
 }
 
 /// "1 file", "3 files".
@@ -137,6 +157,7 @@ mod tests {
             minutes,
             takes,
             mid_take: false,
+            others: Vec::new(),
         };
         assert_eq!(
             line(&s(48, 3)),

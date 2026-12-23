@@ -854,6 +854,10 @@ pub enum TrackState {
     Verified,
     /// Verified, and its aligned track is rendered.
     Aligned,
+    /// Not whole on the host, and its device is not connected: it goes on
+    /// when the device is back (appended). With no file name, the device
+    /// dropped out while the take recorded and never offered its track.
+    Offline,
 }
 
 /// One track of a take, as producers see it.

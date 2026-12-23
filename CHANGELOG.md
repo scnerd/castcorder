@@ -25,10 +25,28 @@ moves them under the new version (docs/release.md).
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
 
+- Someone who drops out of the call during a take and does not come back is listed as
+  missing, in the call, after leaving it and on the rooms page. Before, their recording was
+  never mentioned and the take looked complete.
+
+- The rooms page says whom to ask for recordings that are still to arrive, with a message to
+  copy for them, and each call says whether all its recordings are here. "Stop waiting" takes
+  one that will never come off the list; it is still saved if it does come.
+
+- A take's `aligned` folder holds a "STILL ARRIVING.txt" note naming whose recordings are not
+  there yet, until they are.
+
 - Reloading or closing a guest's browser page during a take asks first.
 
 ### Changed
 
+- When a late recording arrives, the aligned tracks already in the folder keep their timing
+  and are left as they are, so editing can start before everyone's is in. Before, a late track
+  that had started earliest moved the start of the take and rewrote all of them.
+- Recordings from someone who is not connected say "device offline" instead of "waiting to
+  send".
+- Takes of an earlier call are aligned as each recording arrives, as in the open call, instead
+  of only once all of them have.
 - On a page narrower than 1600 px, People no longer opens by itself beside the transcript, so
   the call keeps most of the page. The top bar's buttons stay on one row on a laptop.
 - The Recordings panel names your tracks in words ("Take 3, microphone: delivered") instead of

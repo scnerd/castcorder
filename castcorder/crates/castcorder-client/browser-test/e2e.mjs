@@ -116,6 +116,7 @@ import { hostRestartChecks } from './lib/hostrestart.mjs';
 import { joinFailChecks, cameraHangChecks, ownPageBridgeChecks } from './lib/joinfail.mjs';
 import { lateCameraChecks } from './lib/latecamera.mjs';
 import { leaveTakeChecks } from './lib/leavetake.mjs';
+import { missingChecks } from './lib/missing.mjs';
 import { formsChecks } from './lib/forms.mjs';
 import { lobbyChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
@@ -407,6 +408,7 @@ try {
   if (FULL && want('joinfail')) await section(joinFailChecks, cameraHangChecks, ownPageBridgeChecks);
   if (FULL && want('latecamera')) await section(lateCameraChecks);
   if (FULL && want('leavetake')) await section(leaveTakeChecks);
+  if (FULL && want('missing')) await section(missingChecks);
   if (FULL && want('forms')) await section(formsChecks);
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);
   // Every mode: in fallback the backups take the AudioWorklet path too.

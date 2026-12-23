@@ -118,6 +118,7 @@ pub fn track_state_label(s: TrackState) -> String {
         TrackState::Receiving { percent } => format!("receiving {percent}%"),
         TrackState::Verified => "verified (received)".into(),
         TrackState::Aligned => "verified, aligned".into(),
+        TrackState::Offline => "their device is offline".into(),
     }
 }
 

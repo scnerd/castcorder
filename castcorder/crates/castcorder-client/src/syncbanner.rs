@@ -67,7 +67,10 @@ pub fn others(state: &TracksState, me: &str) -> Vec<Owed> {
     let mut by: Vec<Vec<&TrackState>> = Vec::new();
     for t in &state.takes {
         for tr in &t.tracks {
-            let owed = matches!(tr.state, TrackState::Pending | TrackState::Receiving { .. });
+            let owed = matches!(
+                tr.state,
+                TrackState::Pending | TrackState::Receiving { .. } | TrackState::Offline
+            );
             if !owed || tr.participant == me {
                 continue;
             }
@@ -200,6 +203,15 @@ mod tests {
         assert_eq!(
             others_text(&o),
             "Still to arrive at the host: Greg, 2 files, sending 45%; Rachel, 1 file, waiting to send."
+        );
+        // Gone, with nothing offered: owed all the same.
+        let gone = TracksState {
+            folder: None,
+            takes: vec![take(1, vec![tr("Greg", TrackState::Offline)])],
+        };
+        assert_eq!(
+            others_text(&others(&gone, "Ann")),
+            "Still to arrive at the host: Greg, 1 file, device offline."
         );
         let done = TracksState {
             folder: None,

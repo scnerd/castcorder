@@ -989,6 +989,7 @@ fn room_card(
     let count = calls.len();
     let hidden = calls.iter().filter(|c| c.archived).count();
     let nm = StoredValue::new(name.clone());
+    let ask_link = link.clone();
     let archived_shown = move || open.archived.with(|s| s.contains(&nm.get_value()));
     let (p1, p2, p3, p4) = (name.clone(), name.clone(), name.clone(), name.clone());
     let (i1, i2, i3) = (name.clone(), name.clone(), name.clone());
@@ -1028,19 +1029,49 @@ fn room_card(
                 })}
                 {move || (!incoming.with(Vec::is_empty)).then(|| {
                     let rows = incoming.get();
+                    let mut away: Vec<&str> = rows.iter()
+                        .filter(|t| crate::incoming::key(&t.state) == "offline")
+                        .map(|t| t.participant.as_str())
+                        .collect();
+                    away.sort_unstable();
+                    away.dedup();
+                    let ask = crate::incoming::ask(&away).map(|line| {
+                        let (key, text) = (format!("{}/ask", nm.get_value()), crate::incoming::message(&ask_link));
+                        let shown = key.clone();
+                        view! {
+                            <p class="small incoming-ask">{line}" "
+                                <button class="btn tiny outline copy-ask" on:click=move |_| copy(key.clone(), text.clone())>
+                                    {move || {
+                                        let c = copied.get();
+                                        if c == shown { "Copied" }
+                                        else if c.strip_prefix('!') == Some(shown.as_str()) { "Could not copy" }
+                                        else { "Copy a message for them" }
+                                    }}
+                                </button>
+                            </p>
+                        }
+                    });
                     view! {
                         <div class="room-incoming" role="status">
                             <h3>"Still to arrive"</h3>
                             <p class="small muted">"These recordings are safe on each person's device. Each finishes by itself while Castcorder (or the call page) is open on both ends."</p>
+                            {ask}
                             <ul>
                                 {rows.into_iter().map(|t| {
-                                    let label = crate::incoming::label(&t.state, t.percent);
+                                    let label = crate::incoming::label(&t.state, t.percent, !t.file.is_empty());
                                     let key = crate::incoming::key(&t.state);
+                                    let body = serde_json::json!({ "room": nm.get_value(), "call": t.call.clone(), "take": t.take, "participant": t.participant.clone() });
+                                    let stop = (key == "offline").then(|| view! {
+                                        <button class="btn tiny ghost stop-waiting"
+                                            title="Take it off this list. If it arrives after all, it is still saved."
+                                            on:click=move |_| act("/rooms/stop-waiting", body.clone(), "No longer waiting for it. If it arrives after all, it is still saved.")>"Stop waiting"</button>
+                                    });
                                     view! {
                                         <li class="incoming-track" data-take=t.take data-call=t.call.clone() data-state=key title=t.file.clone()>
                                             <span class="incoming-who">{format!("{} - take {} - {}", t.call, t.take, t.participant)}</span>
                                             <progress max="100" value=t.percent></progress>
                                             <span class="incoming-pct">{label}</span>
+                                            {stop}
                                         </li>
                                     }
                                 }).collect_view()}
@@ -1197,12 +1228,19 @@ fn room_card(
                             let next = current.as_deref() == Some(c.id.as_str());
                             let clive = c.live;
                             let is_archived = c.archived;
+                            let call_id = c.id.clone();
                             let shown = move || !is_archived || archived_shown();
                             view! {
                                 <li class="call-row" data-call=c.id.clone() class:next=next class:archived=is_archived hidden=move || !shown()>
                                     <span class="call-when" title=when(c.started_ms)>{day(c.started_ms)}</span>
                                     <span class="small call-takes">{takes(c.takes)}</span>
                                     <span class="small muted call-id">{c.id.clone()}</span>
+                                    {move || {
+                                        let missing = incoming.with(|l| l.iter().filter(|t| t.call == call_id).count());
+                                        crate::incoming::call_state(c.takes, missing, clive).map(|words| view! {
+                                            <span class="chip call-state" class:ok=missing == 0 class:warn={missing > 0}>{words}</span>
+                                        })
+                                    }}
                                     <Show when=move || clive><span class="chip ok">"Live"</span></Show>
                                     <Show when=move || next && !clive><span class="chip">"Next join"</span></Show>
                                     <Show when=move || is_archived><span class="chip">"Archived"</span></Show>

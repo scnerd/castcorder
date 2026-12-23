@@ -29,14 +29,25 @@
 //!
 //! # Rendering
 //!
-//! The take runs from the earliest track start to the latest track end, at
-//! the most common sample rate of its tracks. Each output sample is taken at
+//! The take runs from the earliest track start, or from when the host started
+//! it if that is earlier (`times.jsonl`), to the latest track end, at the most
+//! common sample rate of its tracks. Each output sample is taken at
 //! its exact source position by a windowed-sinc interpolator (offset, drift
 //! and rate in one mapping); gaps between segments, and frames dropped by
 //! the capture path, are silence. [`Mode::OffsetOnly`] skips the
 //! resampling: each run of samples is copied as is, from the nearest output
 //! sample to its start (resampled at the nominal ratio only if its rate
 //! differs from the take's). Sample formats and channel layouts are kept.
+//!
+//! # Aligning again
+//!
+//! A take is aligned as soon as one track is here, and again as others land,
+//! perhaps days later, when someone is already editing the first ones. So a
+//! later run keeps the timeline of the run before it (what a late track
+//! recorded before that timeline starts, a fraction of a second, is left out of
+//! its aligned copy; the raw track has it), and leaves an aligned file that
+//! would come out the same alone: an editor may hold it open, and on Windows
+//! it could not be replaced.
 //!
 //! # Memory and size
 //!
@@ -56,7 +67,7 @@ mod model;
 mod output;
 mod sinc;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use castcorder_core::library::{MANIFEST, ManifestEntry, parse_manifest};
@@ -64,7 +75,7 @@ use castcorder_core::timing::{self, SUFFIX};
 use castcorder_port_capture::SampleFormat;
 use castcorder_port_disk::{Storage, StorageFile};
 use castcorder_recorder::{TrackReader, track_info};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 pub use model::{ClockFit, Discontinuity};
@@ -90,7 +101,7 @@ pub fn aligned_name(base: &str, flac: bool) -> String {
 pub const DEFAULT_RF64_THRESHOLD: u64 = 0xFFFF_FFFF - 4096;
 
 /// How the tracks are placed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
     /// Offset and drift corrected, resampled (the default).
@@ -188,18 +199,22 @@ fn timing_for<'a>(entries: &'a [ManifestEntry], e: &ManifestEntry) -> Option<&'a
 /// in the manifest like a guest's) are all in: every audio track verified,
 /// each with a verified timing file, and at least one of them.
 pub fn ready(entries: &[ManifestEntry]) -> bool {
-    let mut any = false;
-    for e in entries
+    entries
+        .iter()
+        .any(|e| is_audio_track(e) && !superseded(entries, e))
+        && waiting_for(entries).is_empty()
+}
+
+/// Everyone (by display name, sorted) with an audio track of the take that
+/// cannot be aligned yet: it, or its timing file, is still to arrive.
+pub fn waiting_for(entries: &[ManifestEntry]) -> Vec<String> {
+    let names: BTreeSet<&String> = entries
         .iter()
         .filter(|e| is_audio_track(e) && !superseded(entries, e))
-    {
-        any = true;
-        let has_timing = timing_for(entries, e).is_some_and(|t| t.verified);
-        if !e.verified || !has_timing {
-            return false;
-        }
-    }
-    any
+        .filter(|e| !e.verified || !timing_for(entries, e).is_some_and(|t| t.verified))
+        .map(|e| &e.participant)
+        .collect();
+    names.into_iter().cloned().collect()
 }
 
 /// Whether a take can be aligned now: at least one audio track is verified
@@ -433,7 +448,11 @@ pub struct TrackSummary {
     pub channels: u16,
     /// `i16`, `i24` or `f32`.
     pub sample_format: String,
-    /// Where the track's first frame lands, seconds after the take start.
+    /// Frames in the aligned file; one kept from an earlier run ends sooner
+    /// than the take if a longer track came later.
+    pub frames: u64,
+    /// Where the track's first frame lands, seconds after the take start
+    /// (negative: that much of its beginning is not in the aligned file).
     pub offset_s: f64,
     /// The device clock against the host's, refit offline.
     pub clock: ClockFit,
@@ -455,7 +474,7 @@ pub struct TakeSummary {
     pub start_host_us: i64,
     /// Output sample rate.
     pub sample_rate: u32,
-    /// Frames in every aligned track.
+    /// Frames from the take's start to its latest track's end.
     pub frames: u64,
     /// Resampled or offset only.
     pub mode: Mode,
@@ -468,6 +487,70 @@ pub struct TakeSummary {
     /// The marker exports and summary, in `aligned/`.
     pub files: Vec<String>,
 }
+
+/// What a later run needs of the take's last summary (module docs, "Aligning
+/// again").
+#[derive(Deserialize)]
+struct Prior {
+    start_host_us: i64,
+    sample_rate: u32,
+    #[serde(default)]
+    frames: u64,
+    mode: Mode,
+    tracks: Vec<PriorTrack>,
+}
+
+#[derive(Deserialize)]
+struct PriorTrack {
+    aligned: String,
+    #[serde(default)]
+    frames: Option<u64>,
+    sample_rate: u32,
+    channels: u16,
+    sample_format: String,
+    segments: Vec<PriorSegment>,
+}
+
+#[derive(Deserialize)]
+struct PriorSegment {
+    file: String,
+    frames: u64,
+    start_s: f64,
+    end_s: f64,
+}
+
+impl Prior {
+    fn read<S: Storage>(out_dir: &S, take: u32) -> Option<Prior> {
+        let bytes = read_all(out_dir, &format!("take{take:02}_alignment.json")).ok()?;
+        serde_json::from_slice(&bytes)
+            .inspect_err(|e| warn!(take, error = %e, "earlier alignment summary unreadable"))
+            .ok()
+    }
+
+    /// The frames of the aligned file `new` describes, if the earlier run
+    /// wrote the very same one (on the same timeline: the caller checks).
+    fn same_track(&self, new: &TrackSummary) -> Option<u64> {
+        let near = |a: f64, b: f64| (a - b).abs() < 2e-6;
+        let t = self.tracks.iter().find(|t| t.aligned == new.aligned)?;
+        let same = t.sample_rate == new.sample_rate
+            && t.channels == new.channels
+            && t.sample_format == new.sample_format
+            && t.segments.len() == new.segments.len()
+            && t.segments.iter().zip(&new.segments).all(|(a, b)| {
+                a.file == b.file
+                    && a.frames == b.frames
+                    && near(a.start_s, b.start_s)
+                    && near(a.end_s, b.end_s)
+            });
+        same.then(|| t.frames.unwrap_or(self.frames))
+    }
+}
+
+/// How much of a late track may start before the timeline already in use.
+/// Tracks of people present from the start begin within a fraction of a second
+/// of each other; more means the earlier run only had someone who joined
+/// mid-take and no start time, and its timeline is dropped.
+const MAX_PREROLL_US: f64 = 5_000_000.0;
 
 struct Loaded {
     found: Found,
@@ -663,6 +746,15 @@ fn format_name(f: SampleFormat) -> &'static str {
     }
 }
 
+/// When the host started the take, if its `times.jsonl` says.
+fn take_started<S: Storage>(dir: &S) -> io::Result<Option<i64>> {
+    use castcorder_core::library::{TIMES, parse_times};
+    if !dir.exists(TIMES)? {
+        return Ok(None);
+    }
+    Ok(parse_times(&read_all(dir, TIMES)?).started_us)
+}
+
 /// Render the aligned tracks, markers and summary of the take in `dir`
 /// (module docs). Raw files are only read. Fails if no track can be placed.
 pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSummary> {
@@ -763,10 +855,21 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         ));
     }
     // The take's span and rate.
-    let t0 = tracks
+    let take = tracks.iter().map(|t| t.take).find(|t| *t > 0).unwrap_or(0);
+    let out_dir = dir.subdir(ALIGNED_DIR)?;
+    let prior = Prior::read(&out_dir, take);
+    let earliest = tracks
         .iter()
         .flat_map(|t| t.segs.iter().map(SegmentModel::start))
         .fold(f64::INFINITY, f64::min);
+    let kept_t0 = prior
+        .as_ref()
+        .map(|p| (p.start_host_us - base) as f64)
+        .filter(|t0| earliest - t0 > -MAX_PREROLL_US);
+    let t0 = match kept_t0 {
+        Some(t0) => t0,
+        None => take_started(dir)?.map_or(earliest, |us| earliest.min((us - base) as f64)),
+    };
     let t1 = tracks
         .iter()
         .flat_map(|t| t.segs.iter().map(SegmentModel::end))
@@ -782,9 +885,11 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         .expect("tracks is not empty");
     let r = f64::from(rate);
     let n_out = ((t1 - t0) * r / 1e6).round().max(0.0) as usize;
-    let take = tracks.iter().map(|t| t.take).find(|t| *t > 0).unwrap_or(0);
     let start_host_us = base + t0.round() as i64;
-    let out_dir = dir.subdir(ALIGNED_DIR)?;
+    // Only files of the same timeline can stay.
+    let prior = prior.filter(|p| {
+        p.start_host_us == start_host_us && p.sample_rate == rate && p.mode == cfg.mode
+    });
     let secs = |h: f64| (h - t0) / 1e6;
     let mut markers = vec![Marker {
         start_s: 0.0,
@@ -880,6 +985,30 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
                 out_dir.remove(&other)?;
             }
         }
+        let mut summary = TrackSummary {
+            aligned: name.clone(),
+            who: t.found.who.clone(),
+            device: t.found.device.clone(),
+            source: t.found.source.clone(),
+            timing: t.found.timing_file.clone(),
+            sample_rate: t.rate,
+            channels: t.channels,
+            sample_format: format_name(out_format).into(),
+            frames: n_out as u64,
+            offset_s: seg_sum.first().map_or(0.0, |s| s.start_s),
+            clock: t.clock,
+            drift_ppm,
+            segments: seg_sum,
+            gaps,
+        };
+        if let Some(frames) = prior.as_ref().and_then(|p| p.same_track(&summary))
+            && out_dir.exists(&name)?
+        {
+            info!(take, track = %name, "aligned track unchanged; left alone");
+            summary.frames = frames;
+            summaries.push(summary);
+            continue;
+        }
         let description = format!(
             "castcorder aligned track: take {take}, {label} ({:?})",
             cfg.mode
@@ -945,25 +1074,13 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
                 return Err(e);
             }
         }
-        let offset_s = seg_sum.first().map_or(0.0, |s| s.start_s);
-        info!(take, track = %name, offset_s, drift_ppm, clock_offset_us = t.clock.offset_us,
-            clock_drift_ppm = t.clock.drift_ppm, segments = seg_sum.len(), gaps = gaps.len(),
+        info!(take, track = %name, offset_s = summary.offset_s, drift_ppm, clock_offset_us = t.clock.offset_us,
+            clock_drift_ppm = t.clock.drift_ppm, segments = summary.segments.len(), gaps = summary.gaps.len(),
             frames = n_out, "aligned track written");
-        summaries.push(TrackSummary {
-            aligned: name,
-            who: t.found.who.clone(),
-            device: t.found.device.clone(),
-            source: t.found.source.clone(),
-            timing: t.found.timing_file.clone(),
-            sample_rate: t.rate,
-            channels: t.channels,
-            sample_format: format_name(out_format).into(),
-            offset_s,
-            clock: t.clock,
-            drift_ppm,
-            segments: seg_sum,
-            gaps,
-        });
+        summaries.push(summary);
+    }
+    for m in &mut markers {
+        m.start_s = m.start_s.max(0.0);
     }
     markers.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
     let stem = format!("take{take:02}");

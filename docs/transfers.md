@@ -244,10 +244,15 @@ room or call is live or which call the device is in now, so any later connection
 
 A device shows its own owed items and where each stands; the host's home lists every item still
 to arrive per call with the reason (receiving, next in line, device offline); producers in a
-call see others' owed items. A track still recording is not owed yet.
+call see others' owed items. A track still recording is not owed yet, unless its device is gone:
+a device that recorded a take, is not connected and has offered no audio of it is listed as
+missing until it offers it or the host stops waiting. The take's `aligned` folder says so too.
 
-- Source: David, 2026-12-16 (#286, #289).
+- Source: David, 2026-12-16 (#286, #289); the never-offered track, walkthrough 2026-12-23.
 - Checked by: `castcorder-host/src/call/routing.rs::the_home_lists_every_track_still_expected_with_where_it_stands`,
+  `castcorder-host/src/call/routing.rs::the_home_lists_who_dropped_out_before_offering_their_track`,
+  `castcorder-host/src/stillarriving.rs::the_note_names_who_is_missing_until_nobody_is_waited_for`,
+  `castcorder-client/browser-test/lib/missing.mjs`,
   `castcorder-client/src/delivery.rs::a_track_goes_recording_waiting_uploading_delivered`,
   `castcorder-client/src/syncbanner.rs::my_files_owed_count_waiting_and_uploading_only`,
   `castcorder-client/src/syncbanner.rs::a_producer_sees_everyone_elses_files_still_owed_across_takes`,

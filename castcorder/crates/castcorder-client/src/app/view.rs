@@ -696,6 +696,9 @@ fn LeftPage(
                         {move || { let (sent, whole, _) = progress(); crate::leftcall::sent_line(sent, whole, local || in_app) }}</span>
                     <span class="small" id="sync-state" hidden=move || sync_words().is_empty()>{sync_words}</span>
                 </div>
+                {move || summary().and_then(|s| crate::leftcall::others_line(&s.others, local || in_app)).map(|line| view! {
+                    <span class="small warn-text" id="left-others">{line}</span>
+                })}
                 <div class="row">
                     <button id="join" class="btn primary" on:click=on_join>"Rejoin"</button>
                     <button id="your-calls" class="btn outline" on:click=your_calls hidden=move || rejoin::load().is_empty()>"Your calls"</button>

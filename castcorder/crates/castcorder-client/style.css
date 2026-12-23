@@ -749,10 +749,11 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .room-incoming { flex-basis: 100%; margin: 6px 0 2px; }
 .room-incoming h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .room-incoming ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.incoming-track { display: grid; grid-template-columns: minmax(120px, 220px) 1fr 8em; gap: 10px; align-items: center; font-size: 13px; }
+.incoming-track { display: grid; grid-template-columns: minmax(160px, 280px) minmax(60px, 1fr) minmax(0, 24em) 7.5em; gap: 10px; align-items: center; font-size: 13px; }
 .incoming-track progress { width: 100%; height: 8px; }
 .incoming-pct { color: var(--muted); }
-.incoming-track { grid-template-columns: minmax(160px, 280px) 1fr 18em; }
+.incoming-track .stop-waiting { justify-self: end; }
+.incoming-ask { margin: 4px 0 8px; }
 .incoming-track[data-state="offline"] .incoming-pct { color: var(--warn); }
 .room-incoming h3 { color: var(--warn); }
 /* The home's banner over the rooms while any recording is still to arrive (2026-12-16). */

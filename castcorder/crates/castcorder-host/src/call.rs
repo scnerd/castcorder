@@ -187,6 +187,20 @@ pub enum Command {
         /// Whether it was done, or why not.
         reply: mpsc::Sender<Result<(), String>>,
     },
+    /// Stop waiting for a person's recordings of a take that never came (the
+    /// host machine's home): it is no longer listed as missing.
+    StopWaiting {
+        /// The room.
+        room: String,
+        /// The call.
+        call: String,
+        /// The take.
+        take: u32,
+        /// The person's display name.
+        participant: String,
+        /// Whether it was done, or why not.
+        reply: mpsc::Sender<Result<(), String>>,
+    },
     /// Delete a past call's recordings for good (the host machine's home).
     DeleteCall {
         /// The room.
@@ -433,6 +447,9 @@ pub struct Call<C: Clock = SystemClock> {
     aligned: crate::tracks::Aligned,
     /// Whether takes aligned in an earlier run were read into `aligned`.
     aligned_seeded: bool,
+    /// Who recorded each take of the open call, read from its folder when
+    /// first asked for.
+    expected: BTreeMap<u32, castcorder_core::expected::Expected>,
     /// The [`Event::Tracks`] each producer connection was last sent.
     tracks_sent: BTreeMap<u64, TracksState>,
     /// When the tracks state is next worked out (host timeline, us).
@@ -587,10 +604,14 @@ fn spawn_aligner(
                     }
                     Err(e) => warn!(take, error = %e, "take not aligned"),
                 }
-                // Another call's take, all in: every track as FLAC too, beside
+                crate::stillarriving::update(take, &dir);
+                // Another call's take, once all in: every track as FLAC too, beside
                 // its WAV (cast-4yhj). The open call's tracks are converted as
                 // each lands, by the convert thread (cast-5nbd).
-                if !open {
+                if !open
+                    && castcorder_core::library::read_entries(&dir)
+                        .is_ok_and(|e| castcorder_align::ready(&e))
+                {
                     crate::local::convert_take(&dir);
                 }
                 // Then the room's WAV policy (cast-yztg), here once the take
@@ -683,6 +704,7 @@ impl<C: Clock + Clone> Call<C> {
             convert: None,
             aligned: Default::default(),
             aligned_seeded: false,
+            expected: BTreeMap::new(),
             tracks_sent: BTreeMap::new(),
             tracks_due_us: 0,
             disk: BTreeMap::new(),
@@ -940,8 +962,46 @@ impl<C: Clock + Clone> Call<C> {
         }
         if self.recorders.ack(id.0, &ack) {
             self.recorders_dirty = true;
+            if ack.kind == SourceKind::Audio && ack.state == SourceState::Recording {
+                self.expect_from(id, ack.take);
+            }
         }
         Response::Done
+    }
+
+    /// Note in the take's folder that this guest's device records it, so its
+    /// recording is known to be missing if the device drops out and never
+    /// offers it.
+    fn expect_from(&mut self, id: GuestId, take: TakeId) {
+        let (Some(device), Some(name)) = (self.room.device_of(id.0), self.names.get(&id)) else {
+            return;
+        };
+        let (device, name) = (device.to_string(), name.clone());
+        let Some(dir) = self.take_folder(take) else {
+            return;
+        };
+        if let Err(e) = self.expected_of(&dir, take).recorded(&dir, &device, &name) {
+            warn!(take = take.0, name = %name, error = %e, "not noted that this device records the take");
+        }
+    }
+
+    /// A take's folder in the open call.
+    fn take_folder(&mut self, take: TakeId) -> Option<FsStorage> {
+        self.library.as_mut()?.take_dir(take).ok().cloned()
+    }
+
+    /// Who recorded a take of the open call, from memory, else from `dir`.
+    fn expected_of(
+        &mut self,
+        dir: &FsStorage,
+        take: TakeId,
+    ) -> &mut castcorder_core::expected::Expected {
+        self.expected.entry(take.0).or_insert_with(|| {
+            castcorder_core::expected::Expected::read(dir).unwrap_or_else(|e| {
+                warn!(take = take.0, error = %e, "who recorded the take not read");
+                Default::default()
+            })
+        })
     }
 
     /// The host's own microphone recording or lost (its recorder says so).
@@ -1554,7 +1614,8 @@ impl<C: Clock + Clone> Call<C> {
     }
 
     /// Queue alignment of `take` of another call (filed into its folder by
-    /// a sync-only connection or an `OfferCallTrack`), if all its tracks are in.
+    /// a sync-only connection or an `OfferCallTrack`), of what has arrived: like
+    /// the open call's, it is aligned again as the rest lands.
     fn align_elsewhere(&mut self, key: &str, take: TakeId) {
         let keep_wav = self.keep_wav_for(key.split('/').next().unwrap_or_default());
         let (Some(tx), Some(library)) = (&self.align, self.elsewhere.get_mut(key)) else {
@@ -1563,7 +1624,7 @@ impl<C: Clock + Clone> Call<C> {
         if take.0 == 0 {
             return;
         }
-        let ready = library.entries(take).map(|e| castcorder_align::ready(&e));
+        let ready = library.entries(take).map(|e| castcorder_align::usable(&e));
         match (ready, library.take_dir(take)) {
             (Ok(true), Ok(dir)) => {
                 info!(call = %key, take = take.0, "aligning a take of another call");
@@ -1624,9 +1685,14 @@ impl<C: Clock + Clone> Call<C> {
             .chain(self.participant.iter().map(|p| p.name.clone()))
             .collect();
         let aligned = self.aligned.lock().map(|a| a.clone()).unwrap_or_default();
+        let connected: Vec<String> = self.live_sync().connected.into_iter().collect();
         let mut out = Vec::new();
         for t in takes {
             let take = TakeId(t);
+            let expected = match self.take_folder(take) {
+                Some(dir) => self.expected_of(&dir, take).clone(),
+                None => Default::default(),
+            };
             let Some(library) = self.library.as_mut() else {
                 break;
             };
@@ -1637,6 +1703,14 @@ impl<C: Clock + Clone> Call<C> {
                     continue;
                 }
             };
+            // Not connected and nothing offered. A connected device that has
+            // offered nothing yet is just finishing its file.
+            let missing: Vec<String> = expected
+                .missing(&entries)
+                .into_iter()
+                .filter(|m| !connected.contains(&m.device))
+                .map(|m| m.name)
+                .collect();
             let recording: &[String] = if recording_take == Some(take) {
                 &who
             } else {
@@ -1651,9 +1725,13 @@ impl<C: Clock + Clone> Call<C> {
             out.push(crate::tracks::take_tracks(
                 take,
                 &entries,
-                &receiving,
-                aligned.get(&t),
-                recording,
+                crate::tracks::Now {
+                    receiving: &receiving,
+                    aligned: aligned.get(&t),
+                    recording,
+                    connected: &connected,
+                    missing: &missing,
+                },
                 length_s,
             ));
         }
@@ -2552,6 +2630,15 @@ impl<C: Clock + Clone> Call<C> {
                 reply,
             } => {
                 let _ = reply.send(self.archive_call(&room, &call, archived));
+            }
+            Command::StopWaiting {
+                room,
+                call,
+                take,
+                participant,
+                reply,
+            } => {
+                let _ = reply.send(self.stop_waiting(&room, &call, TakeId(take), &participant));
             }
             Command::DeleteCall { room, call, reply } => {
                 let _ = reply.send(self.delete_call(&room, &call));
