@@ -71,7 +71,8 @@ export async function missingChecks() {
   await waitFor(async () => (await P.locator('#dropouts').count()) > 0, 'P is told again', 40000);
   await P.click('#take-stop');
   await P.goto(HTTP + '/');
-  await card.locator('.stop-waiting').first().click({ timeout: 20000 });
+  // Pat's own track is on the list too for a moment, until this page connects.
+  await card.locator('.incoming-track', { hasText: 'Gus' }).locator('.stop-waiting').first().click({ timeout: 20000 });
   await waitFor(async () => (await rooms()).incoming.every((t) => t.participant !== 'Gus'), 'nobody waits for Gus', 10000);
   check(true, 'Stop waiting takes it off the list');
 }
