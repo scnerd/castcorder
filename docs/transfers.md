@@ -174,12 +174,13 @@ live call is paced, whichever host it goes to.
 
 A device's items go one at a time in this order: audio, then video, then logs; within audio,
 FLAC copies and every other audio item before any original WAV; the newest call first; then the
-oldest take; then by name. A transfer under way yields to any newly offered item that ranks
+oldest take; then the main microphone, all its parts, before backup microphones; then by name. A transfer under way yields to any newly offered item that ranks
 before it, keeps what it received, and resumes when it is back on top.
 
 - Source: design.md "Rooms and calls" (newest call first, #280); David 2026-11-29 (FLAC first).
 - Checked by: `castcorder-core/src/sync.rs::audio_before_video_then_oldest_take_first`,
   `castcorder-core/src/sync.rs::logs_sort_after_audio_and_video_of_any_take`,
+  `castcorder-core/src/sync.rs::every_part_of_the_main_microphone_goes_before_a_backup_of_its_take`,
   `castcorder-core/src/sync.rs::originals_whose_flac_went_first_follow_all_other_audio`,
   `castcorder-core/tests/cross_call_sim.rs::an_older_calls_transfer_yields_to_the_current_calls_track_and_resumes`,
   `castcorder-core/tests/original_yields_sim.rs::the_copy_supersedes_an_original_in_flight_and_the_original_resumes`,

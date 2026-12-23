@@ -44,7 +44,9 @@ fn text(take: u32, names: &[String], safety: bool) -> String {
          Castcorder, or the call link in the same browser they used for the call, and\n\
          to keep it open until it says everything is delivered.\n\n\
          Each one is lined up and added here by itself once it arrives. The files\n\
-         already here keep their timing, so you can start editing with them.\n\
+         already here keep their timing, so you can start editing with them. If more\n\
+         of someone's recording arrives, a fuller file replaces theirs, in step with\n\
+         the rest like the one before.\n\
          {copies}\n\
          Castcorder removes this note when the take is complete.\n"
     )

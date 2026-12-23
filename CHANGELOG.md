@@ -100,29 +100,45 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- Someone who switches microphone or reconnects during a take is one lined-up file to edit. Each
+  part used to be a file of its own.
+
+- After a take, everything from your main microphone is sent before your backup microphones.
+
 - When a late recording arrives, the aligned tracks already in the folder keep their timing
   and are left as they are, so editing can start before everyone's is in. Before, a late track
   that had started earliest moved the start of the take and rewrote all of them.
+
 - A guest who joins before the host has started Castcorder reads that the host isn't online yet
   and that they will join by themselves, instead of a count of attempts. The host's rooms page
   says when guests can't join by link because it is not online.
+
 - Contacts: what became of a link you made or pasted is said in the Add contact panel, not
   behind it; Enter adds a pasted link, and a wrong one stays there to be corrected. After
   inviting someone to a room there is a Join button beside it.
+
 - On macOS and Linux a computer goes by its own name to contacts, instead of "This computer".
+
 - A guest no longer reads "Take saved" for a moment before their recording is even sent.
+
 - Aligned tracks end a second after the take was stopped, so they are all of one length
   whichever arrived first.
+
 - Recordings from someone who is not connected say "device offline" instead of "waiting to
   send".
+
 - Takes of an earlier call are aligned as each recording arrives, as in the open call, instead
   of only once all of them have.
+
 - On a page narrower than 1600 px, People no longer opens by itself beside the transcript, so
   the call keeps most of the page. The top bar's buttons stay on one row on a laptop.
+
 - The Recordings panel names your tracks in words ("Take 3, microphone: delivered") instead of
   by file, and says each thing once.
+
 - Recordings that wait for a take to stop say so, on the rooms page and after leaving a call,
   instead of "next in line".
+
 - Aligned tracks are named `<track>.aligned.flac` (or `.aligned.wav`), like `.lossy.flac`, so
   one copied out of the take's `aligned` folder is still told apart from its raw track.
   Re-aligning an older take replaces its old-named aligned files.
