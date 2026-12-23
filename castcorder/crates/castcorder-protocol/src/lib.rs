@@ -439,6 +439,9 @@ pub enum SourceState {
     /// speakers; [`SourceState::Recording`] again with headphones on
     /// (appended).
     Spill,
+    /// Its device has no room left: what it hears now is not saved;
+    /// [`SourceState::Recording`] again once there is room (appended).
+    NotSaved,
 }
 
 /// One participant's recording, as the track chip on their tile shows it.
@@ -479,6 +482,9 @@ pub enum RecorderState {
     /// It records, but a microphone of it picks up the others from the
     /// speakers (appended).
     Spill,
+    /// Its device has no room left, so what a microphone of it hears now is
+    /// not saved (appended).
+    NotSaved,
 }
 
 /// One source of one device that cannot be recorded as the recording profile
@@ -1801,6 +1807,7 @@ mod tests {
         assert_eq!(encode(&SourceState::Silent), vec![3]);
         assert_eq!(encode(&SourceState::Clipping), vec![4]);
         assert_eq!(encode(&SourceState::Spill), vec![5]);
+        assert_eq!(encode(&SourceState::NotSaved), vec![6]);
         assert_eq!(
             encode(&Request::SourceAck(SourceAck {
                 take: TakeId(2),
@@ -1841,6 +1848,7 @@ mod tests {
         assert_eq!(encode(&RecorderState::Silent), vec![5]);
         assert_eq!(encode(&RecorderState::Clipping), vec![6]);
         assert_eq!(encode(&RecorderState::Spill), vec![7]);
+        assert_eq!(encode(&RecorderState::NotSaved), vec![8]);
         assert_eq!(
             encode(&Event::Recorders(vec![Recorder {
                 participant: ParticipantId(3),

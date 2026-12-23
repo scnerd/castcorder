@@ -172,6 +172,10 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- A device that runs out of storage during a take no longer goes on saying "Recording" while nothing
+  is written. The guest and the producers are told, saving goes on by itself once there is room, the
+  missing part is silence so the rest stays in time, and what was saved is always sent to the host.
+
 - The host no longer reads "Take saved" while a guest's device is still preparing its recording. The
   take lists them as "waiting to send" from the moment it stops.
 

@@ -1078,6 +1078,7 @@ fn Call(ui: Ui) -> impl IntoView {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
                     <super::endcall::BusyElsewhere ui=ui/>
+                    <devices::StorageFull ui=ui/>
                     <devices::SilentMic ui=ui/>
                     <devices::LoudMic ui=ui/>
                     <devices::SpillMic ui=ui/>

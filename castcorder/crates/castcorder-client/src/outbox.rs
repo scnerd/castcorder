@@ -495,7 +495,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         );
         prepare_later();
     }
-    add_log_files().await?;
+    if let Err(e) = add_log_files().await {
+        warn!(error = %describe(&e), "log files not added to outbox this pass");
+    }
     let (offers, rooms, calls, scopes) = (Array::new(), Array::new(), Array::new(), Array::new());
     OUTBOX.with(|o| {
         if let Some(o) = o.borrow().as_ref() {

@@ -51,6 +51,8 @@ struct Active {
     bytes: u64,
     chunks: u64,
     max_write_ms: f64,
+    /// A chunk was not written (no room): the track ends before it.
+    cut: bool,
 }
 
 enum State {
@@ -163,6 +165,11 @@ impl Active {
     }
 
     fn chunk(&mut self, msg: &JsValue) -> Result<(), JsValue> {
+        // The chunks are one stream: after one that was not written, the
+        // later ones cannot be played, and what is there already can.
+        if self.cut {
+            return Ok(());
+        }
         let blob = get(msg, "blob");
         let reader = Reflect::construct(
             &get(&js_sys::global(), "FileReaderSync").unchecked_into::<js_sys::Function>(),
@@ -302,6 +309,7 @@ async fn open(name: &str, msg: &JsValue) -> Result<Active, JsValue> {
         bytes: 0,
         chunks: 0,
         max_write_ms: 0.0,
+        cut: false,
     };
     let (timeline, samples) = clock_snapshot();
     a.timing_line(&TimingLine::Header(Header {
@@ -378,6 +386,12 @@ pub(crate) fn handle(msg: JsValue) {
                     _ => Ok(()),
                 };
                 if let Err(e) = r {
+                    a.cut = true;
+                    let o = crate::js::object();
+                    set(&o, "type", "saving");
+                    set(&o, "source", "cam");
+                    set(&o, "saving", false);
+                    post(&o);
                     warn!(track = %a.name, error = %describe(&e), "video chunk not written");
                     post_error("video chunk", &e);
                 }

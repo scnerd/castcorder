@@ -799,7 +799,9 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     rpc::ack_source(take, "mic", SourceKind::Audio, devices::mic_state("mic"));
                 }
             }
+            "saving" => devices::on_saving(ui, &d),
             "stopped" => {
+                devices::saved_afresh(ui, "mic");
                 ui.recording.set(format!("stopped {}", string(&d, "name")));
                 release_parked();
             }
@@ -810,11 +812,14 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     rpc::ack_source(take, "cam", SourceKind::Video, SourceState::Recording);
                 }
             }
-            "vstopped" => ui.video_rec.set(format!(
-                "stopped {} ({} bytes)",
-                string(&d, "name"),
-                num(&d, "bytes")
-            )),
+            "vstopped" => {
+                devices::saved_afresh(ui, "cam");
+                ui.video_rec.set(format!(
+                    "stopped {} ({} bytes)",
+                    string(&d, "name"),
+                    num(&d, "bytes")
+                ))
+            }
             "list" => {
                 let arr = get(&d, "tracks");
                 let rows = Array::from(&arr)

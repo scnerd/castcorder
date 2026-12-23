@@ -45,6 +45,8 @@ impl Person {
             RecorderState::Starting
         } else if audio().any(|s| s == SourceState::Lost) {
             RecorderState::MicLost
+        } else if audio().any(|s| s == SourceState::NotSaved) {
+            RecorderState::NotSaved
         } else if audio().any(|s| s == SourceState::Silent) {
             RecorderState::Silent
         } else if audio().any(|s| s == SourceState::Clipping) {
@@ -142,7 +144,7 @@ impl Recorders {
             .collect()
     }
 
-    /// Participants whose microphone is lost, silent, too loud or picks up the
+    /// Participants whose microphone is lost, not saved, silent, too loud or picks up the
     /// others now (the
     /// tray's "needs a look").
     pub fn mic_trouble(&self) -> usize {
@@ -152,6 +154,7 @@ impl Recorders {
                 matches!(
                     r.state,
                     RecorderState::MicLost
+                        | RecorderState::NotSaved
                         | RecorderState::Silent
                         | RecorderState::Clipping
                         | RecorderState::Spill
@@ -172,7 +175,9 @@ pub fn as_guests_see(r: &Recorder) -> Option<Recorder> {
         | RecorderState::Silent
         | RecorderState::Clipping
         | RecorderState::Spill => RecorderState::Recording,
-        RecorderState::MicLost | RecorderState::Unavailable => return None,
+        RecorderState::MicLost | RecorderState::NotSaved | RecorderState::Unavailable => {
+            return None;
+        }
     };
     Some(Recorder {
         state,
@@ -381,6 +386,25 @@ mod tests {
         }
         assert_eq!(seen(Ready), Some((Ready, false)));
         assert_eq!(seen(Starting), Some((Starting, false)));
-        assert_eq!((seen(MicLost), seen(Unavailable)), (None, None));
+        for s in [MicLost, NotSaved, Unavailable] {
+            assert_eq!(seen(s), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_device_with_no_room_left_is_not_recording_until_it_saves_again() {
+        let mut r = Recorders::default();
+        r.joined(1, "Rachel");
+        r.take_started(TakeId(3));
+        r.ack(1, &mic(3, SourceState::Recording));
+        r.ack(
+            1,
+            &ack(3, "mic-2", SourceKind::Audio, SourceState::Recording),
+        );
+        r.ack(1, &mic(3, SourceState::NotSaved));
+        assert_eq!(r.list()[0].state, RecorderState::NotSaved);
+        assert_eq!(r.mic_trouble(), 1);
+        r.ack(1, &mic(3, SourceState::Recording));
+        assert_eq!(r.list()[0].state, RecorderState::Recording);
     }
 }
