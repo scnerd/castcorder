@@ -1799,7 +1799,8 @@ impl<C: Clock + Clone> Call<C> {
             .chain(self.participant.iter().map(|p| p.name.clone()))
             .collect();
         let aligned = self.aligned.lock().map(|a| a.clone()).unwrap_or_default();
-        let connected: Vec<String> = self.live_sync().connected.into_iter().collect();
+        let live = self.live_sync();
+        let connected: Vec<String> = live.connected.into_iter().collect();
         let mut out = Vec::new();
         for t in takes {
             let take = TakeId(t);
@@ -1851,6 +1852,7 @@ impl<C: Clock + Clone> Call<C> {
                     connected: &connected,
                     missing: &missing,
                     finishing: &finishing,
+                    no_room: Some(&live.no_room),
                 },
                 length_s,
             ));

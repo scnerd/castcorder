@@ -26,6 +26,7 @@ fn state_key(s: TrackState) -> &'static str {
         TrackState::Verified => "verified",
         TrackState::Aligned => "aligned",
         TrackState::Offline => "offline",
+        TrackState::NoRoom => "no-room",
     }
 }
 

@@ -172,6 +172,9 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- When the host's disk is too full for a recording, the take says "no room on the host's disk"
+  instead of "saved". The recording waits on its device and arrives by itself once there is room.
+
 - A device that runs out of storage during a take no longer goes on saying "Recording" while nothing
   is written. The guest and the producers are told, saving goes on by itself once there is room, the
   missing part is silence so the rest stays in time, and what was saved is always sent to the host.

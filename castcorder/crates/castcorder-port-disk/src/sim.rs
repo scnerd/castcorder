@@ -30,6 +30,8 @@ struct DiskState {
     rng: u64,
     /// Bytes the disk holds in all (see [`SimDisk::set_capacity`]).
     capacity: u64,
+    /// Writes fail (see [`SimDisk::set_full`]).
+    full: bool,
 }
 
 impl DiskState {
@@ -64,6 +66,7 @@ impl SimDisk {
                 generation: 0,
                 rng: seed,
                 capacity: DEFAULT_CAPACITY,
+                full: false,
             })),
             prefix: String::new(),
         }
@@ -74,6 +77,12 @@ impl SimDisk {
     /// not refused: this simulates what a warning looks at, not a full disk.
     pub fn set_capacity(&self, bytes: u64) {
         self.lock().capacity = bytes;
+    }
+
+    /// While `full`, every write fails with [`io::ErrorKind::StorageFull`], as
+    /// on a disk something else filled up.
+    pub fn set_full(&self, full: bool) {
+        self.lock().full = full;
     }
 
     fn lock(&self) -> MutexGuard<'_, DiskState> {
@@ -257,6 +266,9 @@ impl SimFile {
 
 impl StorageFile for SimFile {
     fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        if self.disk.lock().full {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         self.with(|f| {
             write_into(&mut f.data, offset, data);
             f.last_write = Some((offset, data.to_vec()));

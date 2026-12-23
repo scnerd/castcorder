@@ -939,6 +939,9 @@ pub enum TrackState {
     /// when the device is back (appended). With no file name, the device
     /// dropped out while the take recorded and never offered its track.
     Offline,
+    /// Offered, and the host's disk has no room for it: it waits on its
+    /// device until there is (appended).
+    NoRoom,
 }
 
 /// One track of a take, as producers see it.

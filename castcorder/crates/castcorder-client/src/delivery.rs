@@ -161,6 +161,7 @@ pub fn track_state_label(s: TrackState) -> String {
         TrackState::Verified => "verified (received)".into(),
         TrackState::Aligned => "verified, aligned".into(),
         TrackState::Offline => "their device is offline".into(),
+        TrackState::NoRoom => "no room on the host's disk".into(),
     }
 }
 
