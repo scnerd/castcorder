@@ -506,6 +506,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
         }
     }
     let link = rejoin::ask_link(ui);
+    let elsewhere = othertab::watch(ui);
     let room_title = move || {
         let r = ui.shown_room();
         if r.is_empty() {
@@ -571,6 +572,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                         </Show>
                         <Show when=move || link.old.get() && ui.connection.with(|c| c == "idle" || c == "left")>
                             <span class="small warn-text" id="lobby-old-link" role="status">"This call link no longer works. Ask the host for a new one."</span>
+                        </Show>
+                        <Show when=move || elsewhere.get() && ui.connection.with(|c| c == "idle" || c == "left")>
+                            <span class="small warn-text" id="lobby-other-tab" role="status">"You are in this call already, in another tab or window. Joining here too adds you a second time."</span>
                         </Show>
                         // Someone late, or back after a reload or a crash: every
                         // second in the lobby is missing from their recording.

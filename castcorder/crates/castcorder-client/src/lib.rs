@@ -57,6 +57,7 @@ pub mod scope;
 pub mod session;
 pub mod signal;
 pub mod syncbanner;
+pub mod tabs;
 pub mod takes;
 pub mod transcript;
 pub mod version;

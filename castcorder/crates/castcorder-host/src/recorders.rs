@@ -161,6 +161,26 @@ impl Recorders {
     }
 }
 
+/// What a guest is told of another guest's recording: that it records, so no
+/// one looks left out of the take. Trouble with it is the producers' to
+/// handle: a mic that records with a flaw just records, and one that does not
+/// record has no entry.
+pub fn as_guests_see(r: &Recorder) -> Option<Recorder> {
+    let state = match r.state {
+        RecorderState::Ready | RecorderState::Starting => r.state,
+        RecorderState::Recording
+        | RecorderState::Silent
+        | RecorderState::Clipping
+        | RecorderState::Spill => RecorderState::Recording,
+        RecorderState::MicLost | RecorderState::Unavailable => return None,
+    };
+    Some(Recorder {
+        state,
+        video_unmet: false,
+        ..r.clone()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +362,25 @@ mod tests {
         r.take_started(TakeId(1));
         r.ack(1, &mic(1, SourceState::Unavailable));
         assert_eq!(r.list()[0].state, RecorderState::Unavailable);
+    }
+
+    #[test]
+    fn guests_see_that_another_records_but_not_what_is_wrong_with_it() {
+        let seen = |state| {
+            as_guests_see(&Recorder {
+                participant: castcorder_protocol::ParticipantId(2),
+                name: "Rachel".into(),
+                state,
+                video_unmet: true,
+            })
+            .map(|r| (r.state, r.video_unmet))
+        };
+        use RecorderState::*;
+        for s in [Recording, Silent, Clipping, Spill] {
+            assert_eq!(seen(s), Some((Recording, false)), "{s:?}");
+        }
+        assert_eq!(seen(Ready), Some((Ready, false)));
+        assert_eq!(seen(Starting), Some((Starting, false)));
+        assert_eq!((seen(MicLost), seen(Unavailable)), (None, None));
     }
 }

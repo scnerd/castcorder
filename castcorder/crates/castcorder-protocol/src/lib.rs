@@ -160,7 +160,8 @@ pub enum Request {
     /// mid-take (the track continues in a new segment when it returns), or it
     /// cannot be recorded at all here. Sent when each happens and again after
     /// every join while the take records. The host shares each participant's
-    /// state with producers and with the device itself ([`Event::Recorders`]).
+    /// state with producers and with the device itself, and that it records with
+    /// everyone ([`Event::Recorders`]).
     /// Never blocks the take. Answered with [`Response::Done`].
     SourceAck(SourceAck),
     /// Offer a finished track recorded in a given call of this host (as
@@ -756,8 +757,9 @@ pub enum Event {
         level: u8,
     },
     /// Each participant's recording, from their devices' source acks
-    /// ([`Request::SourceAck`]): every participant to producers, only its own
-    /// to anyone else. Sent whenever it changes for the receiver.
+    /// ([`Request::SourceAck`]): every participant to producers; to anyone
+    /// else its own, the host machine's, and that the others record (not what
+    /// is wrong with their recording). Sent whenever it changes for the receiver.
     Recorders(Vec<Recorder>),
     /// Which call of which room this connection is in: right after joining
     /// and whenever a producer moves the call to another one. A device keeps

@@ -10,6 +10,9 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Opening the call link in a second tab says that this browser is in the call already, before it
+  adds you a second time.
+
 - Marks: while a take records, a producer presses M or the new Mark button to mark the moment, then
   picks Retake, Good bit or Cut (keys 1 to 3), types a name, or leaves it. The marks are in the
   take's Audacity label file and Audition marker file, and in the Recordings panel, where they can
@@ -109,6 +112,9 @@ moves them under the new version (docs/release.md).
 - Reloading or closing a guest's browser page during a take asks first.
 
 ### Changed
+
+- Guests see "Recording" on every tile during a take, not only on the host's and their own. What is
+  wrong with someone's recording is still told only to producers and to them.
 
 - Notices about recordings still being sent count recordings, not files: a microphone is one, also
   while both its FLAC copy and its original are on their way.
