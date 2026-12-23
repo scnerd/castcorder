@@ -379,3 +379,44 @@ fn request_body(addr: SocketAddr, path: &str, headers: &str, body: &str) -> (u16
     let body = out.split_once("\r\n\r\n").unwrap().1.to_string();
     (status, body)
 }
+
+/// The host's own microphone is told when it is too loud, as a guest's page
+/// tells it for its own: the tray's "needs a look" counts it in a take.
+#[test]
+fn a_native_microphone_that_distorts_needs_a_look() {
+    let root = scratch("native-loud");
+    let format = AudioFormat {
+        sample_rate: 48_000,
+        channels: 1,
+        sample_format: SampleFormat::I16,
+    };
+    let tone = |name: &str, scale: f64| {
+        let pcm: Vec<u8> = (0..48_000 * 8)
+            .map(|i| (f64::from(i) * 440.0 / 48_000.0 * std::f64::consts::TAU).sin())
+            .flat_map(|s| ((s * scale * 32767.0) as i16).to_le_bytes())
+            .collect();
+        let path = root.join(name);
+        std::fs::write(&path, encode_wav(format, &pcm)).unwrap();
+        path
+    };
+    let (fine, loud) = (tone("fine.wav", 0.5), tone("loud.wav", 1.0));
+    let control = HostControl::new(config(&root));
+    let http = control.start().unwrap().http_addr;
+    let attention = || control.live_status().unwrap().attention;
+    let before = attention();
+    take(http, "start");
+    for (source, more) in [(fine, 0), (loud, 1)] {
+        control.join_native(NativeInput::File(source)).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut most = 0;
+        while Instant::now() < end {
+            most = most.max(attention());
+            sleep(Duration::from_millis(50));
+        }
+        assert_eq!(most, before + more);
+        assert!(control.leave_native().unwrap());
+    }
+    take(http, "stop");
+    control.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

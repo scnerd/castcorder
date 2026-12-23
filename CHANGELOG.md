@@ -25,6 +25,9 @@ moves them under the new version (docs/release.md).
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
 
+- A microphone so loud that it distorts is told to whoever speaks into it, and during a take to
+  the producers ("Too loud" on the tile, "1 too loud" at the top): editing cannot repair that.
+
 - The desktop app says when the last recording of a call has arrived ("HTZ Podcast: every recording
   is here"), once everyone has left it.
 
@@ -35,6 +38,7 @@ moves them under the new version (docs/release.md).
 
 - The password field is ready to type in when a call asks for a password; "Updates" is in the
   Settings menu.
+
 - A room's settings, its call link and the host's identity are saved whole or not at all: a crash
   while saving can no longer lose a room's people and password.
 

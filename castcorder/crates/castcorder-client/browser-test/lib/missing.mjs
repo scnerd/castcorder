@@ -46,6 +46,7 @@ export async function missingChecks() {
   const row = card.locator('.incoming-track[data-state="offline"]');
   await row.first().waitFor({ timeout: 15000 });
   check(/nothing sent yet/.test(await row.first().innerText()), 'the rooms page lists it');
+  check(/^\w{3}, \w{3} \d+, \d\d:\d\d - take 1 - Gus$/.test(await row.first().locator('.incoming-who').innerText()), 'by day and time: ' + await row.first().locator('.incoming-who').innerText());
   check((await card.locator('.incoming-ask').innerText()).startsWith('Ask Gus to open'), 'and says what to do');
 
   // Gus opens the link again and does not join: it arrives by itself.

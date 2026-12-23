@@ -77,6 +77,8 @@ pub struct LiveOpus {
     /// the last buffer the encoder got.
     raw_peak: Arc<AtomicU32>,
     sent_peak: Arc<AtomicU32>,
+    /// The highest raw peak since [`LiveOpus::take_raw_peak`] last asked.
+    top_peak: Arc<AtomicU32>,
 }
 
 impl LiveOpus {
@@ -111,6 +113,15 @@ impl LiveOpus {
     /// suppression and mute): the last buffer's peak, 0 to 255, linear.
     pub fn raw_level(&self) -> u8 {
         (self.raw_peak.load(Ordering::Relaxed) / 128).min(255) as u8
+    }
+
+    /// The highest level since this was last asked, as it arrived: 0 to 1, or
+    /// `None` if nothing came.
+    pub fn take_raw_peak(&self) -> Option<f64> {
+        match self.top_peak.swap(NO_PEAK, Ordering::Relaxed) {
+            NO_PEAK => None,
+            p => Some(f64::from(p - 1) / 32768.0),
+        }
     }
 
     /// The last buffer's peak as the encoder got it (absolute S16): zero
@@ -227,11 +238,17 @@ pub(crate) fn build_tee(
 
     let raw_peak = Arc::new(AtomicU32::new(0));
     let sent_peak = Arc::new(AtomicU32::new(0));
+    let top_peak = Arc::new(AtomicU32::new(NO_PEAK));
     if let Some(pad) = bin.by_name("live_caps").and_then(|e| e.static_pad("src")) {
-        peak_probe(&pad, raw_peak.clone());
+        let (last, top) = (raw_peak.clone(), top_peak.clone());
+        peak_probe(&pad, move |p| {
+            last.store(p, Ordering::Relaxed);
+            top.fetch_max(p + 1, Ordering::Relaxed);
+        });
     }
     if let Some(pad) = bin.by_name("live_enc").and_then(|e| e.static_pad("sink")) {
-        peak_probe(&pad, sent_peak.clone());
+        let last = sent_peak.clone();
+        peak_probe(&pad, move |p| last.store(p, Ordering::Relaxed));
     }
     raise_recording_thread(pipeline);
     Ok(LiveOpus {
@@ -241,23 +258,27 @@ pub(crate) fn build_tee(
         mute: bin.by_name("live_mute"),
         raw_peak,
         sent_peak,
+        top_peak,
     })
 }
 
-/// Keep the peak (absolute S16LE) of every buffer through `pad` in `slot`.
-fn peak_probe(pad: &gst::Pad, slot: Arc<AtomicU32>) {
+/// No buffer yet in `LiveOpus::top_peak`, which holds a peak plus one.
+const NO_PEAK: u32 = 0;
+
+/// Tell `peak` the peak (absolute S16LE) of every buffer through `pad`.
+fn peak_probe(pad: &gst::Pad, peak: impl Fn(u32) + Send + Sync + 'static) {
     pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
         if let Some(b) = info.buffer()
             && let Ok(m) = b.map_readable()
         {
-            let peak = m
+            let top = m
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|c| u32::from(i16::from_le_bytes(*c).unsigned_abs()))
                 .max()
                 .unwrap_or(0);
-            slot.store(peak, Ordering::Relaxed);
+            peak(top);
         }
         gst::PadProbeReturn::Ok
     });

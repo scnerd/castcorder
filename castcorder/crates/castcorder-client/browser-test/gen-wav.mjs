@@ -26,6 +26,18 @@ export function makeInput() {
   return { L, R, n, rate: INPUT_RATE };
 }
 
+// What a guest without an input of its own hears: Chromium's own beep is a
+// square wave at full scale, which the call rightly calls too loud. As short
+// (20 ms, so nobody takes it for speech) twice a second at half scale, 4 s.
+export function makeBeeps() {
+  const rate = 48000, n = rate * 4;
+  const L = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    if (i % (rate / 2) < rate / 50) L[i] = Math.round(16384 * Math.sin(2 * Math.PI * 440 * i / rate));
+  }
+  return { L, R: L, n, rate };
+}
+
 export function writeWav16(file, { L, R, n, rate }) {
   const data = Buffer.alloc(n * 4);
   for (let i = 0; i < n; i++) { data.writeInt16LE(L[i], i * 4); data.writeInt16LE(R[i], i * 4 + 2); }

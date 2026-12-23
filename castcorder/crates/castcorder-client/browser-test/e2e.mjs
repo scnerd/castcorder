@@ -94,7 +94,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { makeInput, writeWav16 } from './gen-wav.mjs';
+import { makeBeeps, makeInput, writeWav16 } from './gen-wav.mjs';
 import { parseWav } from './analyze.mjs';
 import { fileURLToPath } from 'node:url';
 import { ctx } from './lib/ctx.mjs';
@@ -165,6 +165,8 @@ const INPUT_WAV = join(RESULTS, 'input-44k-s16-stereo.wav');
 const LIBRARY = join(RESULTS, FULL ? 'library' : 'library-' + MODE);
 rmSync(LIBRARY, { recursive: true, force: true });
 writeWav16(INPUT_WAV, input);
+const BEEPS_WAV = join(RESULTS, 'beeps.wav');
+writeWav16(BEEPS_WAV, makeBeeps());
 
 
 const host = spawn(exe, ['--dist', dist, '--library', LIBRARY, '--room', 'browser-test', '--bind', MODE === 'firefox' ? '0.0.0.0' : '127.0.0.1',
@@ -196,6 +198,8 @@ if (MODE === 'firefox' && /\/\/127\./.test(HTTPS)) {
 }
 
 const BASE_ARGS = [
+  // A guest given its own input names it after this: the last one counts.
+  '--use-file-for-fake-audio-capture=' + BEEPS_WAV,
   '--use-fake-device-for-media-stream',
   '--use-fake-ui-for-media-stream',
   '--allow-loopback-in-peer-connection',

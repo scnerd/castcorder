@@ -42,9 +42,8 @@ use castcorder_protocol::{
 use super::lifecycle::producer_request;
 
 use super::*;
-use crate::clipping::Clipping;
 use crate::session::source_track_name;
-use crate::silence::Silence;
+use castcorder_core::micsound::{Hearing, Sound};
 
 const PREFS_KEY: &str = "castcorder.devices";
 
@@ -576,13 +575,6 @@ thread_local! {
     static ROWS: Cell<Option<RwSignal<Vec<BackupRow>>>> = const { Cell::new(None) };
 }
 
-/// What one open microphone gives.
-#[derive(Default)]
-struct Sound {
-    silence: Silence,
-    clipping: Clipping,
-}
-
 /// A level from one recorded microphone (`mic` is the live one): its meter
 /// in the Devices dialog, and whether it gives no sound or too much. A change is
 /// told here, and during a take to the producers through the host.
@@ -591,27 +583,18 @@ pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
         l.insert(source.to_string(), peak);
     });
     let now = js_sys::Date::now();
-    let (silent, loud) = SOUND.with(|s| {
+    let changed = SOUND.with(|s| {
         let mut s = s.borrow_mut();
         if !s.contains_key(source) {
             s.insert(source.to_string(), Sound::default());
         }
-        s.get_mut(source).map_or((None, None), |x| {
-            (x.silence.push(peak, now), x.clipping.push(peak, now))
-        })
+        s.get_mut(source).and_then(|x| x.push(peak, now))
     });
-    match silent {
-        Some(true) => warn!(source, "a microphone gives no sound"),
-        Some(false) => info!(source, "a silent microphone gives sound"),
-        None => {}
-    }
-    match loud {
-        Some(true) => warn!(source, "a microphone is too loud"),
-        Some(false) => info!(source, "a microphone is no longer too loud"),
-        None => {}
-    }
-    if silent.is_none() && loud.is_none() {
-        return;
+    match changed {
+        Some(Hearing::Silent) => warn!(source, "a microphone gives no sound"),
+        Some(Hearing::Loud) => warn!(source, "a microphone is too loud"),
+        Some(Hearing::Fine) => info!(source, "a microphone gives sound as it should"),
+        None => return,
     }
     sound_changed(ui);
     let take = if source == "mic" {
@@ -626,11 +609,11 @@ pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
 
 /// How a microphone that records stands: silent, too loud, or fine.
 pub(super) fn mic_state(source: &str) -> SourceState {
-    SOUND.with(|s| match s.borrow().get(source) {
-        Some(x) if x.silence.is_silent() => SourceState::Silent,
-        Some(x) if x.clipping.is_loud() => SourceState::Clipping,
+    match SOUND.with(|s| s.borrow().get(source).map(Sound::hearing)) {
+        Some(Hearing::Silent) => SourceState::Silent,
+        Some(Hearing::Loud) => SourceState::Clipping,
         _ => SourceState::Recording,
-    })
+    }
 }
 
 /// `source` was opened anew or is gone: its sound is measured afresh.
@@ -645,20 +628,20 @@ fn forget_sound(ui: Ui, source: &str) {
 
 /// Tell the banners which microphones are silent or too loud now.
 fn sound_changed(ui: Ui) {
-    let which = |is: fn(&Sound) -> bool| -> Vec<String> {
+    let which = |is: Hearing| -> Vec<String> {
         SOUND.with(|s| {
             s.borrow()
                 .iter()
-                .filter(|(_, x)| is(x))
+                .filter(|(_, x)| x.hearing() == is)
                 .map(|(k, _)| k.clone())
                 .collect()
         })
     };
-    let loud = which(|x| x.clipping.is_loud());
+    let loud = which(Hearing::Loud);
     if loud != ui.devices.loud.get_untracked() {
         ui.devices.loud.set(loud);
     }
-    let silent = which(|x| x.silence.is_silent());
+    let silent = which(Hearing::Silent);
     if silent != ui.devices.silent.get_untracked() {
         ui.devices.silent.set(silent);
         ui.devices.silent_dismissed.set(false);
@@ -675,7 +658,7 @@ pub(super) fn SilentMic(ui: Ui) -> impl IntoView {
             return None;
         }
         let labels = mic_names(d, &d.silent.get());
-        crate::silence::text(&labels, ui.take_started_us.get().is_some())
+        crate::micwords::silent_text(&labels, ui.take_started_us.get().is_some())
     };
     move || {
         shown().map(|(head, more)| view! {
@@ -696,7 +679,7 @@ pub(super) fn LoudMic(ui: Ui) -> impl IntoView {
     let d = ui.devices;
     let shown = move || {
         (!d.loud_dismissed.get())
-            .then(|| crate::clipping::text(&mic_names(d, &d.loud.get())))
+            .then(|| crate::micwords::loud_text(&mic_names(d, &d.loud.get())))
             .flatten()
     };
     move || {

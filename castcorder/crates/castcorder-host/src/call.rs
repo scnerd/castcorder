@@ -12,6 +12,7 @@ use std::time::Duration;
 use castcorder_core::clocksync::HostTimeline;
 use castcorder_core::diskspace;
 use castcorder_core::library::{CallSet, Library, Puller};
+use castcorder_core::micsound::Hearing;
 use castcorder_core::safety::{self, SafetyRecorder, SafetyWriter};
 use castcorder_port_clock::{Clock, SystemClock};
 use castcorder_port_disk::FsStorage;
@@ -292,6 +293,10 @@ pub enum Command {
         /// Where it stands.
         state: SourceState,
     },
+    /// Whether the host's own microphone gives sound now, no sound, or too
+    /// much, when that changes.
+    #[cfg_attr(not(feature = "native-capture"), allow(dead_code))]
+    NativeSound(Hearing),
     /// End the call's thread (after `Shutdown`): the host and its sockets
     /// are dropped.
     Stop,
@@ -491,6 +496,10 @@ pub struct Call<C: Clock = SystemClock> {
     /// whether the recorders changed since.
     recorders_sent: BTreeMap<u64, Vec<Recorder>>,
     recorders_dirty: bool,
+    /// How the host's own microphone sounds, and the take its track records
+    /// in now (`None`: none, or it was lost).
+    native_sound: Hearing,
+    native_records: Option<TakeId>,
     /// When the recorders are next checked anyway (roles change too).
     recorders_due_us: i64,
     /// Each joined guest's sources as its device last reported them
@@ -728,6 +737,8 @@ impl<C: Clock + Clone> Call<C> {
             recorders: Default::default(),
             recorders_sent: BTreeMap::new(),
             recorders_dirty: false,
+            native_sound: Hearing::Fine,
+            native_records: None,
             recorders_due_us: 0,
             sources: BTreeMap::new(),
             sources_sent: BTreeMap::new(),
@@ -1015,10 +1026,17 @@ impl<C: Clock + Clone> Call<C> {
         })
     }
 
-    /// The host's own microphone recording or lost (its recorder says so).
+    /// The host's own microphone recording or lost (its recorder says so);
+    /// one that records is told with how it sounds.
     fn native_source(&mut self, state: SourceState) {
         let (Some(local), TakeStatus::Recording { take, .. }) = (&self.local, self.status) else {
             return;
+        };
+        self.native_records = (state == SourceState::Recording).then_some(take);
+        let state = match (state, self.native_sound) {
+            (SourceState::Recording, Hearing::Silent) => SourceState::Silent,
+            (SourceState::Recording, Hearing::Loud) => SourceState::Clipping,
+            (s, _) => s,
         };
         let ack = SourceAck {
             take,
@@ -2759,6 +2777,15 @@ impl<C: Clock + Clone> Call<C> {
                 }
             }
             Command::NativeSource { state } => self.native_source(state),
+            Command::NativeSound(sound) => {
+                self.native_sound = sound;
+                // A track that is lost stays so until its next segment.
+                if let TakeStatus::Recording { take, .. } = self.status
+                    && self.native_records == Some(take)
+                {
+                    self.native_source(SourceState::Recording);
+                }
+            }
             Command::NativeMic { muted, level } => {
                 if let Some(local) = &self.local {
                     let event = Event::MicState {

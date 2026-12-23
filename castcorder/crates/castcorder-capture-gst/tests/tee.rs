@@ -114,14 +114,19 @@ fn a_stalled_live_branch_does_not_affect_the_recording() {
 /// and the highest raw level reported, with the packet count.
 fn drain_live(mut live: castcorder_capture_gst::LiveOpus) -> (u32, u8, usize) {
     let (mut sent, mut raw, mut packets) = (0, 0, 0);
+    let mut top = 0.0f64;
     let end = std::time::Instant::now() + Duration::from_secs(10);
     while !live.is_eos() && std::time::Instant::now() < end {
         if live.next_packet(Duration::from_millis(50)).is_some() {
             packets += 1;
             sent = sent.max(live.sent_peak());
             raw = raw.max(live.raw_level());
+            top = top.max(live.take_raw_peak().unwrap_or(0.0));
         }
     }
+    // Asked for now and then, the top level misses no buffer in between.
+    assert!(top <= 1.0 && top * 256.0 >= f64::from(raw), "{top} {raw}");
+    assert_eq!(live.take_raw_peak(), None, "told once");
     (sent, raw, packets)
 }
 

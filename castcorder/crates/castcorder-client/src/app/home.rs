@@ -1007,6 +1007,12 @@ fn room_card(
         }
     };
     let typed_title = new_title.clone();
+    let started = StoredValue::new(
+        r.calls
+            .iter()
+            .map(|c| (c.id.clone(), c.started_ms))
+            .collect::<std::collections::BTreeMap<_, _>>(),
+    );
     let menu = NodeRef::<leptos::html::Details>::new();
     let close_menu = move || {
         if let Some(d) = menu.get_untracked() {
@@ -1067,7 +1073,7 @@ fn room_card(
                                     });
                                     view! {
                                         <li class="incoming-track" data-take=t.take data-call=t.call.clone() data-state=key title=t.file.clone()>
-                                            <span class="incoming-who">{format!("{} - take {} - {}", t.call, t.take, t.participant)}</span>
+                                            <span class="incoming-who">{format!("{} - take {} - {}", call_name(started.with_value(|s| s.get(&t.call).copied()), &t.call), t.take, t.participant)}</span>
                                             <progress max="100" value=t.percent></progress>
                                             <span class="incoming-pct">{label}</span>
                                             {stop}
