@@ -1033,14 +1033,16 @@ fn outbox_ready(webview: Webview, shell: State<'_, Shell>) -> Result<bool, Strin
 }
 
 /// The call window's page measured its link during a call: the delivery
-/// service may send `rate` bytes per second meanwhile (cast-5udb.3).
+/// service may send `rate` bytes per second meanwhile (cast-5udb.3). Answers
+/// whether the service is sending, so the page knows its rate is being tried.
 #[tauri::command]
-fn upload_pace(webview: Webview, shell: State<'_, Shell>, rate: f64) -> Result<(), String> {
+fn upload_pace(webview: Webview, shell: State<'_, Shell>, rate: f64) -> Result<bool, String> {
     bridged(&webview, &shell)?;
-    if let Some(owed) = shell.owed.get() {
-        owed.set_pace(rate);
-    }
-    Ok(())
+    let Some(owed) = shell.owed.get() else {
+        return Ok(false);
+    };
+    owed.set_pace(rate);
+    Ok(owed.is_delivering())
 }
 
 /// What the app is doing, for an automatic update: the host's calls and

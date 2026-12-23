@@ -715,14 +715,17 @@ async fn make_copy(track: &str) -> Result<(), String> {
     }
 }
 
-/// Send frames worth about `room` bytes (at least one frame if any is ready).
-fn transmit(room: f64) {
+/// Send frames worth about `room` bytes, none without room (the page asks
+/// again once there is some), and give back `granted`, what the page took from
+/// its pacer for them.
+fn transmit(msg: &JsValue) {
+    let (room, granted) = (num(msg, "room"), num(msg, "granted"));
     let frames = Array::new();
     let mut sent = 0f64;
     let progress = OUTBOX.with(|o| {
         let mut o = o.borrow_mut();
         let o = o.as_mut()?;
-        while sent < room.max(1.0) {
+        while sent < room {
             let Some(m) = o.poll_transmit() else {
                 break;
             };
@@ -747,9 +750,10 @@ fn transmit(room: f64) {
         set(&out, "items", &items);
         post(&out);
     }
-    if frames.length() > 0 {
+    if frames.length() > 0 || granted > 0.0 {
         let out = object();
         set(&out, "type", "xfer-out");
+        set(&out, "granted", granted);
         set(&out, "frames", &frames);
         if let Err(e) = crate::worker::post_transfer(&out, &frames) {
             warn!(error = %describe(&e), "frames not posted");
@@ -766,7 +770,7 @@ pub async fn xfer_in(msg: JsValue) -> Result<(), JsValue> {
             .map(|o| o.handle(&bytes))
             .unwrap_or_default()
     });
-    transmit(num(&msg, "room"));
+    transmit(&msg);
     if confirmed.is_empty() {
         return Ok(());
     }
@@ -1190,7 +1194,7 @@ async fn add_log_files_locked(device: &str) -> Result<(), JsValue> {
 
 /// `xfer-pull {room}`.
 pub fn xfer_pull(msg: &JsValue) {
-    transmit(num(msg, "room"));
+    transmit(msg);
 }
 
 /// `xfer-reset`: the data channel is gone.
