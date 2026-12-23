@@ -21,6 +21,12 @@ moves them under the new version (docs/release.md).
   one copied out of the take's `aligned` folder is still told apart from its raw track.
   Re-aligning an older take replaces its old-named aligned files.
 
+### Fixed
+
+- A guest's camera no longer goes missing for everyone else. When the camera opened while the
+  page was still connecting, the guest saw their own picture but the others saw a black tile
+  until the camera was turned off and on.
+
 ## [0.1.5] - 2026-12-14
 
 ### Added

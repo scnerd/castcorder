@@ -89,6 +89,9 @@ pub(super) async fn join(ui: Ui) -> Result<(), JsValue> {
         // program holding it, which can leave the request pending for good
         // on Windows) must not keep the call from connecting: after a while
         // the call goes on without it, and the camera joins when it opens.
+        // "starting" is set here, not left to camera_on: the spawned task has
+        // not run yet at the first look below, which would end the wait.
+        ui.camera_state.set("starting".into());
         spawn_local(camera_on(ui, epoch));
         let waited = js_sys::Date::now();
         while ui.camera_state.get_untracked() == "starting"
@@ -297,7 +300,7 @@ pub(super) fn wait_for_producer(ui: Ui, epoch: u32) {
 
 pub(super) async fn connect_once(ui: Ui, epoch: u32, conn: u32) -> Result<(), JsValue> {
     let current = move || !stale(epoch) && CONN_EPOCH.get() == conn;
-    let (live, camera, ctx) = with_engine(|e| (e.live.clone(), e.camera.clone(), e.ctx.clone()));
+    let (live, ctx) = with_engine(|e| (e.live.clone(), e.ctx.clone()));
     let url = ctx.url.clone();
     // From a call link: signal through the rendezvous, whose hello names the
     // ICE servers (STUN, so the offer carries this browser's public address).
@@ -335,7 +338,7 @@ pub(super) async fn connect_once(ui: Ui, epoch: u32, conn: u32) -> Result<(), Js
     let sync_only = with_engine(|e| e.sync_only);
     // A sync-only connection offers the two data channels alone.
     if !sync_only {
-        add_media(&pc, live.as_ref(), camera.as_ref(), &ctx)?;
+        add_media(&pc, live.as_ref(), &ctx)?;
     }
     let control = pc.create_data_channel("control");
     control.set_binary_type(RtcDataChannelType::Arraybuffer);
@@ -735,12 +738,12 @@ async fn selected_pair_relayed(pc: &RtcPeerConnection) -> Option<bool> {
 }
 
 /// The call connection's send-only audio and video transceivers.
-fn add_media(
-    pc: &RtcPeerConnection,
-    live: Option<&MediaStream>,
-    camera: Option<&MediaStream>,
-    ctx: &Ctx,
-) -> Result<(), JsValue> {
+fn add_media(pc: &RtcPeerConnection, live: Option<&MediaStream>, ctx: &Ctx) -> Result<(), JsValue> {
+    // Read now, not when the connection attempt began: a camera that opened
+    // since then (while the mailbox did) found no sender to go on, so this is
+    // where it gets on, and one that opens later finds the sender stored
+    // below. No await in between, or it would be on neither.
+    let camera = with_engine(|e| e.camera.clone());
     if let Some(live) = live {
         for t in live.get_audio_tracks().iter() {
             let init = object();
@@ -755,6 +758,7 @@ fn add_media(
     // video one exists with or without a camera, so turning the camera on
     // or off later only swaps its track.
     let cam_track: JsValue = camera
+        .as_ref()
         .and_then(first_video)
         .map(JsValue::from)
         .unwrap_or_else(|| JsValue::from_str("video"));
