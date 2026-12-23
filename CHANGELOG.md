@@ -10,6 +10,8 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- The host's rooms page says who is in a live call.
+
 - Each take in Recordings has "Open to edit" on the host machine: it opens the take's lined-up
   tracks, one file per microphone. A note in each call's folder ("WHICH FILES TO EDIT.txt") says
   what its files are.

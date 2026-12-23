@@ -48,6 +48,16 @@ pub fn still_live(room: &str, here: &[String]) -> String {
     }
 }
 
+/// A live room's line on the home: who is in its call.
+pub fn live_now(here: &[String]) -> String {
+    let who: Vec<&str> = here.iter().map(String::as_str).collect();
+    match who.len() {
+        0 => "Live now".into(),
+        1 => format!("Live now: {} is in the call", who[0]),
+        _ => format!("Live now: {} are in the call", crate::dropouts::list(&who)),
+    }
+}
+
 /// What ending the call does, for its question.
 pub fn consequence(take: Option<u32>) -> String {
     let stops = take.map_or(String::new(), |t| format!("Take {t} stops and "));
@@ -95,6 +105,9 @@ mod tests {
     #[test]
     fn the_live_room_names_who_is_in_it() {
         let two = ["Rachel".to_string(), "Greg".to_string()];
+        assert_eq!(live_now(&[]), "Live now");
+        assert_eq!(live_now(&two[..1]), "Live now: Rachel is in the call");
+        assert_eq!(live_now(&two), "Live now: Rachel and Greg are in the call");
         assert_eq!(still_live("HTZ", &[]), "HTZ is still live.");
         assert_eq!(
             still_live("HTZ", &two[..1]),
