@@ -287,19 +287,16 @@ enum Place {
     Settings,
 }
 
-/// A call's day as this machine's local short date ("Mon, Nov 17").
-fn day(ms: u64) -> String {
+fn local(ms: u64) -> crate::dates::Local {
     let d = js_sys::Date::new(&JsValue::from_f64(ms as f64));
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{}, {} {}",
-        DAYS[d.get_day() as usize % 7],
-        MONTHS[d.get_month() as usize % 12],
-        d.get_date()
-    )
+    crate::dates::Local {
+        year: d.get_full_year(),
+        month: d.get_month(),
+        date: d.get_date(),
+        weekday: d.get_day(),
+        hours: d.get_hours(),
+        minutes: d.get_minutes(),
+    }
 }
 
 /// "N take(s)".
@@ -310,31 +307,28 @@ fn takes(n: u32) -> String {
 /// The line under a room's name: live, or its last call, or none yet.
 fn room_line(r: &HomeRoom) -> String {
     if let Some(t) = &r.recording {
-        let at = when(t.started_ms);
-        let time = at.split(' ').nth(1).unwrap_or(&at);
+        let time = local(t.started_ms).clock();
         return format!("Recording take {} since {time}", t.take);
     }
     if r.live {
         return "Live now".into();
     }
     match r.calls.iter().max_by_key(|c| c.started_ms) {
-        Some(c) => format!("Last call {} - {}", day(c.started_ms), takes(c.takes)),
+        Some(c) => format!("Last call {} - {}", when(c.started_ms), takes(c.takes)),
         None => "No calls yet".into(),
     }
 }
 
-/// A call's start as this machine's local date and time.
+/// A call's start as this machine's local date and time ("Mon, Nov 17, 09:05").
 pub(super) fn when(ms: u64) -> String {
-    let d = js_sys::Date::new(&JsValue::from_f64(ms as f64));
-    let pad = |n: u32| format!("{n:02}");
-    format!(
-        "{}-{}-{} {}:{}",
-        d.get_full_year(),
-        pad(d.get_month() + 1),
-        pad(d.get_date()),
-        pad(d.get_hours()),
-        pad(d.get_minutes())
-    )
+    local(ms).when(js_sys::Date::new_0().get_full_year())
+}
+
+/// A call by its start, or by its id when that is not known.
+pub(super) fn call_name(started_ms: Option<u64>, id: &str) -> String {
+    started_ms
+        .filter(|ms| *ms > 0)
+        .map_or_else(|| id.to_string(), when)
 }
 
 /// The link guests open for a room: through the rendezvous when there is
@@ -1125,11 +1119,9 @@ fn room_card(
                     </details>
                 </span>
             </div>
-            <span class="small muted next-call">{match &current {
-                Some(c) if live => format!("Live in the call of {c}"),
-                Some(c) => format!("Joining continues the call of {c}"),
-                None => "Joining starts a new call".to_string(),
-            }}</span>
+            <span class="small muted next-call">{crate::dates::next_call(live, current.as_deref().map(|id| {
+                call_name(r.calls.iter().find(|c| c.id == id).map(|c| c.started_ms), id)
+            }).as_deref())}</span>
             <form class="room-people room-rename" hidden=move || !renaming()
                 on:submit=move |ev: web_sys::SubmitEvent| {
                     ev.prevent_default();
@@ -1230,6 +1222,7 @@ fn room_card(
                             let ask_key = StoredValue::new(format!("{}/{}", r.name, c.id));
                             let asking = move || ask_key.with_value(|k| open.deleting.with(|s| s.contains(k)));
                             let ask = move |on: bool| ask_key.with_value(|k| flip(open.deleting, k, on));
+                            let keep = NodeRef::<leptos::html::Button>::new();
                             let next = current.as_deref() == Some(c.id.as_str());
                             let clive = c.live;
                             let is_archived = c.archived;
@@ -1237,9 +1230,9 @@ fn room_card(
                             let shown = move || !is_archived || archived_shown();
                             view! {
                                 <li class="call-row" data-call=c.id.clone() class:next=next class:archived=is_archived hidden=move || !shown()>
-                                    <span class="call-when" title=when(c.started_ms)>{day(c.started_ms)}</span>
+                                    <span class="call-when">{when(c.started_ms)}</span>
                                     <span class="small call-takes">{takes(c.takes)}</span>
-                                    <span class="small muted call-id">{c.id.clone()}</span>
+                                    <span class="small muted call-id" title="Its folder in the room's recordings">{c.id.clone()}</span>
                                     {move || {
                                         let missing = incoming.with(|l| l.iter().filter(|t| t.call == call_id).count());
                                         crate::incoming::call_state(c.takes, missing, clive).map(|words| view! {
@@ -1250,11 +1243,11 @@ fn room_card(
                                     <Show when=move || next && !clive><span class="chip">"Next join"</span></Show>
                                     <Show when=move || is_archived><span class="chip">"Archived"</span></Show>
                                     <span class="call-actions">
-                                        <button class="btn tiny continue-call" disabled=next
+                                        <button class="btn tiny continue-call" hidden=move || next || asking()
                                             on:click=move |_| act("/rooms/call", serde_json::json!({ "room": room_a.clone(), "call": id_a.clone() }), "This call continues: the next to join lands in it.")>"Continue this call"</button>
-                                        <button class="btn tiny outline open-call-folder"
+                                        <button class="btn tiny outline open-call-folder" hidden=asking
                                             on:click=move |_| act("/folder/open", serde_json::json!({ "room": room_b.clone(), "call": id_b.clone() }), "Folder opened.")>"Open folder"</button>
-                                        <button class="btn tiny outline archive-call" disabled=clive
+                                        <button class="btn tiny outline archive-call" disabled=clive hidden=asking
                                             title=if is_archived { "Show this call in the list again" } else { "Hide this call from the list; its recordings stay" }
                                             on:click=move |_| act("/rooms/archive", serde_json::json!({ "room": room_c.clone(), "call": id_c.clone(), "archived": !is_archived }),
                                                 if is_archived { "Call restored to the list." } else { "Call archived: its recordings stay on disk." })>
@@ -1262,10 +1255,14 @@ fn room_card(
                                         </button>
                                         <button class="btn tiny outline delete-call" disabled=clive hidden=asking
                                             title="Delete this call's recordings from this computer for good"
-                                            on:click=move |_| ask(true)>"Delete..."</button>
-                                        <span class="delete-call-confirm" role="alertdialog" hidden=move || !asking()>
+                                            on:click=move |_| {
+                                                ask(true);
+                                                request_animation_frame(move || if let Some(b) = keep.get_untracked() { let _ = b.focus(); });
+                                            }>"Delete..."</button>
+                                        <span class="delete-call-confirm" role="alertdialog" hidden=move || !asking()
+                                            on:keydown=move |ev| if ev.key() == "Escape" { ask(false) }>
                                             <span class="small">"Delete every recording of this call from this computer? This cannot be undone."</span>
-                                            <button class="btn tiny cancel-delete-call" on:click=move |_| ask(false)>"Cancel"</button>
+                                            <button class="btn tiny cancel-delete-call" node_ref=keep on:click=move |_| ask(false)>"Cancel"</button>
                                             <button class="btn tiny danger confirm-delete-call"
                                                 on:click=move |_| {
                                                     ask(false);

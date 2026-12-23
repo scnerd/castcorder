@@ -471,6 +471,7 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
 .call-row.next { border-color: var(--accent); }
 .call-when { font-weight: 600; font-variant-numeric: tabular-nums; }
 .call-actions { margin-left: auto; display: inline-flex; gap: 6px; }
+.delete-call-confirm { display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .chip.ok { color: var(--ok-text); border-color: var(--ok); }
 
 /* Home layout v2 (cast-n56.1): a left nav, then the place it picks. */
