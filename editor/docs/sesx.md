@@ -1,0 +1,51 @@
+# How Audition sessions work, as far as we know
+
+Adobe does not document `.sesx`. This is what reading sessions from Audition 26 and 27 showed.
+**Seen** means every session looked at agreed. Anything else says so. `editor-sesx` refuses what
+is unknown instead of guessing.
+
+## Layout
+
+UTF-8 XML with a byte order mark and a `<!DOCTYPE sesx>`. Under `session`: `tracks` (audio tracks,
+buses, one master), `xmpMetadata`, `clipGroups`. Beside it: `files`, which clips point into.
+
+- Every position is a whole sample at `session/@sampleRate`. Seen.
+- `session/@duration` can be longer than the content. We shorten it by the time removed, which is
+  our choice.
+- A file has an `absolutePath` and a `relativePath`. Which one wins is unknown, so a cut copy is
+  written in the original's folder, where both stay right.
+- All sources seen ran at the session's rate. How others count is unknown: refused.
+
+## Clips
+
+- `startPoint..endPoint` is the place on the timeline, `sourceInPoint..sourceOutPoint` the part of
+  the file. Both half-open and equally long. Seen. Looped, stretched and time-locked clips were
+  never seen: refused.
+- `id` is unique within its track only. Seen.
+- `componentGuid` is unique in the whole file. Seen; whether a repeat does harm is unknown. Every
+  piece after the first gets new ones, and mentions inside the clip change with them.
+- `zOrder`: the later side of a linked crossfade is always the higher. Seen.
+
+## Fades
+
+- `fadeIn` and `fadeOut` are always there. Their points count from the clip's own start. Seen.
+- An empty fade can carry a stale end point. Seen on a few clips.
+- A crossfade is an overlap of two clips, linked both ways by `crossFadeTailClipID` and
+  `crossFadeHeadClipID` (`-1` is none). Hard joins touch and are not linked. Seen.
+- `type` was always `log`. `shape` 19 out and 18 in are the commonest. The formula is unknown.
+
+## Automation
+
+- Clip keyframes count from the start of the **source file**. Thin evidence: they are copied
+  unchanged, which is also what Audition does when a clip is split.
+- Automation on a track itself was never seen, so how it counts time is unknown: refused.
+- Ducking keyframes under music may be out of date after a cut until Audition redoes them. A guess.
+
+## Markers
+
+They sit in the XMP packet in `xmpMetadata`, in the list whose `trackType` is `Cue`. `startTime`
+counts in the list's `frameRate`, so `f48000` is samples at 48 kHz.
+
+Seen only in 44.1 kHz sessions. 48 kHz sessions without markers also declare `f44100`, so when we
+add the first marker we declare the session's own rate: the number is then right whether Audition
+goes by the declared rate or always counts samples. Not yet confirmed in Audition.

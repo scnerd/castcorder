@@ -19,13 +19,16 @@ missing_docs = "warn"
 [workspace.dependencies]
 editor-core = { path = "crates/editor-core" }
 editor-audio = { path = "crates/editor-audio" }
+editor-sesx = { path = "crates/editor-sesx" }
 claxon = "0.4"
 hound = "3.5"
 proptest = "1"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
+uuid = { version = "1", features = ["v5"] }
 
 # Per-sample arithmetic: unoptimised it makes the audio tests crawl.
 [profile.dev.package.claxon]

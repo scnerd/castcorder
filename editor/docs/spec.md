@@ -84,11 +84,11 @@ A Rust workspace of its own, beside Castcorder's. `editor-core` holds every rule
 code: no disk, audio, network or clock. The other crates are adapters around it, as in
 [ADR 0003](../../docs/adr/0003-core-behind-ports-tested-reality-first.md).
 
-| Crate          | Job                                                    |
-| -------------- | ------------------------------------------------------ |
-| `editor-core`  | Cuts, timeline, suggestions, decisions, style          |
-| `editor-audio` | Reads WAV and FLAC, writes edited tracks               |
-| `editor-sesx`  | Reads an Audition session, writes a cut copy           |
-| `editor-cli`   | Runs the above from a plan file, until there is an app |
+| Crate          | Job                                                                    |
+| -------------- | ---------------------------------------------------------------------- |
+| `editor-core`  | Cuts, timeline, suggestions, decisions, style                          |
+| `editor-audio` | Reads WAV and FLAC, writes edited tracks                               |
+| `editor-sesx`  | Reads an Audition session, writes a cut copy ([format notes](sesx.md)) |
+| `editor-cli`   | Runs the above from a plan file, until there is an app                 |
 
 The app has no name yet.
