@@ -17,6 +17,8 @@ mod chat;
 pub mod contact;
 pub mod contact_link;
 pub mod delivery;
+#[cfg_attr(not(feature = "native-capture"), allow(dead_code))]
+mod hostmic;
 mod http;
 pub mod invite;
 pub mod joined;

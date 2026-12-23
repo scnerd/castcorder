@@ -25,6 +25,8 @@ thread_local! {
     /// Paces the outbox while this device is in a live call (castcorder_client::pacer).
     static PACER: std::cell::RefCell<crate::pacer::Pacer> =
         std::cell::RefCell::new(crate::pacer::Pacer::new(now_s()));
+    /// A retry of [`pull_frames`] is scheduled.
+    static RETRYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn now_s() -> f64 {
@@ -49,11 +51,27 @@ fn upload_held() -> bool {
     get(&window().into(), "__castcorderHoldUpload").as_bool() == Some(true)
 }
 
-/// How many more bytes may be sent on "data" now: its room, and while in a
-/// call, the pacer's.
-pub(super) fn send_room() -> f64 {
+/// Let the worker send on "data" what it has room for now, and while in a
+/// call, what the pacer has: `room` in `msg`, and in `granted` how much of the
+/// pacer's allowance that took. The allowance is taken here, not when the
+/// frames come back, so two requests on the way never get the same bytes; the
+/// worker returns `granted` with the frames and [`send_frames`] settles it.
+/// Returns the room.
+fn grant_room(msg: &JsValue) -> f64 {
+    let (room, granted) = send_room();
+    if granted > 0.0 {
+        PACER.with(|p| p.borrow_mut().grant(granted));
+    }
+    set(msg, "room", room);
+    set(msg, "granted", granted);
+    room
+}
+
+/// How many more bytes may be sent on "data" now, and how many of them are
+/// from the pacer's allowance (all or none).
+fn send_room() -> (f64, f64) {
     if upload_held() {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let room = data_room();
     if room > 0.0 && in_live_call() {
@@ -61,13 +79,14 @@ pub(super) fn send_room() -> f64 {
         // and nobody would ask again, so wait for the bucket to fill (a retry
         // is scheduled by the caller).
         let paced = PACER.with(|p| p.borrow_mut().room(now_s()));
-        if paced < PACE_MIN_ROOM {
+        let room = if paced < PACE_MIN_ROOM {
             0.0
         } else {
             room.min(paced)
-        }
+        };
+        (room, room)
     } else {
-        room
+        (room, 0.0)
     }
 }
 
@@ -82,14 +101,21 @@ pub(super) fn observe_link(rtt_s: f64, available_bps: f64) {
         let mut p = p.borrow_mut();
         p.observe(rtt_s, available_bps);
         p.set_share(if shared { 0.5 } else { 1.0 });
+        if !shared {
+            p.set_elsewhere(false);
+        }
         (p.rate(), p.observations())
     });
     if shared {
         spawn_local(async move {
             let args = object();
             set(&args, "rate", rate * 0.5);
-            if let Err(e) = super::contact_offer::invoke("upload_pace", args).await {
-                tracing::debug!(error = %e, "the app was not told the upload pace");
+            match super::contact_offer::invoke("upload_pace", args).await {
+                // An app from before this answer says nothing: it may be sending.
+                Ok(v) => PACER.with(|p| {
+                    p.borrow_mut().set_elsewhere(v.as_bool().unwrap_or(true));
+                }),
+                Err(e) => tracing::debug!(error = %e, "the app was not told the upload pace"),
             }
         });
     }
@@ -110,8 +136,12 @@ pub(super) fn reset_pacer() {
 
 /// Paced out of room while "data" itself has some: look again shortly.
 fn pull_again_soon() {
-    if data_room() > 0.0 && (in_live_call() || upload_held()) {
-        let cb = wasm_bindgen::closure::Closure::once_into_js(pull_frames);
+    // One retry at a time: every message from the host may ask for one.
+    if data_room() > 0.0 && (in_live_call() || upload_held()) && !RETRYING.replace(true) {
+        let cb = wasm_bindgen::closure::Closure::once_into_js(|| {
+            RETRYING.set(false);
+            pull_frames();
+        });
         let _ =
             window().set_timeout_with_callback_and_timeout_and_arguments_0(cb.unchecked_ref(), 100);
     }
@@ -119,10 +149,8 @@ fn pull_again_soon() {
 
 /// Ask the worker for more outbox frames if "data" has room.
 pub(super) fn pull_frames() {
-    let room = send_room();
-    if room > 0.0 {
-        let msg = worker_cmd("xfer-pull");
-        set(&msg, "room", room);
+    let msg = worker_cmd("xfer-pull");
+    if grant_room(&msg) > 0.0 {
         post_worker(&msg, None);
     } else {
         pull_again_soon();
@@ -209,8 +237,13 @@ pub(super) fn offer_tracks(msg: &JsValue) {
     }
 }
 
-/// Send the worker's outbox frames on "data", then ask for more if there is room.
-pub(super) fn send_frames(frames: &JsValue) {
+/// Send the worker's outbox frames on "data", then ask for more if there is
+/// room. `granted` is what [`grant_room`] took from the pacer for them.
+pub(super) fn send_frames(frames: &JsValue, granted: f64) {
+    PACER.with(|p| p.borrow_mut().settle(granted));
+    if Array::from(frames).length() == 0 {
+        return;
+    }
     let sent = with_engine(|e| {
         let Some(d) = e.data.as_ref() else {
             return false;
@@ -239,8 +272,7 @@ pub(super) fn on_data_message(ev: MessageEvent) {
     let buf = ev.data();
     let msg = worker_cmd("xfer-in");
     set(&msg, "bytes", &buf);
-    let room = send_room();
-    set(&msg, "room", room);
+    let room = grant_room(&msg);
     post_worker(&msg, Some(&Array::of1(&buf)));
     if room <= 0.0 {
         pull_again_soon();

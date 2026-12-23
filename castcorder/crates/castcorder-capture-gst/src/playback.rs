@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use gst::prelude::*;
 
+use crate::live::TopPeak;
 use crate::{err, init};
 
 /// How long after arrival a stream's first frame plays.
@@ -38,6 +39,7 @@ pub struct Playback {
     pipeline: gst::Pipeline,
     mixer: gst::Element,
     streams: BTreeMap<u64, Stream>,
+    peak: TopPeak,
 }
 
 impl Playback {
@@ -61,6 +63,10 @@ impl Playback {
         let mixer = pipeline
             .by_name("mix")
             .ok_or_else(|| err("playback has no mixer"))?;
+        let peak = TopPeak::default();
+        if let Some(pad) = mixer.static_pad("src") {
+            peak.listen(&pad);
+        }
         pipeline
             .set_state(gst::State::Playing)
             .map_err(|e| err(format!("cannot start playback: {e}")))?;
@@ -74,7 +80,13 @@ impl Playback {
             pipeline,
             mixer,
             streams: BTreeMap::new(),
+            peak,
         })
+    }
+
+    /// How loud what is played is, all streams mixed.
+    pub fn peak(&self) -> TopPeak {
+        self.peak.clone()
     }
 
     fn add(&mut self, key: u64) -> io::Result<()> {
@@ -194,5 +206,41 @@ mod tests {
         mixer.link(&sink).unwrap();
         pipeline.add(&bin).unwrap();
         bin.link(&mixer).unwrap();
+    }
+
+    /// A second of a tone as 20 ms Opus frames.
+    fn tone() -> Vec<Vec<u8>> {
+        let p = gst::parse::launch(
+            "audiotestsrc num-buffers=50 samplesperbuffer=960 volume=0.5 \
+             ! audio/x-raw,rate=48000,channels=2 ! opusenc ! appsink name=out sync=false",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let out = p.by_name("out").unwrap();
+        let out = out.downcast::<gst_app::AppSink>().unwrap();
+        p.set_state(gst::State::Playing).unwrap();
+        let mut frames = vec![];
+        while let Ok(s) = out.pull_sample() {
+            frames.push(s.buffer().unwrap().map_readable().unwrap().to_vec());
+        }
+        p.set_state(gst::State::Null).unwrap();
+        frames
+    }
+
+    /// Whoever listens to a microphone beside the speakers has to know what
+    /// they play.
+    #[test]
+    fn playback_tells_how_loud_the_others_are() {
+        let mut pb = Playback::new(None).unwrap();
+        let peak = pb.peak();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(peak.take(), Some(0.0), "nobody talks");
+        for (i, frame) in tone().iter().enumerate() {
+            pb.push(7, i as u64 * 960, frame);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let loud = peak.take().unwrap();
+        assert!((0.3..0.8).contains(&loud), "{loud}");
     }
 }

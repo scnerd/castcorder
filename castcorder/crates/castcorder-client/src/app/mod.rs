@@ -63,6 +63,7 @@ mod leaveask;
 mod left;
 mod lifecycle;
 mod lobby;
+mod marks;
 mod media;
 mod meters;
 mod native;
@@ -525,6 +526,10 @@ struct Ui {
     /// The host transcribes the call, between takes too
     /// (`Event::TranscriptOn`): the top bar says so.
     transcript_on: RwSignal<bool>,
+    /// The marks in the call's takes, by take (producers).
+    marks: RwSignal<std::collections::BTreeMap<u32, Vec<castcorder_protocol::TakeMark>>>,
+    /// The mark (take, id) this page just dropped, while it asks its name.
+    new_mark: RwSignal<Option<(u32, u32)>>,
     /// The call's chat, in `seq` order.
     chat: RwSignal<Vec<castcorder_protocol::ChatLine>>,
     /// Typed here, not yet answered by the host (sent again on a rejoin).
@@ -833,7 +838,10 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                 background::on_outbox(ui, &d);
                 handoff::on_outbox(ui, &d);
             }
-            "xfer-out" => send_frames(&get(&d, "frames")),
+            "xfer-out" => send_frames(
+                &get(&d, "frames"),
+                get(&d, "granted").as_f64().unwrap_or(0.0),
+            ),
             "handoff-data" => handoff::on_data(&d),
             "xfer-progress" => ui.progress.set(
                 Array::from(&get(&d, "items"))
@@ -848,7 +856,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     .collect(),
             ),
             "synced" => {
-                if !get(&d, "log").is_truthy() {
+                if !get(&d, "log").is_truthy() && !get(&d, "copy").is_truthy() {
                     ui.delivered.update(|s| {
                         s.insert(string(&d, "name"));
                     });

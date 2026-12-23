@@ -10,10 +10,15 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Marks: while a take records, a producer presses M or the new Mark button to mark the moment, then
+  picks Retake, Good bit or Cut (keys 1 to 3), types a name, or leaves it. The marks are in the
+  take's Audacity label file and Audition marker file, and in the Recordings panel, where they can
+  be renamed or removed later. Those files no longer list where each recording begins and ends.
+
 - Someone without headphones is told when their microphone picks up the others from the
   speakers, and during a take so are the producers ("Hears the others" on the tile). The call
   cancels that echo, so nobody heard it, but the recording kept it. The page asks for headphones
-  before joining.
+  before joining. A host who joins with the machine's own microphone is covered too.
 
 - Someone who talks while muted is told that the others can't hear them, with a button to unmute.
 
@@ -155,6 +160,13 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- A guest's recording says "delivered" once its original is with the host, not already when its
+  compact copy is, so nobody closes the page too early.
+
+- On a slow home connection, sending recordings during a call went out in bursts that ignored their
+  own speed limit, and started too fast after a quiet stretch, which delayed everyone's audio by up
+  to a third of a second. Uploads now keep to what the connection carries.
 
 - A FLAC of very loud, clipped sound could be tens of megabytes too big (no audio was lost), so it
   took long to arrive. A FLAC block is now never bigger than the samples it holds.

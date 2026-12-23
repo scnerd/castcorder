@@ -19,7 +19,8 @@ fn text() -> String {
          on separate tracks in your editor, all at 0:00, and they stay in step.\n\n\
          Also in there:\n\
          \x20 takeNN_markers.txt   labels for Audacity (File, Import, Labels)\n\
-         \x20 takeNN_markers.csv   markers for Adobe Audition\n\n\
+         \x20 takeNN_markers.csv   markers for Adobe Audition\n\
+         Both hold the marks dropped during the take, and any gaps in a recording.\n\n\
          The rest of a take's folder:\n\
          \x20 takeNN_NAME_mic...   each recording exactly as that computer made it. Every\n\
          \x20                      computer's clock runs a little differently, so these\n\
