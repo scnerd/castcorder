@@ -160,11 +160,76 @@ fn j1_a_roomy_um_gets_the_style_it_asked_for() {
 }
 
 #[test]
+fn j1_a_tight_um_gets_the_shortest_fade_the_style_allows() {
+    // 0.6 of the 0.12 s before it would be too short a fade, but 0.1 s does fit.
+    let around = Surroundings {
+        previous_word_end: 0,
+        um: Span::new(120, 600),
+        next_word_start: 1500,
+        breaths: vec![],
+    };
+    assert_eq!(propose_cut(&around, &STYLE, 1000).unwrap().fade, 100);
+}
+
+fn speech(start: i64, end: i64) -> Clip {
+    Clip {
+        at: Span::new(start, end),
+        source_start: 0,
+        kind: ClipKind::Speech,
+        fades: Fades::default(),
+    }
+}
+
+#[test]
+fn a_clip_ending_or_starting_inside_a_fade_gets_a_shorter_one() {
+    // Fades over 900..1100 and 1900..2100.
+    let cuts = CutList::new([cut(1000, 2000, 200)]).unwrap();
+    let joined = |clips: &[Clip]| -> Vec<(Span, Edge, Edge)> {
+        let pieces = arrange(clips, &cuts).unwrap();
+        pieces.iter().map(|p| (p.at, p.start, p.end)).collect()
+    };
+    let plain = Edge::Original;
+    let join = |fade| Edge::Join { fade };
+
+    // The first clip ends 50 samples early, so both sides fade over 150.
+    assert_eq!(
+        joined(&[speech(0, 1050), speech(1500, 3000)]),
+        [
+            (Span::new(0, 1050), plain, join(150)),
+            (Span::new(900, 2000), join(150), plain)
+        ]
+    );
+    // The second starts 40 late, so both sides fade over the last 160.
+    assert_eq!(
+        joined(&[speech(0, 1500), speech(1940, 3000)]),
+        [
+            (Span::new(0, 1100), plain, join(160)),
+            (Span::new(940, 2000), join(160), plain)
+        ]
+    );
+    // They never meet: each keeps the edge it had.
+    assert_eq!(
+        joined(&[speech(0, 950), speech(1980, 3000)]),
+        [
+            (Span::new(0, 950), plain, plain),
+            (Span::new(980, 2000), plain, plain)
+        ]
+    );
+    // One that ends before the fade does is not what the first clip fades into.
+    assert_eq!(
+        joined(&[speech(0, 1500), speech(1950, 2050)]),
+        [(Span::new(0, 1100), plain, join(200))]
+    );
+    // A clip that only plays during a fade is not left behind as a sliver.
+    assert_eq!(joined(&[speech(950, 1500), speech(1600, 2050)]), []);
+}
+
+#[test]
 fn j3_no_room_means_no_proposal() {
     let around = Surroundings {
         previous_word_end: 0,
-        um: Span::new(50, 550),
-        next_word_start: 1550,
+        um: Span::new(90, 590),
+        next_word_start: 1590,
         breaths: vec![],
     };
     assert_eq!(propose_cut(&around, &STYLE, 1000), None);

@@ -99,6 +99,9 @@ pub struct Hearing {
     pub breath_above_background: f64,
     /// Anything shorter than this is no breath.
     pub shortest_breath: f64,
+    /// A soft sound running into or out of an um is the um itself fading if it is no longer than
+    /// this, in seconds, and a breath if it is.
+    pub longest_tail: f64,
 }
 
 impl Default for Hearing {
@@ -109,6 +112,7 @@ impl Default for Hearing {
             bridge: 0.08,
             breath_above_background: 10.0,
             shortest_breath: 0.08,
+            longest_tail: 0.2,
         }
     }
 }

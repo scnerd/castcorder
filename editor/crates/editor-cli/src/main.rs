@@ -41,7 +41,7 @@
 
 use editor_audio::{Placed, Source, Track, render};
 use editor_core::{ClipKind, Cut, CutList, JoinStyle, Span};
-use editor_find::{Hearing, Levels, Speaker, Word, find_ums};
+use editor_find::{Hearing, Levels, Reason, Speaker, Word, find_ums};
 use editor_sesx::{Session, write_beside};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -110,8 +110,23 @@ struct PlanWord {
     confidence: f32,
 }
 
+/// What `find` writes: the proposals, cleanest first, and why each other um is not one.
 #[derive(Serialize)]
-struct Found {
+struct Report {
+    proposed: Vec<Proposed>,
+    dropped: Vec<Dropped>,
+}
+
+#[derive(Serialize)]
+struct Dropped {
+    speaker: String,
+    start: f64,
+    end: f64,
+    reason: Reason,
+}
+
+#[derive(Serialize)]
+struct Proposed {
     speaker: String,
     reason: String,
     cut_out: f64,
@@ -220,7 +235,7 @@ fn listen(files: &[PlanFile], base: &Path, rate: u32) -> Result<Levels, Box<dyn 
     Ok(levels)
 }
 
-fn find(plan: &Path, found: &Path) -> Result<(), Box<dyn Error>> {
+fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
     let base = plan.parent().unwrap_or(Path::new(""));
     let plan = Plan::read(plan)?;
     let style = plan
@@ -250,9 +265,11 @@ fn find(plan: &Path, found: &Path) -> Result<(), Box<dyn Error>> {
         });
     }
     let seconds = |samples: i64| samples as f64 / f64::from(rate);
-    let proposals: Vec<Found> = find_ums(&speakers, &style, &plan.hearing, rate)
+    let found = find_ums(&speakers, &style, &plan.hearing, rate);
+    let proposed = found
+        .proposals
         .into_iter()
-        .map(|p| Found {
+        .map(|p| Proposed {
             speaker: p.speaker,
             reason: p.reason,
             cut_out: seconds(p.cut.cut_out),
@@ -262,9 +279,24 @@ fn find(plan: &Path, found: &Path) -> Result<(), Box<dyn Error>> {
             cleanliness: p.cleanliness,
         })
         .collect();
-    let mut file = std::fs::File::create_new(found)?;
-    serde_json::to_writer_pretty(&mut file, &proposals)?;
-    println!("{} cuts proposed", proposals.len());
+    let dropped = found
+        .dropped
+        .into_iter()
+        .map(|d| Dropped {
+            speaker: d.speaker,
+            start: seconds(d.at.start),
+            end: seconds(d.at.end),
+            reason: d.reason,
+        })
+        .collect();
+    let written = Report { proposed, dropped };
+    let mut file = std::fs::File::create_new(report)?;
+    serde_json::to_writer_pretty(&mut file, &written)?;
+    println!(
+        "{} cuts proposed, {} ums left alone",
+        written.proposed.len(),
+        written.dropped.len()
+    );
     Ok(())
 }
 

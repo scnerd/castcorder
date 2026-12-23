@@ -107,8 +107,10 @@ fn cut_track(
             copy.set(*clip, "id", id)?;
             copy.set(*clip, "startPoint", piece.at.start)?;
             copy.set(*clip, "endPoint", piece.at.end)?;
-            copy.set(*clip, "sourceInPoint", piece.source_start)?;
-            copy.set(*clip, "sourceOutPoint", piece.source_start + length)?;
+            if (piece.start, piece.end) != (Edge::Original, Edge::Original) {
+                copy.set(*clip, "sourceInPoint", piece.source_start)?;
+                copy.set(*clip, "sourceOutPoint", piece.source_start + length)?;
+            }
             if let Some(layers) = &layers {
                 copy.set(*clip, "zOrder", layers[&id])?;
             }

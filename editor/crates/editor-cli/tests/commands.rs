@@ -123,8 +123,8 @@ fn f2_ums_are_found_and_the_result_can_be_cut_as_it_is() {
 
     let found: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&found).unwrap()).unwrap();
-    assert_eq!(found.as_array().unwrap().len(), 1);
-    let cut = |name: &str| found[0][name].as_f64().unwrap();
+    assert_eq!(found["proposed"].as_array().unwrap().len(), 1);
+    let cut = |name: &str| found["proposed"][0][name].as_f64().unwrap();
     assert!(cut("cut_out") > 2.5 && cut("cut_out") < 3.5);
     assert!(cut("cut_in") > 3.9 && cut("cut_in") < 4.9);
     let kept = 6.0 + 1.0 - (cut("cut_in") - cut("cut_out"));

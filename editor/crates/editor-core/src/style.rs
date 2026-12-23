@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinStyle {
-    /// Fade length as a share of the shorter quiet side of the um.
+    /// Fade length as a share of the shorter quiet side of the um. A tight um may take a larger
+    /// share, to reach `min_fade`.
     pub fade_share: f64,
     /// Shorter than this is not worth proposing (J3).
     pub min_fade: f64,
@@ -40,8 +41,10 @@ pub fn propose_cut(around: &Surroundings, style: &JoinStyle, rate: u32) -> Optio
     let before = Span::new(around.previous_word_end, around.um.start);
     let after = Span::new(around.um.end, around.next_word_start);
     let room = before.len().min(after.len());
-    let longest = ((room as f64 * style.fade_share) as i64).min(samples(style.max_fade));
     let shortest = samples(style.min_fade).max(1);
+    let longest = ((room as f64 * style.fade_share) as i64)
+        .max(shortest)
+        .min(samples(style.max_fade));
 
     let mut fade = longest;
     while fade >= shortest {

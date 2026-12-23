@@ -477,9 +477,9 @@ fn d3_markers_move_with_the_cuts_and_new_ones_are_added() {
         markers(&text).1,
         [
             mine(50_000, 0),
+            (100_000, None, "x < y & ]]> z".into()),
             mine(130_000, 190_000),
-            mine(610_000, 0),
-            (100_000, None, "x < y & ]]> z".into())
+            mine(610_000, 0)
         ]
     );
 }
@@ -521,6 +521,64 @@ fn markers_follow_the_rate_their_list_declares() {
     assert!(
         session.cut(&cuts, &[(1, "new")]).is_err(),
         "never dropped quietly"
+    );
+}
+
+#[test]
+fn new_markers_go_in_time_order_among_the_ones_already_there() {
+    let made = two_voices_and_music();
+    let new = [
+        (700_000, "d"),
+        (70_000, "b2"),
+        (60_000, "b"),
+        (200_000, "c"),
+        (10_000, "a"),
+    ];
+    let text = session(&made.text())
+        .unwrap()
+        .cut(&CutList::default(), &new)
+        .unwrap();
+    let times: Vec<_> = markers(&text).1.into_iter().map(|(at, ..)| at).collect();
+    assert!(times.len() > new.len(), "some were there before");
+    assert!(times.is_sorted(), "{times:?}");
+}
+
+#[test]
+fn a_clip_that_ends_inside_a_fade_is_linked_over_what_is_left() {
+    let made = Made {
+        tracks: vec![(
+            "Ann",
+            vec![clip(0, 100_500, 0), clip(105_000, 100_000, 300_000)],
+        )],
+        ..Made::default()
+    };
+    // Fades over 99,500..101,500, which the first clip leaves halfway.
+    let after = cut_text(&made, &[cut(100_500, 120_000, 2000)]).unwrap();
+    check_consistent(&after);
+    let doc = xml(&after);
+    let clips: Vec<_> = all(&doc, "audioClip").collect();
+    assert_eq!(clips.len(), 2);
+    assert_eq!(
+        int(clips[0], "endPoint") - int(clips[1], "startPoint"),
+        1000
+    );
+}
+
+#[test]
+fn a_clip_one_sample_off_is_rounding_not_stretching() {
+    let made = Made {
+        tracks: vec![("Ann", vec![clip(50_000, 100_000, 7)])],
+        ..Made::default()
+    };
+    let text = made
+        .text()
+        .replace("sourceOutPoint=\"100007\"", "sourceOutPoint=\"100008\"");
+    assert_ne!(text, made.text());
+    let cuts = CutList::new([cut(10_000, 20_000, 0)]).unwrap();
+    let moved = session(&text).unwrap().cut(&cuts, &[]).unwrap();
+    assert!(
+        moved.contains("sourceOutPoint=\"100008\""),
+        "left as it was"
     );
 }
 
@@ -622,4 +680,25 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn stale_fade_points_past_the_end_of_a_clip_are_no_fade() {
+    let made = Made {
+        tracks: vec![("Ann", vec![clip(0, 100_000, 0)])],
+        ..Made::default()
+    };
+    let text = made.text();
+    let from = text.find("<fadeOut").unwrap();
+    let to = from + text[from..].find('>').unwrap();
+    let mut fade = text[from..to].to_owned();
+    for (point, stale) in [("startPoint", "9000000"), ("endPoint", "9011025")] {
+        let at = fade.find(point).unwrap() + point.len() + 2;
+        let end = at + fade[at..].find('"').unwrap();
+        fade.replace_range(at..end, stale);
+    }
+    let session = session(&format!("{}{fade}{}", &text[..from], &text[to..])).unwrap();
+    // A cut close to the end would be refused if the clip were fading there.
+    let cuts = CutList::new([cut(97_000, 98_000, 1000)]).unwrap();
+    check_consistent(&session.cut(&cuts, &[]).unwrap());
 }

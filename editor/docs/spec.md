@@ -39,10 +39,12 @@ Rules carry an id so tests can name them. Never reuse an id.
 ### Joins
 
 - **J1** Joins are crossfaded. How long, how close to the next word and how much pause to leave are
-  show style, never fixed in code.
+  show style, never fixed in code. Where one side of a cut has less recording than the fade needs,
+  that track gets a shorter fade; nothing stops short at full level.
 - **J2** A proposed fade does not cross a known audible breath. A breath is kept whole or removed
-  whole.
-- **J3** If there is no room for a fade the style allows, the cut is not proposed.
+  whole. The faint end of the um itself is not a breath.
+- **J3** If there is no room for a fade the style allows, the cut is not proposed. Neither is one that would
+  collide with a cleaner one. Every um left alone says why.
 
 ### In and out
 

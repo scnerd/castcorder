@@ -1,5 +1,6 @@
 use crate::{Hearing, Levels};
-use editor_core::{JoinStyle, Proposal, Span, Surroundings, propose_cut};
+use editor_core::{Cut, CutList, JoinStyle, Proposal, Span, Surroundings, propose_cut};
+use serde::Serialize;
 
 /// A word from a transcript, with its place in the episode.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,55 +37,135 @@ pub fn is_um(text: &str) -> bool {
     matches!(word.as_str(), "um" | "uh" | "uhm" | "erm")
 }
 
-/// Proposes a cut for every um that can come out cleanly, the cleanest first (F2).
-///
-/// Left out are ums joined to a word, ums without room for the fade the style asks for (J3), and
-/// ums during which anyone else makes a sound.
-pub fn find_ums(
-    speakers: &[Speaker],
-    style: &JoinStyle,
-    hearing: &Hearing,
-    rate: u32,
-) -> Vec<Proposal> {
-    let heard: Vec<Option<Heard>> = speakers
+/// Why an um was not proposed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    /// The transcript has it, but there is no sound there.
+    NotHeard,
+    /// It runs into a word.
+    JoinedToWord,
+    /// The speaker says nothing after it.
+    LastSound,
+    /// Someone else makes a sound during it.
+    SomeoneElse,
+    /// No fade the style allows fits between the sounds around it (J3).
+    NoRoom,
+    /// It would fit if there were no breath in the way (J2).
+    Breath,
+    /// It runs into a cut that comes out more cleanly.
+    Collides,
+}
+
+/// An um that was not proposed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dropped {
+    /// Who said it.
+    pub speaker: String,
+    /// Where the transcript puts it.
+    pub at: Span,
+    /// Why not.
+    pub reason: Reason,
+}
+
+/// Every um in the transcripts, proposed or not.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    /// The cleanest first (F2). None of them collide.
+    pub proposals: Vec<Proposal>,
+    /// The rest, in no special order.
+    pub dropped: Vec<Dropped>,
+}
+
+/// Looks at every um in the transcripts and proposes a cut where one can come out cleanly.
+pub fn find_ums(speakers: &[Speaker], style: &JoinStyle, hearing: &Hearing, rate: u32) -> Found {
+    let heard: Vec<Heard> = speakers
         .iter()
         .map(|speaker| Heard::listen(speaker, hearing, rate))
         .collect();
-    let mut proposals = Vec::new();
+    let mut found = Found::default();
+    let mut candidates = Vec::new();
     for (who, speaker) in speakers.iter().enumerate() {
-        let Some(own) = &heard[who] else { continue };
+        let others: Vec<Span> = heard
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != who)
+            .flat_map(|(_, heard)| heard.whole.iter().copied())
+            .collect();
         for (index, word) in speaker.words.iter().enumerate() {
             if !is_um(&word.text) {
                 continue;
             }
-            let Some(around) = own.surroundings(&speaker.words, index) else {
-                continue;
-            };
-            let Some(cut) = propose_cut(&around, style, rate) else {
-                continue;
-            };
-            let someone_else = heard
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != who)
-                .filter_map(|(_, heard)| heard.as_ref())
-                .any(|other| other.voice.iter().any(|v| v.overlaps(cut.reach())));
-            if someone_else {
-                continue;
+            let placed = heard[who]
+                .surroundings(&speaker.words, index)
+                .and_then(|around| make_way(around, &others))
+                .and_then(|around| place(&around, style, rate));
+            match placed {
+                Ok((cut, quiet)) => candidates.push((
+                    word.at,
+                    Proposal {
+                        cut,
+                        speaker: speaker.name.clone(),
+                        reason: "um".into(),
+                        confidence: word.confidence,
+                        cleanliness: cleanliness(quiet as f64 / f64::from(rate)),
+                    },
+                )),
+                Err(reason) => found.dropped.push(Dropped {
+                    speaker: speaker.name.clone(),
+                    at: word.at,
+                    reason,
+                }),
             }
-            let quiet = (around.um.start - around.previous_word_end)
-                .min(around.next_word_start - around.um.end);
-            proposals.push(Proposal {
-                cut,
-                speaker: speaker.name.clone(),
-                reason: "um".into(),
-                confidence: word.confidence,
-                cleanliness: cleanliness(quiet as f64 / f64::from(rate)),
+        }
+    }
+    candidates.sort_by(|(_, a), (_, b)| b.cleanliness.total_cmp(&a.cleanliness));
+    for (at, proposal) in candidates {
+        let mut kept: Vec<Cut> = found.proposals.iter().map(|p| p.cut).collect();
+        kept.push(proposal.cut);
+        if CutList::new(kept).is_ok() {
+            found.proposals.push(proposal);
+        } else {
+            found.dropped.push(Dropped {
+                speaker: proposal.speaker,
+                at,
+                reason: Reason::Collides,
             });
         }
     }
-    proposals.sort_by(|a, b| b.cleanliness.total_cmp(&a.cleanliness));
-    proposals
+    found
+}
+
+/// A cut takes time from everyone, so what anyone else says bounds the pause like a word does.
+fn make_way(mut around: Surroundings, others: &[Span]) -> Result<Surroundings, Reason> {
+    for voice in others {
+        if voice.overlaps(around.um) {
+            return Err(Reason::SomeoneElse);
+        }
+        if voice.end <= around.um.start {
+            around.previous_word_end = around.previous_word_end.max(voice.end);
+        } else {
+            around.next_word_start = around.next_word_start.min(voice.start);
+        }
+    }
+    Ok(around)
+}
+
+/// The cut, and the quiet on the tighter side of the um.
+fn place(around: &Surroundings, style: &JoinStyle, rate: u32) -> Result<(Cut, i64), Reason> {
+    if let Some(cut) = propose_cut(around, style, rate) {
+        let before = around.um.start - around.previous_word_end;
+        let after = around.next_word_start - around.um.end;
+        return Ok((cut, before.min(after)));
+    }
+    let without_breaths = Surroundings {
+        breaths: Vec::new(),
+        ..around.clone()
+    };
+    Err(match propose_cut(&without_breaths, style, rate) {
+        Some(_) => Reason::Breath,
+        None => Reason::NoRoom,
+    })
 }
 
 /// From the quiet on the tighter side of the um, in seconds. A tenth of a second, about where
@@ -94,64 +175,91 @@ fn cleanliness(quiet: f64) -> f32 {
 }
 
 /// A track split into voice, breath and quiet.
+#[derive(Default)]
 struct Heard {
+    /// Words at the level of speech.
     voice: Vec<Span>,
+    /// The same words, each with the softer sound that runs into or out of it.
+    whole: Vec<Span>,
+    /// Softer sounds that stand apart.
     breaths: Vec<Span>,
+    /// The longest softer sound that can be the end of an um rather than a breath.
+    longest_tail: i64,
 }
 
 impl Heard {
-    /// `None` for a track that says nothing.
-    fn listen(speaker: &Speaker, hearing: &Hearing, rate: u32) -> Option<Self> {
+    /// Hears nothing on a track that says nothing.
+    fn listen(speaker: &Speaker, hearing: &Hearing, rate: u32) -> Self {
         let levels = &speaker.levels;
         let samples = |seconds: f64| (seconds * f64::from(rate)) as i64;
         // Word times take in some quiet, so the usual level is taken well above the middle.
-        let usual = levels.typical(speaker.words.iter().map(|w| w.at), 0.75)?;
-        let background = levels.typical([levels.everything()].into_iter(), 0.1)?;
+        let usual = levels.typical(speaker.words.iter().map(|w| w.at), 0.75);
+        let background = levels.typical([levels.everything()].into_iter(), 0.1);
+        let (Some(usual), Some(background)) = (usual, background) else {
+            return Self::default();
+        };
         let voice_level = usual - hearing.voice_below_usual;
+        let breath_level = background + hearing.breath_above_background;
         let voice = levels.above(
             voice_level,
             samples(hearing.bridge),
             samples(hearing.shortest_voice),
         );
-        let breath_level = background + hearing.breath_above_background;
-        let breaths = if breath_level < voice_level {
-            levels
-                .above(
-                    breath_level,
-                    levels.step(),
-                    samples(hearing.shortest_breath),
-                )
-                .iter()
-                .flat_map(|sound| outside(*sound, &voice))
-                .filter(|breath| breath.len() >= samples(hearing.shortest_breath))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Some(Self { voice, breaths })
+        let mut whole = voice.clone();
+        let mut breaths = Vec::new();
+        if breath_level < voice_level {
+            for sound in levels.above(breath_level, levels.step(), 0) {
+                for soft in outside(sound, &voice) {
+                    let before = voice.binary_search_by_key(&soft.start, |w| w.end);
+                    let after = voice.binary_search_by_key(&soft.end, |w| w.start);
+                    if let Ok(before) = before {
+                        whole[before].end = soft.end;
+                    }
+                    if let Ok(after) = after {
+                        whole[after].start = soft.start;
+                    }
+                    if before.is_err()
+                        && after.is_err()
+                        && soft.len() >= samples(hearing.shortest_breath)
+                    {
+                        breaths.push(soft);
+                    }
+                }
+            }
+        }
+        Self {
+            voice,
+            whole,
+            breaths,
+            longest_tail: samples(hearing.longest_tail),
+        }
     }
 
-    /// `None` if the um is not a sound of its own.
-    fn surroundings(&self, words: &[Word], um: usize) -> Option<Surroundings> {
-        let own = self.sound_of(&words[um])?;
+    fn surroundings(&self, words: &[Word], um: usize) -> Result<Surroundings, Reason> {
+        let own = self.sound_of(&words[um]).ok_or(Reason::NotHeard)?;
+        let (um_voice, um_whole) = (self.voice[own], self.whole[own]);
         let shared = words.iter().enumerate().any(|(i, word)| {
-            i != um && word.at.overlaps(self.voice[own]) && self.sound_of(word) == Some(own)
+            i != um && word.at.overlaps(um_voice) && self.sound_of(word) == Some(own)
         });
         if shared {
-            return None;
+            return Err(Reason::JoinedToWord);
         }
-        let previous_word_end = own.checked_sub(1).map_or(0, |i| self.voice[i].end);
-        let next_word_start = self.voice.get(own + 1)?.start;
-        let room = Span::new(previous_word_end, next_word_start);
-        Some(Surroundings {
+        // Sound that runs into the words on either side is kept with them. What runs out of the um
+        // goes with it, so a fade may cross it, unless it is long enough to be a breath.
+        let next_word_start = self.whole.get(own + 1).ok_or(Reason::LastSound)?.start;
+        let previous_word_end = own.checked_sub(1).map_or(0, |i| self.whole[i].end);
+        let edges = [
+            Span::new(um_whole.start, um_voice.start),
+            Span::new(um_voice.end, um_whole.end),
+        ];
+        let room = previous_word_end..next_word_start;
+        Ok(Surroundings {
             previous_word_end,
-            um: self.voice[own],
+            um: um_voice,
             next_word_start,
-            breaths: self
-                .breaths
-                .iter()
-                .copied()
-                .filter(|b| b.overlaps(room))
+            breaths: (self.breaths.iter().copied())
+                .filter(|b| room.contains(&b.start))
+                .chain(edges.into_iter().filter(|e| e.len() > self.longest_tail))
                 .collect(),
         })
     }

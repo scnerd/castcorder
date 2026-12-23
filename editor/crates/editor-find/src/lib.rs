@@ -7,4 +7,4 @@ mod sound;
 mod ums;
 
 pub use sound::{Hearing, Levels};
-pub use ums::{Speaker, Word, find_ums, is_um};
+pub use ums::{Dropped, Found, Reason, Speaker, Word, find_ums, is_um};

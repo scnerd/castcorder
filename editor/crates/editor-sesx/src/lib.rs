@@ -178,7 +178,8 @@ fn read_clip(
     if clip.attribute("looped") == Some("true") {
         return Err(refuse("a looped clip"));
     }
-    if at.len() != source.len() {
+    // Audition's own rounding leaves some clips a single sample off.
+    if (at.len() - source.len()).abs() > 1 {
         return Err(refuse("a stretched clip"));
     }
     if clip.attribute("lockedInTime") == Some("true") {
@@ -202,12 +203,12 @@ fn read_clip(
     })
 }
 
-/// Fade points count from the clip's start. Audition sometimes leaves a stale end behind on an
-/// empty fade, so the length comes from the fade itself, not from where the clip ends.
+/// Fade points count from the clip's start. Audition sometimes leaves stale ones behind that lie
+/// past the clip's end, where nobody can hear them, so only the part inside the clip counts.
 fn fade_length(clip: Node, which: &'static str, clip_length: i64) -> Result<i64, SesxError> {
     let fade = child(clip, which)?;
-    let length = number(fade, "endPoint")? - number(fade, "startPoint")?;
-    Ok(length.clamp(0, clip_length))
+    let end = number(fade, "endPoint")?.min(clip_length);
+    Ok((end - number(fade, "startPoint")?).max(0))
 }
 
 fn file_rate(file: Node) -> Option<u32> {

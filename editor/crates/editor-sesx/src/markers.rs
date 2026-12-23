@@ -30,11 +30,13 @@ pub(crate) fn rewrite(
         return Err(SesxError::Markers);
     }
     let mut inner = Edits::default();
+    // Where each marker's element starts, and its new time.
+    let mut moved = Vec::new();
     for time in named(xmp.root(), "startTime") {
-        move_marker(time, rate, cuts, &mut inner)?;
+        moved.push(move_marker(time, rate, cuts, &mut inner)?);
     }
     if !new.is_empty() {
-        add(&xmp, rate, new, &mut inner)?;
+        add(&xmp, rate, new, &moved, &mut inner)?;
     }
     edits.replace(start..start + packet.len(), inner.apply(packet));
     Ok(())
@@ -59,7 +61,12 @@ fn packet<'a>(doc: &'a Document) -> Result<Option<(usize, &'a str)>, SesxError> 
     Ok(Some((node.range().start + from, &raw[from..to])))
 }
 
-fn move_marker(time: Node, rate: u32, cuts: &CutList, edits: &mut Edits) -> Result<(), SesxError> {
+fn move_marker(
+    time: Node,
+    rate: u32,
+    cuts: &CutList,
+    edits: &mut Edits,
+) -> Result<(usize, i64), SesxError> {
     let list_rate = time
         .ancestors()
         .find_map(|n| n.children().find(|c| c.tag_name().name() == "frameRate"))
@@ -78,10 +85,16 @@ fn move_marker(time: Node, rate: u32, cuts: &CutList, edits: &mut Edits) -> Resu
         let end = to_list(cuts.map(to_session(start + whole(node)?)));
         set_text(node, end - moved, edits);
     }
-    Ok(())
+    Ok((marker.range().start, moved))
 }
 
-fn add(xmp: &Document, rate: u32, new: &[(i64, &str)], edits: &mut Edits) -> Result<(), SesxError> {
+fn add(
+    xmp: &Document,
+    rate: u32,
+    new: &[(i64, &str)],
+    moved: &[(usize, i64)],
+    edits: &mut Edits,
+) -> Result<(), SesxError> {
     let list = named(xmp.root(), "trackType")
         .find(|n| n.text() == Some("Cue"))
         .and_then(|n| n.parent())
@@ -105,16 +118,34 @@ fn add(xmp: &Document, rate: u32, new: &[(i64, &str)], edits: &mut Edits) -> Res
         set_text(frame_rate, format!("f{rate}"), edits);
         rate
     };
-    let items: String = new
+    // Audition keeps markers in time order.
+    let mut new: Vec<(i64, &str)> = new
+        .iter()
+        .map(|(at, name)| (rescale(*at, rate, list_rate), *name))
+        .collect();
+    new.sort_by_key(|(at, _)| *at);
+    let items = new
         .iter()
         .enumerate()
-        .map(|(i, (at, name))| item(i, rescale(*at, rate, list_rate), name))
-        .collect();
+        .map(|(i, (at, name))| (*at, item(i, *at, name)));
     if let Some(filled) = filled {
+        let own = filled.range();
         let last = filled.children().rfind(|c| c.is_element());
-        let end = last.map_or(filled.range().end, |n| n.range().end);
-        edits.replace(end..end, items);
+        let end = last.map_or(own.end, |n| n.range().end);
+        // Markers that share a place are written as one edit, in order.
+        let mut places: std::collections::BTreeMap<usize, String> = Default::default();
+        for (at, item) in items {
+            let next = moved
+                .iter()
+                .find(|(place, time)| own.contains(place) && *time > at);
+            let place = next.map_or(end, |(place, _)| *place);
+            places.entry(place).or_default().push_str(&item);
+        }
+        for (place, items) in places {
+            edits.replace(place..place, items);
+        }
     } else {
+        let items: String = items.map(|(_, item)| item).collect();
         let block = format!("<xmpDM:markers><rdf:Seq>{items}\n</rdf:Seq></xmpDM:markers>");
         match markers {
             Some(empty) => edits.replace(empty.range(), block),

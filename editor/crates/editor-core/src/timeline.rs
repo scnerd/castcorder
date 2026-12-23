@@ -72,17 +72,80 @@ pub enum TimelineError {
     },
 }
 
-/// Applies cuts to clips. Every clip on every track must go through the same [`CutList`], which is
-/// what keeps tracks lined up (T2). Pieces come back in clip order, then time order.
+/// Applies cuts to the clips of one track. Every track must go through the same [`CutList`], which
+/// is what keeps them lined up (T2). Pieces come back in clip order, then time order.
 pub fn arrange(clips: &[Clip], cuts: &CutList) -> Result<Vec<Piece>, TimelineError> {
+    let fades: Vec<Crossfade> = cuts
+        .as_slice()
+        .iter()
+        .map(|cut| Crossfade::fit(*cut, clips))
+        .collect();
     let mut pieces = Vec::new();
     for (index, clip) in clips.iter().enumerate() {
         match clip.kind {
             ClipKind::Music => pieces.push(whole(index, clip, cuts)),
-            ClipKind::Speech => slice(index, clip, cuts, &mut pieces)?,
+            ClipKind::Speech => slice(index, clip, &fades, &mut pieces)?,
         }
     }
     Ok(pieces)
+}
+
+/// The part of a cut's fade in which this track has something on both sides.
+///
+/// A clip may end, or the next one start, partway through the fade. Fading over the whole length
+/// would then stop one side short at full level, so the track gets a shorter fade instead.
+#[derive(Clone, Copy)]
+struct Crossfade {
+    cut: Cut,
+    /// Counted from the start of the cut's fade.
+    from: i64,
+    to: i64,
+    /// Whether two clips really meet here, rather than one meeting silence.
+    met: bool,
+}
+
+impl Crossfade {
+    fn fit(cut: Cut, clips: &[Clip]) -> Self {
+        let speech = || clips.iter().filter(|c| c.kind == ClipKind::Speech);
+        let leaving = speech()
+            .filter(|c| leaves(c, cut))
+            .map(|c| c.at.end - cut.outgoing().start)
+            .max();
+        let arriving = speech()
+            .filter(|c| arrives(c, cut))
+            .map(|c| c.at.start - cut.incoming().start)
+            .min();
+        if let (Some(leaving), Some(arriving)) = (leaving, arriving) {
+            let (from, to) = (arriving.max(0), leaving.min(cut.fade));
+            if from < to {
+                return Self {
+                    cut,
+                    from,
+                    to,
+                    met: true,
+                };
+            }
+        }
+        Self {
+            cut,
+            from: 0,
+            to: cut.fade,
+            met: false,
+        }
+    }
+}
+
+/// Whether a clip is playing as the cut's fade begins. One that only starts during the fade would
+/// be a sliver on its way out, and is left out.
+fn leaves(clip: &Clip, cut: Cut) -> bool {
+    let start = cut.outgoing().start;
+    clip.at.start <= start && clip.at.end > start
+}
+
+/// Whether a clip is still playing once the cut's fade is over.
+fn arrives(clip: &Clip, cut: Cut) -> bool {
+    let end = cut.incoming().end;
+    clip.at.end > end && clip.at.start < end
 }
 
 fn whole(index: usize, clip: &Clip, cuts: &CutList) -> Piece {
@@ -99,33 +162,38 @@ fn whole(index: usize, clip: &Clip, cuts: &CutList) -> Piece {
 fn slice(
     index: usize,
     clip: &Clip,
-    cuts: &CutList,
+    fades: &[Crossfade],
     pieces: &mut Vec<Piece>,
 ) -> Result<(), TimelineError> {
-    let mut before: Option<Cut> = None;
+    let mut before: Option<Crossfade> = None;
     let mut removed = 0;
-    let ends = cuts.as_slice().iter().copied().map(Some).chain([None]);
-    for after in ends {
-        // The stretch between two cuts, widened to include its share of both fades.
-        let keep_start = before.map_or(i64::MIN, |c| c.incoming().start);
-        let keep_end = after.map_or(i64::MAX, |c| c.outgoing().end);
-        let start = keep_start.max(clip.at.start);
-        let end = keep_end.min(clip.at.end);
-        if start < end {
-            let start_edge = match before {
-                Some(cut) if start > clip.at.start => Edge::Join {
-                    fade: cut.fade.min(end - start),
-                },
-                _ => Edge::Original,
-            };
-            let end_edge = match after {
-                Some(cut) if end < clip.at.end => Edge::Join {
-                    fade: cut.fade.min(end - start),
-                },
-                _ => Edge::Original,
-            };
-            for (edge, cut) in [(start_edge, before), (end_edge, after)] {
-                if let (Edge::Join { .. }, Some(cut)) = (edge, cut)
+    for after in fades.iter().copied().map(Some).chain([None]) {
+        // What is left between two cuts, with this track's share of their fades.
+        let (mut start, mut start_edge) = (clip.at.start, Edge::Original);
+        if let Some(fade) = before {
+            let earliest = fade.cut.incoming().start + fade.from;
+            if clip.at.start < earliest || (fade.met && clip.at.start == earliest) {
+                start = earliest;
+                start_edge = Edge::Join {
+                    fade: fade.to - fade.from,
+                };
+            }
+        }
+        let (mut end, mut end_edge) = (clip.at.end, Edge::Original);
+        if let Some(fade) = after {
+            let latest = fade.cut.outgoing().start + fade.to;
+            if clip.at.end > latest || (fade.met && clip.at.end == latest) {
+                end = latest;
+                end_edge = Edge::Join {
+                    fade: fade.to - fade.from,
+                };
+            }
+        }
+        let plays = before.is_none_or(|f| clip.at.end > f.cut.incoming().end)
+            && after.is_none_or(|f| clip.at.start <= f.cut.outgoing().start);
+        if plays && start < end {
+            for (edge, fade) in [(start_edge, before), (end_edge, after)] {
+                if let (Edge::Join { .. }, Some(Crossfade { cut, .. })) = (edge, fade)
                     && hits_own_fade(clip, cut)
                 {
                     return Err(TimelineError::InsideFade {
@@ -142,8 +210,8 @@ fn slice(
                 end: end_edge,
             });
         }
-        if let Some(cut) = after {
-            removed += cut.removed();
+        if let Some(fade) = after {
+            removed += fade.cut.removed();
         }
         before = after;
     }

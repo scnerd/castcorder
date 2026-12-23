@@ -19,7 +19,7 @@ buses, one master), `xmpMetadata`, `clipGroups`. Beside it: `files`, which clips
 ## Clips
 
 - `startPoint..endPoint` is the place on the timeline, `sourceInPoint..sourceOutPoint` the part of
-  the file. Both half-open and equally long. Seen. Looped, stretched and time-locked clips were
+  the file. Both half-open and equally long, give or take one sample of rounding. Seen. Looped, stretched and time-locked clips were
   never seen: refused.
 - `id` is unique within its track only. Seen.
 - `componentGuid` is unique in the whole file. Seen; whether a repeat does harm is unknown. Every
@@ -29,9 +29,11 @@ buses, one master), `xmpMetadata`, `clipGroups`. Beside it: `files`, which clips
 ## Fades
 
 - `fadeIn` and `fadeOut` are always there. Their points count from the clip's own start. Seen.
-- An empty fade can carry a stale end point. Seen on a few clips.
+- Fade points can be stale and lie past the clip's end. Seen on some clips. We count only the part
+  inside the clip, which is a guess: nobody can hear the rest.
 - A crossfade is an overlap of two clips, linked both ways by `crossFadeTailClipID` and
-  `crossFadeHeadClipID` (`-1` is none). Hard joins touch and are not linked. Seen.
+  `crossFadeHeadClipID` (`-1` is none). Hard joins touch and are not linked. Seen. A few
+  links go one way only; we leave those as they are.
 - `type` was always `log`. `shape` 19 out and 18 in are the commonest. The formula is unknown.
 
 ## Automation

@@ -1,7 +1,7 @@
 //! Made-up tracks: tones for voice, soft noise for breath, softer noise for the room.
 
 use editor_core::{JoinStyle, Proposal, Span};
-use editor_find::{Hearing, Levels, Speaker, Word, find_ums, is_um};
+use editor_find::{Hearing, Levels, Reason, Speaker, Word, find_ums, is_um};
 
 const RATE: u32 = 16_000;
 
@@ -55,7 +55,12 @@ fn speaker(name: &str, gain: f64, length: f64, sounds: &[(&str, f64, f64)]) -> S
 }
 
 fn find(speakers: &[Speaker]) -> Vec<Proposal> {
-    find_ums(speakers, &STYLE, &Hearing::default(), RATE)
+    find_ums(speakers, &STYLE, &Hearing::default(), RATE).proposals
+}
+
+fn dropped(speakers: &[Speaker]) -> Vec<Reason> {
+    let found = find_ums(speakers, &STYLE, &Hearing::default(), RATE);
+    found.dropped.iter().map(|d| d.reason).collect()
 }
 
 fn seconds(sample: i64) -> f64 {
@@ -145,22 +150,82 @@ fn j2_fades_stay_clear_of_a_breath_before_the_next_word() {
     assert!(!incoming.overlaps(breath) && !outgoing.overlaps(breath));
 }
 
+const UM: [(&str, f64, f64); 3] = [("so", 1.0, 2.0), ("um", 3.0, 3.4), ("yes", 4.4, 5.0)];
+
 #[test]
-fn nothing_is_proposed_while_someone_else_makes_a_sound() {
-    let ann = || {
-        speaker(
-            "Ann",
-            1.0,
-            10.0,
-            &[("so", 1.0, 2.0), ("um", 3.0, 3.4), ("yes", 4.4, 5.0)],
-        )
-    };
+fn j2_a_breath_that_runs_into_a_word_is_kept_with_it() {
+    let into = [UM[0], UM[1], ("~", 4.0, 4.4), UM[2]];
+    let cut = find(&[speaker("Ann", 1.0, 10.0, &into)])[0].cut;
+    assert!(cut.incoming().end <= at(4.0));
+    let out_of = [UM[0], ("~", 2.0, 2.3), UM[1], UM[2]];
+    let cut = find(&[speaker("Ann", 1.0, 10.0, &out_of)])[0].cut;
+    assert!(cut.outgoing().start >= at(2.29));
+}
+
+#[test]
+fn j2_an_um_may_fade_under_the_join_but_a_breath_after_it_may_not() {
+    // The um is over at 3.4 and the next word starts at 3.7. A fade of 0.15 s or more only fits
+    // if it may cross the end of the um.
+    let fading = [UM[0], UM[1], ("~", 3.4, 3.58), ("yes", 3.7, 5.0)];
+    assert_eq!(find(&[speaker("Ann", 1.0, 10.0, &fading)]).len(), 1);
+    // Longer than an um takes to fade, so it is a breath, removed whole.
+    let breath = [UM[0], UM[1], ("~", 3.4, 3.8), UM[2]];
+    let cut = find(&[speaker("Ann", 1.0, 10.0, &breath)])[0].cut;
+    assert!(cut.incoming().start >= at(3.78));
+    let tight = [UM[0], UM[1], ("~", 3.4, 3.8), ("yes", 3.9, 5.0)];
+    assert_eq!(
+        dropped(&[speaker("Ann", 1.0, 10.0, &tight)]),
+        [Reason::Breath]
+    );
+}
+
+#[test]
+fn someone_else_during_the_um_rules_it_out() {
+    let ann = || speaker("Ann", 1.0, 10.0, &UM);
     let over = speaker("Bob", 1.0, 10.0, &[("right", 3.1, 3.3), ("ok", 7.0, 8.0)]);
-    let clear = speaker("Bob", 1.0, 10.0, &[("right", 1.2, 1.5), ("ok", 7.0, 8.0)]);
     let silent = speaker("Bob", 0.0, 10.0, &[]);
-    assert_eq!(find(&[ann(), over]).len(), 0);
-    assert_eq!(find(&[ann(), clear]).len(), 1);
+    assert_eq!(dropped(&[ann(), over]), [Reason::SomeoneElse]);
     assert_eq!(find(&[ann(), silent]).len(), 1);
+}
+
+#[test]
+fn someone_else_in_the_pause_is_never_cut_into() {
+    let bob = speaker("Bob", 1.0, 10.0, &[("right", 2.2, 2.5), ("ok", 4.0, 4.2)]);
+    let cut = find(&[speaker("Ann", 1.0, 10.0, &UM), bob])[0].cut;
+    assert!(cut.reach().start >= at(2.5) && cut.reach().end <= at(4.0));
+}
+
+#[test]
+fn proposals_never_collide_and_the_cleaner_one_stays() {
+    // Two ums in one pause, too close together for a cut each.
+    let sounds = [
+        ("so", 1.0, 2.0),
+        ("um", 3.0, 3.3),
+        ("uh", 3.55, 3.85),
+        ("yes", 4.05, 5.0),
+    ];
+    let ann = [speaker("Ann", 1.0, 10.0, &sounds)];
+    let found = find_ums(&ann, &STYLE, &Hearing::default(), RATE);
+    assert_eq!(found.proposals.len(), 1);
+    assert_eq!(found.dropped.len(), 1);
+    assert_eq!(found.dropped[0].reason, Reason::Collides);
+    assert_eq!(found.dropped[0].at.start, at(3.55));
+}
+
+#[test]
+fn every_um_left_out_says_why() {
+    let why = |sounds: &[(&str, f64, f64)]| dropped(&[speaker("Ann", 1.0, 10.0, sounds)]);
+    let (so, yes) = (UM[0], UM[2]);
+    assert_eq!(why(&[so, ("um", 2.0, 2.4), yes]), [Reason::JoinedToWord]);
+    assert_eq!(why(&[so, ("um", 2.1, 2.4), yes]), [Reason::NoRoom]);
+    assert_eq!(why(&[so, ("um", 3.0, 3.4)]), [Reason::LastSound]);
+    assert_eq!(
+        why(&[so, ("~", 2.1, 2.3), ("um", 2.4, 2.8), yes]),
+        [Reason::Breath]
+    );
+    let mut ann = speaker("Ann", 1.0, 10.0, &UM);
+    ann.words[1].at = Span::new(at(7.0), at(7.5));
+    assert_eq!(dropped(&[ann]), [Reason::NotHeard]);
 }
 
 #[test]
