@@ -115,7 +115,10 @@ import { rejoinChecks } from './lib/rejoin.mjs';
 import { hostRestartChecks } from './lib/hostrestart.mjs';
 import { joinFailChecks, cameraHangChecks, ownPageBridgeChecks } from './lib/joinfail.mjs';
 import { lateCameraChecks } from './lib/latecamera.mjs';
+<<<<<<< HEAD
 import { leaveTakeChecks } from './lib/leavetake.mjs';
+=======
+>>>>>>> origin/main
 import { lobbyChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
 import { transcriptChecks } from './lib/transcript.mjs';
@@ -405,7 +408,10 @@ try {
   if ((FULL || MODE === 'firefox') && want('rejoin')) await section(rejoinChecks);
   if (FULL && want('joinfail')) await section(joinFailChecks, cameraHangChecks, ownPageBridgeChecks);
   if (FULL && want('latecamera')) await section(lateCameraChecks);
+<<<<<<< HEAD
   if (FULL && want('leavetake')) await section(leaveTakeChecks);
+=======
+>>>>>>> origin/main
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);
   // Every mode: in fallback the backups take the AudioWorklet path too.
   if (want('devices')) await section(devicesChecks);
