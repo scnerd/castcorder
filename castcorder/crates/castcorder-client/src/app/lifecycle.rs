@@ -178,11 +178,7 @@ pub(super) fn connection_lost(ui: Ui, epoch: u32, reason: &str) {
     });
     let delay = reconnect_delay_ms(attempt);
     let off = crate::connecting::host_off(reason);
-    status_line(ui).set(crate::connecting::line(
-        attempt,
-        Some((delay / 1000) as u32),
-        off,
-    ));
+    status_line(ui).set(crate::connecting::line(attempt, Some(delay / 1000), off));
     ui.participant.set(String::new());
     ui.role.set(Role::default());
     let cb = Closure::once_into_js(move || {
