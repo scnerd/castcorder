@@ -22,7 +22,8 @@ buses, one master), `xmpMetadata`, `clipGroups`. Beside it: `files`, which clips
   the file. Both half-open and equally long, give or take one sample of rounding. Seen. Looped, stretched and time-locked clips were
   never seen: refused.
 - `id` is unique within its track only. Seen.
-- `componentGuid` is unique in the whole file. Seen; whether a repeat does harm is unknown. Every
+- `componentGuid` is unique in the whole file. Seen. Audition 27 opens a
+  session with repeats and leaves them; whether they do harm later is unknown. Every
   piece after the first gets new ones, and mentions inside the clip change with them.
 - `zOrder`: the later side of a linked crossfade is always the higher. Seen.
 
@@ -50,4 +51,10 @@ counts in the list's `frameRate`, so `f48000` is samples at 48 kHz.
 
 Seen only in 44.1 kHz sessions. 48 kHz sessions without markers also declare `f44100`, so when we
 add the first marker we declare the session's own rate: the number is then right whether Audition
-goes by the declared rate or always counts samples. Not yet confirmed in Audition.
+goes by the declared rate or always counts samples. Audition 27 keeps that rate and number; where
+it draws the marker is not yet confirmed.
+
+## Checked in Audition
+
+Audition 27.0.1 opened a cut copy from `editor-sesx` without complaint, and the backup it wrote on
+opening had every clip, fade, link, group and marker as we wrote them.
