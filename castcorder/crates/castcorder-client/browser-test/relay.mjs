@@ -117,7 +117,7 @@ async function openGuest(name, url, extraArgs = [], display = null) {
       '--disable-background-timer-throttling', '--mute-audio', ...extraArgs],
   });
   browsers.push(browser);
-  const ctx = await browser.newContext({ permissions: ['microphone', 'camera'] });
+  const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, permissions: ['microphone', 'camera'] });
   const page = await ctx.newPage();
   page.on('console', (m) => logs[name].push(m.text()));
   page.on('pageerror', (e) => logs[name].push('[pageerror] ' + e.message));
