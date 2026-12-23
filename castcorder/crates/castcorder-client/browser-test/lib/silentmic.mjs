@@ -47,6 +47,15 @@ export async function silentMicChecks() {
   check(clear, 'once it gives sound, both notes go: ' + await rollup());
 
   // Turned up until it is cut off: the same places say so.
+  // Muted, and talking: only the page can tell them.
+  const talks = (p) => p.locator('#muted-talking').innerText({ timeout: 300 }).catch(() => '');
+  await P.click('#mute'); // Pat's beeps would count as the others talking.
+  await G.click('#mute');
+  const said = await waitFor(async () => /You're muted/.test(await talks(G)), 'talking while muted is told', 15000).catch(() => false);
+  check(said, 'someone who talks while muted is told the others cannot hear them: ' + await talks(G));
+  await G.click('#muted-talking-unmute');
+  check(await waitFor(async () => !(await talks(G)) && (await text(G, '.dock')).includes('Mute'), 'unmuted', 5000).catch(() => false), 'its Unmute button unmutes');
+  await P.click('#mute');
   await G.evaluate(() => window.__micGain(3));
   const loud = (p) => p.locator('#loud-mic').innerText({ timeout: 300 }).catch(() => '');
   const hot = await waitFor(async () => /too loud/.test(await loud(G)) && (await rollup()) === '2 of 2 recording, 1 too loud', 'too loud is told', 15000).catch(() => false);

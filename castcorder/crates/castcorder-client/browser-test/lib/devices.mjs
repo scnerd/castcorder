@@ -276,13 +276,20 @@ export async function devicesChecks() {
     check(!wavs().some((f) => /_X(-\d+)?_mic-2\.wav$/.test(f)), 'the unavailable backup recorded nothing');
   }
   check(wavs().some((f) => /^take01_X_mic\.wav$/.test(f)), 'X\x27s own track landed');
-  // Each segment and the backup are aligned as tracks of their own.
+  // Y's segments are one aligned track, and the backup another.
   const ALIGNED = join(TAKE, 'aligned');
   const aligned = () => (existsSync(ALIGNED) ? readdirSync(ALIGNED) : []);
-  const wantAligned = [...yMain.map((s) => s.f), ...wavs().filter((f) => /_mic-2\.wav$/.test(f))].map((f) => f.replace(/\.wav$/, '.aligned.flac'));
-  await waitFor(async () => wantAligned.every((f) => aligned().includes(f)) ? true : null,
-    'the host aligned every segment and the backup', 120000, 250);
-  check(true, 'every segment and the backup are aligned: ' + wantAligned.join(' '));
+  const wantAligned = ['take01_Y_mic.aligned.flac', ...wavs().filter((f) => /_mic-2\.wav$/.test(f)).map((f) => f.replace(/\.wav$/, '.aligned.flac'))];
+  const segments = () => {
+    try {
+      const { tracks } = JSON.parse(readFileSync(join(ALIGNED, 'take01_alignment.json'), 'utf8'));
+      return tracks.find((t) => t.aligned === wantAligned[0]).segments.length;
+    } catch { return 0; }
+  };
+  const all = await waitFor(async () => wantAligned.every((f) => aligned().includes(f)) && segments() === yMain.length,
+    'the host aligned every segment and the backup', 120000, 250).catch(() => false);
+  const ofY = aligned().filter((f) => /_Y(-\d+)?_mic\./.test(f));
+  check(all && ofY.length === 1, 'Y\x27s ' + yMain.length + ' segments are one aligned track (' + segments() + ' in it), the backup another: ' + aligned().join(' '));
 
   // Leave releases the backups too.
   for (const [n, p] of [['X', X], ['Y', Y]]) {

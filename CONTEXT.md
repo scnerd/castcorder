@@ -83,7 +83,7 @@ The clock-synchronisation record captured alongside a track that places its samp
 _Avoid_: Sync data, timecode
 
 **Aligned Track**:
-A derived copy of an audio track, rendered by the host's app from the track and its timing metadata, so that all aligned tracks of a take start together, stay in step, and have equal length. Its file is named `<track>.aligned.flac` (or `.aligned.wav`) in the take's `aligned` folder. The original track is always kept. Video tracks are never aligned.
+A derived copy of an audio track, rendered by the host's app from the track and its timing metadata, so that all aligned tracks of a take start together, stay in step, and have equal length. The tracks a participant leaves by switching microphone or reconnecting during a take become one aligned track. Its file is named `<track>.aligned.flac` (or `.aligned.wav`) in the take's `aligned` folder. The original track is always kept. Video tracks are never aligned.
 _Avoid_: Synced track, processed track
 
 **Live Stream**:

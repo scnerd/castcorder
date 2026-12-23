@@ -787,3 +787,154 @@ fn a_late_track_leaves_the_aligned_ones_as_they_are() {
     assert!((third.start_host_us - (H - 2_100_000)).abs() <= 1);
     let _ = std::fs::remove_dir_all(&fx.root);
 }
+
+/// Someone who switched microphone or reconnected during a take is one track
+/// to the editor, under one name whichever part is here first (walkthrough,
+/// 2026-12-23).
+#[test]
+fn the_parts_of_a_microphone_switched_mid_take_are_one_aligned_track() {
+    let root = std::env::temp_dir().join(format!("castcorder-align-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let storage = FsStorage::new(&root).unwrap();
+    let mut lib = Library::open(&storage, "call", SyncConfig::default()).unwrap();
+    let take_dir = lib.take_dir(TakeId(1)).unwrap().clone();
+    let part = |start: i64, secs: f64| Device {
+        at_h: H + 3_000_000,
+        ppm: 40.0,
+        start,
+        secs,
+        drop: None,
+    };
+    // The second opens 10 ms before the first closes; the third records at the
+    // same time as the second (the call open twice), so it is not a part.
+    let parts = [
+        (part(H, 10.0), "p1"),
+        (part(H + 9_990_000, 12.0), "p2"),
+        (part(H + 12_000_000, 8.0), "p3"),
+    ];
+    let files = parts.each_ref().map(|(d, name)| {
+        let file = offer(&mut lib, "B", "dev-B", name, "wav");
+        let timing = offer(
+            &mut lib,
+            "B",
+            "dev-B",
+            &format!("{name}-timing"),
+            "timing.jsonl",
+        );
+        write_text(
+            &take_dir,
+            &timing,
+            &d.timing("dev-B", name, &format!("{name}.wav")),
+        );
+        file
+    });
+    assert_eq!(files[..2], ["take01_B_mic.wav", "take01_B-2_mic.wav"]);
+    let (one, two) = (parts[0].0.samples(), parts[1].0.samples());
+    write_wav(&take_dir, &files[0], &[one], SampleFormat::F32);
+    // Another microphone: stereo, and 16-bit.
+    let quiet = two.iter().map(|x| x * 0.5).collect();
+    write_wav(&take_dir, &files[1], &[two, quiet], SampleFormat::I16);
+    write_wav(
+        &take_dir,
+        &files[2],
+        &[parts[2].0.samples()],
+        SampleFormat::F32,
+    );
+    let mut here = |name: &str| {
+        for n in [name.to_string(), format!("{name}-timing")] {
+            lib.mark_verified(TakeId(1), "dev-B", &n).unwrap();
+        }
+    };
+    let dir = FsStorage::new(root.join("call").join("take01")).unwrap();
+    write_text(
+        &dir,
+        "times.jsonl",
+        &format!(
+            "{{\"started\":{{\"host_us\":{H}}}}}\n{{\"stopped\":{{\"host_us\":{}}}}}\n",
+            H + 21_990_000
+        ),
+    );
+    let aligned = root.join("call/take01/aligned");
+    let on_disk = || -> Vec<String> {
+        hashes(&aligned)
+            .into_keys()
+            .filter(|n| n.ends_with(".flac"))
+            .collect()
+    };
+    let cfg = AlignConfig {
+        min_drift_span_us: 7_000_000,
+        ..AlignConfig::default()
+    };
+
+    here("p2");
+    align_take(&dir, &cfg).unwrap();
+    assert_eq!(
+        on_disk(),
+        ["take01_B_mic.aligned.flac"],
+        "its name from the start"
+    );
+    // As an earlier version left it.
+    std::fs::write(aligned.join("take01_B-2_mic.aligned.flac"), "old").unwrap();
+
+    here("p1");
+    let s = align_take(&dir, &cfg).unwrap();
+    assert_eq!(
+        on_disk(),
+        ["take01_B_mic.aligned.flac"],
+        "one file for one microphone"
+    );
+    let t = &s.tracks[0];
+    assert_eq!(
+        (s.tracks.len(), t.segments.len(), t.channels),
+        (1, 2, 2),
+        "{s:?}"
+    );
+    assert_eq!((t.segments[0].segment, t.segments[1].segment), (1, 2));
+    assert!(t.gaps.is_empty() && t.offset_s.abs() < 1e-5, "{t:?}");
+    for (chan, scale) in [(0, 1.0f32), (1, 0.5)] {
+        let (_, got, _) = read_aligned(&aligned, &t.aligned, chan);
+        let mut found = [0, 0];
+        for c in clicks().into_iter().filter(|c| *c > H) {
+            let expect = (c - H) as f64 * f64::from(RATE) / 1e6;
+            let at = click_at(&got, expect).expect("a click of either part");
+            assert!((at - expect).abs() < 1.0, "click at {expect} found at {at}");
+            let peak = got[expect as usize - 20..expect as usize + 20]
+                .iter()
+                .fold(0f32, |a, b| a.max(b.abs()));
+            let second = usize::from(c > H + 9_990_000);
+            found[second] += 1;
+            // A mono part is on both channels as it is.
+            let want = if second == 0 { 0.5 } else { 0.5 * scale };
+            assert!((peak - want).abs() < 0.03, "{peak} on {chan} at {expect}");
+        }
+        assert!(found[0] >= 3 && found[1] >= 3, "{found:?}");
+    }
+
+    here("p3");
+    let s = align_take(&dir, &cfg).unwrap();
+    assert_eq!(s.tracks.len(), 2, "two recordings at once stay two: {s:?}");
+    assert_eq!(s.tracks.iter().map(|t| t.segments.len()).sum::<usize>(), 3);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An editor holds the aligned file open where that stops it being replaced
+/// (Windows): the longer one goes beside it, and replaces it once it can. A
+/// folder of that name refuses the same way on every system.
+#[test]
+fn an_aligned_file_that_cannot_be_replaced_gets_the_update_beside_it() {
+    let fx = fixture("held");
+    let dir = FsStorage::new(&fx.take).unwrap();
+    let aligned = fx.take.join("aligned");
+    let held = aligned.join("take01_A_mic.aligned.flac");
+    std::fs::create_dir_all(held.join("x")).unwrap();
+    let s = align_take(&dir, &AlignConfig::default()).unwrap();
+    assert_eq!(s.tracks.len(), 3, "the others are aligned too");
+    let beside = "take01_A_mic-updated.aligned.flac";
+    assert_eq!(s.tracks[0].aligned, beside);
+    assert!(aligned.join(beside).is_file());
+    std::fs::remove_dir_all(&held).unwrap();
+    let s = align_take(&dir, &AlignConfig::default()).unwrap();
+    assert_eq!(s.tracks[0].aligned, "take01_A_mic.aligned.flac");
+    assert!(held.is_file() && !aligned.join(beside).exists());
+    let _ = std::fs::remove_dir_all(&fx.root);
+}

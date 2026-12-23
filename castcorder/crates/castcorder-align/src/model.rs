@@ -202,6 +202,8 @@ pub(crate) struct SegmentModel {
     pub segment: u32,
     pub file: String,
     pub frames: u64,
+    /// The file's sample rate.
+    pub rate: u32,
     /// Host microseconds per frame.
     pub us_per_frame: f64,
     /// Whether the frame line's slope was fitted (else the nominal rate).
@@ -331,6 +333,7 @@ pub(crate) fn model_segment(
         segment: seg.segment,
         file: seg.file.clone(),
         frames,
+        rate,
         us_per_frame,
         slope_fitted,
         runs,

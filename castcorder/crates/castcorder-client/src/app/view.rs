@@ -571,6 +571,11 @@ fn Lobby(ui: Ui) -> impl IntoView {
                         <Show when=move || link.old.get() && ui.connection.with(|c| c == "idle" || c == "left")>
                             <span class="small warn-text" id="lobby-old-link" role="status">"This call link no longer works. Ask the host for a new one."</span>
                         </Show>
+                        // Someone late, or back after a reload or a crash: every
+                        // second in the lobby is missing from their recording.
+                        <Show when=move || link.recording.get() != 0 && !link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
+                            <span class="small warn-text" id="lobby-recording" role="status">{move || format!("Take {} is being recorded now. You are recorded from the moment you join.", link.recording.get())}</span>
+                        </Show>
                         <Show when=move || link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
                             <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. You can join now: you get in by yourself once they are."</span>
                         </Show>
@@ -1069,6 +1074,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     <devices::SilentMic ui=ui/>
                     <devices::LoudMic ui=ui/>
                     <devices::SpillMic ui=ui/>
+                    <devices::MutedTalking ui=ui/>
                     <recordings::SyncBanner ui=ui/>
                     <recordings::TakeToast ui=ui/>
                     <div class="stage">

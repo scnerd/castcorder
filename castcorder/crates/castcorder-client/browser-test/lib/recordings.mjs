@@ -11,7 +11,7 @@
 // m:ss - saved" with a row per person, the files folded away, and no "Your
 // recordings" (the host machine's page); A and B are told "Take 2 saved" once
 // it is, and the note then goes.
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ctx } from './ctx.mjs';
 import { waitFor, check, sleep, callDir, personAction } from './helpers.mjs';
@@ -97,6 +97,15 @@ export async function recordingsAfterSync(A, B, seg1Name) {
     'host page: "Open to edit" opens take 2\'s lined-up tracks' + (missed && ': ' + missed));
   await A.click('#open-people');
   check(existsSync(join(resolve(callDir(ctx.LIBRARY, 'browser-test')), 'WHICH FILES TO EDIT.txt')), 'the call folder says which files to edit');
+  // B dropped out mid-take and came back: two raw tracks, one file to edit.
+  const flacs = () => readdirSync(join(callDir(ctx.LIBRARY, 'browser-test'), 'take02', 'aligned')).filter((f) => f.endsWith('.flac')).sort().join(' ');
+  const joined = JSON.stringify(['take02_A_mic.aligned.flac take02_B_mic.aligned.flac', 2]);
+  const files = async () => {
+    const s = JSON.parse(readFileSync(join(callDir(ctx.LIBRARY, 'browser-test'), 'take02', 'aligned', 'take02_alignment.json'), 'utf8'));
+    return JSON.stringify([flacs(), s.tracks.find((t) => t.who === 'B')?.segments.length]);
+  };
+  await waitFor(async () => (await files().catch(() => '')) === joined, 'take 2 lined up', 30000).catch(() => null);
+  check((await files().catch(String)) === joined, 'take 2 is one lined-up file per microphone, though B reconnected: ' + (await files().catch(String)));
   // The host machine's page uploads its own tracks from its outbox like any
   // guest (2026-12-16), so it lists them too.
   check((await A.locator('#your-recordings').count()) === 1, 'host page: "Your recordings" lists its own tracks too');

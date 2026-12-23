@@ -29,6 +29,7 @@ use std::path::Path;
 use castcorder_core::library::{MANIFEST, MEMBERS, members_in, parse_manifest};
 use castcorder_link::DeviceProof;
 use castcorder_link::wire::{CallStatus, HostStatus, RoomStatus};
+use castcorder_protocol::TakeStatus;
 
 use super::Call;
 use crate::room::{Membership, NOT_CURRENT};
@@ -74,6 +75,8 @@ pub(super) struct StatusPlan {
     rooms: Vec<(RoomStatus, std::path::PathBuf, bool)>,
     /// The name of the room the query's call link opens ([`Call::link_opens`]).
     pub(super) opens: Option<String>,
+    /// The take that room is recording now.
+    pub(super) recording: Option<u32>,
 }
 
 impl StatusPlan {
@@ -87,9 +90,11 @@ impl StatusPlan {
             gap,
             rooms,
             opens,
+            recording,
         } = self;
         let mut out = HostStatus {
             opens,
+            recording,
             ..Default::default()
         };
         for (mut status, dir, route) in rooms {
@@ -148,6 +153,7 @@ impl<C: Clock + Clone> Call<C> {
             gap: self.rooms.gap,
             rooms: Vec::new(),
             opens: None,
+            recording: None,
         };
         for name in rooms::list_rooms(&self.rooms.library) {
             if !self.rooms.exists(&name) {
@@ -242,6 +248,14 @@ impl<C: Clock + Clone> Call<C> {
     pub(super) fn link_opens(&self, room: &str, plan: &StatusPlan) -> Option<String> {
         let removed = plan.rooms.iter().any(|(s, ..)| s.room == room && s.removed);
         self.judge(room, |r| r.name_by_link(room, removed))
+    }
+
+    /// The take `room` is recording now, if it is the live one.
+    pub(super) fn records_now(&self, room: &str) -> Option<u32> {
+        match self.status {
+            TakeStatus::Recording { take, .. } if room == self.room_name => Some(take.0),
+            _ => None,
+        }
     }
 
     /// An admitted offer of verified `device` in the loaded room: enter the
@@ -370,6 +384,7 @@ mod tests {
             alias: None,
             now: 0,
             opens: None,
+            recording: None,
             gap: std::time::Duration::from_secs(1),
             rooms: vec![(
                 RoomStatus {

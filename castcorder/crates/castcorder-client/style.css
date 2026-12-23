@@ -254,7 +254,7 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 .tile-name { position: absolute; left: 10px; bottom: 10px; z-index: 2; max-width: calc(100% - 20px);
   background: rgba(0, 0, 0, 0.6); padding: 5px 10px; border-radius: 8px; font-size: 14px; font-weight: 500;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tile-note { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 2;
+.tile-note { position: absolute; left: 50%; top: 44px; transform: translateX(-50%); z-index: 2;
   background: #e8eaed; color: #15181d; padding: 6px 10px; border-radius: 8px; font-size: 13px;
   font-weight: 500; white-space: nowrap; }
 .remote-audio { display: none; }

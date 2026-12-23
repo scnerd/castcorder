@@ -456,6 +456,10 @@ pub struct HostStatus {
     /// device was removed from, a LAN page, or an older host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens: Option<String>,
+    /// The take that room is recording now, told with [`opens`](Self::opens)
+    /// only: whoever is about to join is recorded at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<u32>,
 }
 
 /// One room as a device that was in it sees it.
@@ -778,6 +782,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(to_json(&opens), r#"{"rooms":[],"opens":"Late show"}"#);
+        let recording = HostStatus {
+            recording: Some(3),
+            ..opens
+        };
+        assert_eq!(
+            to_json(&recording),
+            r#"{"rooms":[],"opens":"Late show","recording":3}"#
+        );
         let gone: RoomStatus = from_json(r#"{"room":"x","removed":true}"#).unwrap();
         assert!(gone.removed && gone.calls.is_empty());
     }

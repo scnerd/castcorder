@@ -10,8 +10,8 @@ import { openGuest } from './guest.mjs';
 // (the page is served by the rendezvous, so it loads with the host offline):
 // - a guest that left lists the room in its lobby ("Rooms you joined") as live,
 //   with who is in it, and the list survives a reload;
-// - Rejoin lands in the room's current call, and so does Rejoin this call
-//   on the current call;
+// - Rejoin lands in the room's current call, whose row says so without a
+//   button of its own;
 // - a guest naming a past call that is not current is refused (not a
 //   producer) and its next Join takes the current call; the row says a
 //   producer can continue it;
@@ -90,17 +90,15 @@ export async function rejoinChecks({ rendezvous } = {}) {
   await waitFor(async () => (await card(G).count()) === 1 && (await chip(G)) === 'Live', 'the list survives a reload', 20000);
   check(true, 'the rooms list survives a reload and shows the room live');
 
-  // Rejoin: the room's current call; then Rejoin this call on that call.
+  // Rejoin: the room's current call.
   await card(G).locator('.rejoin-room').click();
   await connected(G, 'G (rejoin)');
   check((await text(P, '#current-call')) === first, 'Rejoin lands in the room\x27s current call');
   await leave(G);
   const row = (p, c) => card(p).locator('.call-row[data-call="' + c + '"]');
-  await waitFor(async () => (await row(G, first).locator('.rejoin-call').count()) === 1, 'the current call offers Rejoin this call', 20000);
-  await row(G, first).locator('.rejoin-call').click();
-  await connected(G, 'G (rejoin call)');
-  check(h.err.includes('the room\x27s current call'), 'Rejoin this call names the current call and lands in it');
-  await leave(G);
+  // One button for it: the call's own row says that Rejoin goes there.
+  const here = await waitFor(async () => (await row(G, first).locator('.rejoin-here').count()) === 1, 'the current call says Rejoin continues it', 20000).catch(() => false);
+  check(here && (await card(G).locator('button:visible', { hasText: /Rejoin/ }).count()) === 1, 'a live room offers one Rejoin, and its current call says so');
 
   // The producer moves everyone to a new call, then all leave: the first
   // call is past. G (no producer) naming it is refused; the next Join takes
@@ -165,7 +163,7 @@ export async function rejoinChecks({ rendezvous } = {}) {
   await waitFor(async () => (await state(G)) === 'removed from the call by a producer', 'G removed', 30000);
   await waitFor(async () => (await chip(G)) === 'Removed', 'G\x27s list says Removed', 20000);
   check(await card(G).locator('.rejoin-room').isHidden(), 'a kicked device is offered no Rejoin');
-  check((await card(G).locator('.rejoin-call, .continue-call').count()) === 0, 'nor any call');
+  check((await card(G).locator('.rejoin-here, .continue-call').count()) === 0, 'nor any call');
 
   // The link is regenerated (cast-lot). A device that joined with a producer
   // present is trusted (K): it is sent the new link and can still rejoin. U

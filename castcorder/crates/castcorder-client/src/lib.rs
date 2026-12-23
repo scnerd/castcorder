@@ -46,6 +46,7 @@ pub mod leftover;
 pub mod levels;
 pub mod micwords;
 pub mod mobile;
+pub mod mutedtalk;
 pub mod notes;
 pub mod pacer;
 pub mod pagelink;

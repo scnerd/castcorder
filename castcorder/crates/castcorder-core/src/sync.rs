@@ -45,17 +45,29 @@ pub fn is_original(offer: &TrackOffer) -> bool {
     offer.kind == SourceKind::Audio && offer.format == "wav" && offer.name.ends_with(ORIGINAL)
 }
 
+/// Whether `offer` is of a backup microphone (`mic-2`, ...), which records
+/// beside the main one (`mic`).
+fn is_backup(offer: &TrackOffer) -> bool {
+    offer.source.0.starts_with("mic-")
+}
+
 /// The one ordering rule of the outbox: audio, then video, then logs; oldest take first
-/// (then by name, for determinism). Smaller sorts first. Originals whose FLAC
+/// (then the main microphone before backups, then by name, for determinism). Smaller sorts first. Originals whose FLAC
 /// copy went first ([`ORIGINAL`]) come after all other audio: every take is
 /// usable on the host before any original is sent.
-pub fn sync_order(offer: &TrackOffer) -> (u8, bool, u32, String) {
+pub fn sync_order(offer: &TrackOffer) -> (u8, bool, u32, bool, String) {
     let kind = match offer.kind {
         SourceKind::Audio => 0,
         SourceKind::Video => 1,
         SourceKind::Log => 2,
     };
-    (kind, is_original(offer), offer.take.0, offer.name.clone())
+    (
+        kind,
+        is_original(offer),
+        offer.take.0,
+        is_backup(offer),
+        offer.name.clone(),
+    )
 }
 
 /// Lowercase hex of a root, for logs and manifests.
@@ -105,6 +117,32 @@ mod tests {
         v.sort_by_key(sync_order);
         let names: Vec<&str> = v.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(names, ["a", "v", "log-0", "log-1"]);
+    }
+
+    /// A microphone switched during a take leaves a second part, whose name
+    /// sorts after the backup's (walkthrough, 2026-12-23).
+    #[test]
+    fn every_part_of_the_main_microphone_goes_before_a_backup_of_its_take() {
+        let from = |source: &str, take, name: &str| TrackOffer {
+            source: SourceId(source.into()),
+            ..offer(SourceKind::Audio, take, name)
+        };
+        let mut v = [
+            from("mic-2", 1, "take0001-10-mic-2"),
+            from("mic", 1, "take0001-20-mic"),
+            from("mic", 2, "take0002-30-mic"),
+            from("mic", 1, "take0001-10-mic"),
+        ];
+        v.sort_by_key(sync_order);
+        assert_eq!(
+            v.each_ref().map(|o| o.name.as_str()),
+            [
+                "take0001-10-mic",
+                "take0001-20-mic",
+                "take0001-10-mic-2",
+                "take0002-30-mic"
+            ]
+        );
     }
 
     #[test]

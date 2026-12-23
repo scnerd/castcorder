@@ -454,21 +454,29 @@ async fn ask(room: &Room) -> Result<HostStatus, String> {
 pub(super) struct LinkUi {
     /// The room it opens (empty: not known).
     pub(super) opens: RwSignal<String>,
+    /// The take that room is recording now (0: none, or not known).
+    pub(super) recording: RwSignal<u32>,
     /// The host is not online now.
     pub(super) offline: RwSignal<bool>,
     /// The host replaced this link: it opens nothing any more.
     pub(super) old: RwSignal<bool>,
 }
 
-/// How often the lobby asks again while the host is not online.
-const OFFLINE_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+/// How often the lobby asks again: whether the host is online by now, and
+/// whether a take has started or stopped.
+const LOBBY_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often it asks a host that is there: a lobby left open in a forgotten
+/// tab does not ask for ever.
+const LOBBY_ASKS: u32 = 40;
 
 /// Ask this page's host which room its call link opens, so the lobby of
-/// someone new names the show (walkthrough, 2026-12-23), and whether the host
-/// is there; again while it is not, until the lobby is gone.
+/// someone new names the show (walkthrough, 2026-12-23), whether it is
+/// recording, and whether the host is there; again until the lobby is gone.
 pub(super) fn ask_link(ui: Ui) -> LinkUi {
     let out = LinkUi {
         opens: RwSignal::new(String::new()),
+        recording: RwSignal::new(0),
         offline: RwSignal::new(false),
         old: RwSignal::new(false),
     };
@@ -484,6 +492,7 @@ pub(super) fn ask_link(ui: Ui) -> LinkUi {
         ..Default::default()
     };
     spawn_local(async move {
+        let mut answers = 0;
         while ui.joined.try_get_untracked() == Some(false) {
             // While Join is under way the call's own line says how it goes.
             if matches!(ui.connection.get_untracked().as_str(), "idle" | "left") {
@@ -494,7 +503,11 @@ pub(super) fn ask_link(ui: Ui) -> LinkUi {
                     Ok(st) => {
                         out.old.try_set(st.link_changed);
                         out.opens.try_set(st.opens.unwrap_or_default());
-                        return;
+                        out.recording.try_set(st.recording.unwrap_or_default());
+                        answers += 1;
+                        if st.link_changed || answers == LOBBY_ASKS {
+                            return;
+                        }
                     }
                     Err(e) if !off => {
                         warn!(error = %e, "the call link's room is not known");
@@ -503,7 +516,7 @@ pub(super) fn ask_link(ui: Ui) -> LinkUi {
                     Err(_) => {}
                 }
             }
-            crate::mailbox::sleep_ms(OFFLINE_POLL.as_millis() as i32).await;
+            crate::mailbox::sleep_ms(LOBBY_POLL.as_millis() as i32).await;
         }
     });
     out
@@ -667,7 +680,7 @@ pub(super) fn MyRooms(ui: Ui) -> impl IntoView {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CallAction {
     None,
-    /// It is the room's current call: Rejoin this call.
+    /// It is the room's current call, where Rejoin lands.
     Current,
     /// A producer, the room not live: Continue this call.
     Continue,
@@ -769,7 +782,9 @@ fn RoomCard(
                     </Show>
                     <span class="call-actions">
                         <Show when=move || action() == CallAction::Current>
-                            <button class="btn tiny rejoin-call" on:click=go>"Rejoin this call"</button>
+                            // The room's own button goes here: a second one read as
+                            // another choice.
+                            <span class="small muted rejoin-here">"Rejoin continues this call"</span>
                         </Show>
                         <Show when=move || action() == CallAction::Continue>
                             <button class="btn tiny continue-call" on:click=go>"Continue this call"</button>

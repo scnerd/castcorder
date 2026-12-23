@@ -27,6 +27,14 @@
 //! take's files directly (one per segment). How frames are placed is in
 //! [`model`](crate::model).
 //!
+//! A participant who switches microphone or reconnects during a take sends
+//! one raw track per part. They are one aligned track, its segments the
+//! parts in time order, so an editor has one file per microphone however
+//! often that happened ([`join_parts`]). The parts may differ in sample rate,
+//! channels and format: the aligned track has the most channels and the
+//! widest format of them (a mono part is on all channels). A backup
+//! microphone is a source of its own, so a track of its own.
+//!
 //! # Rendering
 //!
 //! The take runs from the earliest track start, or from when the host started
@@ -48,7 +56,9 @@
 //! its aligned copy; the raw track has it) and its length (every run ends a
 //! second after the host stopped the take, unless a track runs on), and leaves an aligned file that
 //! would come out the same alone: an editor may hold it open, and on Windows
-//! it could not be replaced.
+//! it could not be replaced. One that did change (a later part of its track
+//! landed) and cannot be replaced is written beside it as
+//! `<track>-updated.aligned.flac`, until a later run can replace it.
 //!
 //! # Memory and size
 //!
@@ -254,6 +264,12 @@ fn read_all<S: Storage>(dir: &S, name: &str) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// The name beside [`aligned_name`] for a track whose aligned file is held
+/// open by another program, so that it cannot be replaced.
+fn updated_name(base: &str, flac: bool) -> String {
+    aligned_name(&format!("{base}-updated"), flac)
+}
+
 /// One audio track found in a take, before rendering.
 struct Found {
     /// Output base name (`takeNN_<who>_<src>`).
@@ -443,9 +459,9 @@ pub struct TrackSummary {
     pub device: String,
     /// The source, e.g. `mic`.
     pub source: String,
-    /// The timing metadata file.
+    /// The timing metadata file (its first part's).
     pub timing: String,
-    /// The raw track's sample rate.
+    /// The raw track's sample rate (its first part's).
     pub sample_rate: u32,
     /// Channels.
     pub channels: u16,
@@ -457,7 +473,8 @@ pub struct TrackSummary {
     /// Where the track's first frame lands, seconds after the take start
     /// (negative: that much of its beginning is not in the aligned file).
     pub offset_s: f64,
-    /// The device clock against the host's, refit offline.
+    /// The device clock against the host's, refit offline (from its first part's
+    /// timing; each part is placed by its own fit).
     pub clock: ClockFit,
     /// The audio frames' rate against the host clock, ppm (+: more frames
     /// per host second than nominal); what the resampling corrects.
@@ -568,6 +585,90 @@ struct Loaded {
     take: u32,
     /// Placed segments (`file` is the raw file in the take directory).
     segs: Vec<SegmentModel>,
+    /// Base names of the other raw tracks joined into this one.
+    joined: Vec<String>,
+}
+
+impl Loaded {
+    fn start(&self) -> f64 {
+        self.segs
+            .iter()
+            .map(SegmentModel::start)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn end(&self) -> f64 {
+        self.segs
+            .iter()
+            .map(SegmentModel::end)
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+}
+
+/// Parts of one track may overlap this much (a microphone switch opens the new
+/// one before it closes the old, and each is placed by its own clock fit).
+/// More means two recordings at once, which stay two tracks.
+const PART_OVERLAP_US: f64 = 1_000_000.0;
+
+/// The wider of two sample formats (`f32` holds an `i24` exactly).
+fn wider(a: SampleFormat, b: SampleFormat) -> SampleFormat {
+    if b.bytes() > a.bytes() { b } else { a }
+}
+
+/// Join the raw tracks one device made of one source one after another into
+/// one track each (module docs, "Tracks"). `names` are the base names of every
+/// audio track of the take, here yet or not, by device and source: the joined
+/// track takes the first of them, so that its file keeps its name whichever
+/// part arrives first.
+fn join_parts(
+    mut tracks: Vec<Loaded>,
+    names: &BTreeMap<(String, String), Vec<String>>,
+) -> Vec<Loaded> {
+    tracks.sort_by(|a, b| a.start().total_cmp(&b.start()));
+    let same = |a: &Loaded, b: &Loaded| {
+        !a.found.device.is_empty()
+            && a.found.device == b.found.device
+            && a.found.source == b.found.source
+    };
+    let mut out: Vec<Loaded> = Vec::new();
+    for t in tracks {
+        match out
+            .iter_mut()
+            .find(|o| same(o, &t) && o.end() - t.start() <= PART_OVERLAP_US)
+        {
+            Some(o) => {
+                o.channels = o.channels.max(t.channels);
+                o.format = wider(o.format, t.format);
+                o.segs.extend(t.segs);
+                o.joined.push(t.found.base);
+            }
+            None => out.push(t),
+        }
+    }
+    // `Rachel_mic` before `Rachel-2_mic` before `Rachel-10_mic`.
+    let rank = |n: &String| (n.len(), n.clone());
+    for i in 0..out.len() {
+        let alone = out.iter().filter(|o| same(o, &out[i])).count() == 1;
+        let t = &mut out[i];
+        let key = (t.found.device.clone(), t.found.source.clone());
+        let all = names.get(&key).filter(|_| alone);
+        let first = std::iter::once(&t.found.base)
+            .chain(&t.joined)
+            .chain(all.into_iter().flatten())
+            .min_by_key(|n| rank(n))
+            .cloned();
+        if let Some(first) = first.filter(|f| *f != t.found.base) {
+            t.joined.retain(|j| *j != first);
+            t.joined.push(std::mem::replace(&mut t.found.base, first));
+        }
+        if !t.joined.is_empty() {
+            for (n, m) in (1..).zip(&mut t.segs) {
+                m.segment = n;
+            }
+        }
+    }
+    out.sort_by(|a, b| a.found.base.cmp(&b.found.base));
+    out
 }
 
 /// Output frames rendered and written per step.
@@ -619,14 +720,14 @@ struct SegSource<'a, S: Storage> {
 }
 
 impl<'a, S: Storage> SegSource<'a, S> {
-    fn open(dir: &'a S, m: &'a SegmentModel, channels: usize) -> io::Result<Self> {
+    fn open(dir: &'a S, m: &'a SegmentModel) -> io::Result<Self> {
         let reader = TrackReader::open(dir, &m.file)?;
         Ok(Self {
             m,
             format: reader.format().sample_format,
-            reader,
             start: 0,
-            planes: vec![Vec::new(); channels],
+            planes: vec![Vec::new(); usize::from(reader.format().channels)],
+            reader,
             bytes: Vec::new(),
             kernels: (0..m.runs.len()).map(|_| None).collect(),
         })
@@ -688,7 +789,10 @@ impl<'a, S: Storage> SegSource<'a, S> {
         let frames = self.reader.frames();
         let src_rate = f64::from(self.reader.format().sample_rate);
         let m = self.m;
-        let mut v = vec![0f32; out.len()];
+        // The track may have more channels than this part of it: a mono one
+        // is on all of them.
+        let n_src = self.planes.len().max(1);
+        let mut v = vec![0f32; n_src];
         for (ri, run) in m.runs.iter().enumerate() {
             let (a, b) = (run.start.min(frames), run.end.min(frames));
             if a >= b {
@@ -705,7 +809,8 @@ impl<'a, S: Storage> SegSource<'a, S> {
                 let f0 = a as i64 + (lo - n0);
                 self.ensure(f0, f0 + (hi - lo))?;
                 let w = (f0 as u64 - self.start) as usize;
-                for (o, s) in out.iter_mut().zip(&self.planes) {
+                for (c, o) in out.iter_mut().enumerate() {
+                    let s = &self.planes[c.min(n_src - 1)];
                     let dst = (lo - b0) as usize;
                     o[dst..dst + (hi - lo) as usize].copy_from_slice(&s[w..w + (hi - lo) as usize]);
                 }
@@ -736,8 +841,8 @@ impl<'a, S: Storage> SegSource<'a, S> {
             let w0 = self.start as f64;
             for n in from..to {
                 kernel.eval(&self.planes, x_at(n) - w0, &mut v);
-                for (o, s) in out.iter_mut().zip(&v) {
-                    o[(n - b0) as usize] = *s;
+                for (c, o) in out.iter_mut().enumerate() {
+                    o[(n - b0) as usize] = v[c.min(n_src - 1)];
                 }
             }
         }
@@ -796,7 +901,7 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
     let mut tracks: Vec<Loaded> = Vec::new();
     for (f, p, clock) in pre {
         let mut segs = Vec::new();
-        let mut fmt = None;
+        let mut fmt: Option<castcorder_port_capture::AudioFormat> = None;
         for s in &p.segments {
             let file = if p.segments.len() == 1 && f.only_file.is_some() {
                 f.only_file.clone()
@@ -832,13 +937,14 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
             };
             let mut m = m;
             m.file = file;
-            if fmt.is_some_and(|x: castcorder_port_capture::AudioFormat| {
-                x.channels != format.channels || x.sample_rate != format.sample_rate
-            }) {
-                warn!(track = %f.base, file = %m.file, "segment format differs from the track's; left out");
-                continue;
-            }
-            fmt = Some(format);
+            fmt = Some(match fmt {
+                None => format,
+                Some(x) => castcorder_port_capture::AudioFormat {
+                    channels: x.channels.max(format.channels),
+                    sample_format: wider(x.sample_format, format.sample_format),
+                    ..x
+                },
+            });
             segs.push(m);
         }
         let Some(format) = fmt else {
@@ -853,6 +959,7 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
             format: format.sample_format,
             clock,
             segs,
+            joined: Vec::new(),
         });
     }
     if tracks.is_empty() {
@@ -861,6 +968,14 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
             "no track can be placed",
         ));
     }
+    let mut names: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for e in manifest_entries(dir)?.iter().filter(|e| is_audio_track(e)) {
+        names
+            .entry((e.offer.device.clone(), e.offer.source.0.clone()))
+            .or_default()
+            .push(wav_name(&e.file).trim_end_matches(".wav").to_string());
+    }
+    let tracks = join_parts(tracks, &names);
     // The take's span and rate.
     let take = tracks.iter().map(|t| t.take).find(|t| *t > 0).unwrap_or(0);
     let out_dir = dir.subdir(ALIGNED_DIR)?;
@@ -958,7 +1073,7 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
                 });
             }
             prev_end = Some(e);
-            nominal_us += m.frames as f64 * 1e6 / f64::from(t.rate);
+            nominal_us += m.frames as f64 * 1e6 / f64::from(m.rate);
             weighted += m.frames as f64 * m.us_per_frame;
             seg_sum.push(SegmentSummary {
                 segment: m.segment,
@@ -996,6 +1111,14 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         ] {
             if out_dir.exists(&other)? {
                 out_dir.remove(&other)?;
+            }
+        }
+        // Parts aligned on their own by an earlier version, now in this one.
+        for other in t.joined.iter().map(|j| aligned_name(j, flac)) {
+            if out_dir.exists(&other)?
+                && let Err(e) = out_dir.remove(&other)
+            {
+                warn!(take, file = %other, error = %e, "aligned part not removed; its audio is in {name} too");
             }
         }
         let mut summary = TrackSummary {
@@ -1061,7 +1184,7 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
             let mut sources = t
                 .segs
                 .iter()
-                .map(|m| SegSource::open(dir, m, usize::from(t.channels)))
+                .map(|m| SegSource::open(dir, m))
                 .collect::<io::Result<Vec<_>>>()?;
             let mut planes = vec![vec![0f32; BLOCK]; usize::from(t.channels)];
             let mut b0 = 0usize;
@@ -1081,7 +1204,23 @@ pub fn align_take<S: Storage>(dir: &S, cfg: &AlignConfig) -> io::Result<TakeSumm
         // Write under a temporary name; the final name only ever holds a whole
         // track. The handles are closed by now.
         match render() {
-            Ok(()) => out_dir.rename(&tmp, &name)?,
+            Ok(()) => {
+                let updated = updated_name(&t.found.base, flac);
+                match out_dir.rename(&tmp, &name) {
+                    Ok(()) if out_dir.exists(&updated)? => {
+                        if let Err(e) = out_dir.remove(&updated) {
+                            warn!(take, file = %updated, error = %e, "outdated aligned file not removed");
+                        }
+                    }
+                    Ok(()) => {}
+                    Err(e) if out_dir.exists(&name)? => {
+                        warn!(take, track = %name, error = %e, "aligned file in use; written beside it");
+                        out_dir.rename(&tmp, &updated)?;
+                        summary.aligned = updated;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
             Err(e) => {
                 let _ = out_dir.remove(&tmp);
                 return Err(e);

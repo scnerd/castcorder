@@ -1016,24 +1016,27 @@ fn call_date_n(call: &str) -> (String, u32) {
 }
 
 /// The queue order: audio, video, logs; within each, originals whose FLAC
-/// copy is offered too last, then newest call, then oldest take, then name
+/// copy is offered too last, then newest call, then oldest take, then the main
+/// microphone before backups, then name
 /// (see [`sync_order`]).
 type QueueKey = (
     u8,
     bool,
     (Reverse<String>, Reverse<u32>),
     u32,
+    bool,
     String,
     Option<String>,
 );
 
 fn queue_key(call_id: &str, key: Option<&str>, offer: &TrackOffer) -> QueueKey {
-    let (kind, original, take, name) = sync_order(offer);
+    let (kind, original, take, backup, name) = sync_order(offer);
     (
         kind,
         original,
         call_order(call_id),
         take,
+        backup,
         name,
         key.map(String::from),
     )
@@ -1196,7 +1199,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
     pub fn moved(&mut self, key: &str, call: impl Into<String>) {
         self.call = call.into();
         let keyed = |mut k: QueueKey| {
-            k.5.get_or_insert_with(|| key.to_string());
+            k.6.get_or_insert_with(|| key.to_string());
             k
         };
         self.queue = std::mem::take(&mut self.queue)
@@ -1216,7 +1219,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
     /// library must stay open.
     pub fn files_by_key(&self) -> bool {
         !self.completed_elsewhere.is_empty()
-            || self.queue.keys().any(|k| k.5.is_some())
+            || self.queue.keys().any(|k| k.6.is_some())
             || self.current.as_ref().is_some_and(|c| c.call.is_some())
     }
 
@@ -1285,7 +1288,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
                 break;
             };
             let key = next.clone();
-            let call = next.5;
+            let call = next.6;
             let take = offer.take;
             let Ok(lib) = library_of(libs, call.as_deref()) else {
                 warn!(call = ?call, device = %offer.device, track = %offer.name,
