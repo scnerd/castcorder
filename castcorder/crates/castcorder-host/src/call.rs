@@ -1003,7 +1003,10 @@ impl<C: Clock + Clone> Call<C> {
             if ack.kind == SourceKind::Audio
                 && matches!(
                     ack.state,
-                    SourceState::Recording | SourceState::Silent | SourceState::Clipping
+                    SourceState::Recording
+                        | SourceState::Silent
+                        | SourceState::Clipping
+                        | SourceState::Spill
                 )
             {
                 self.expect_from(id, ack.take);

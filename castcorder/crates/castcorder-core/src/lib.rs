@@ -33,6 +33,7 @@ pub mod micsound;
 pub mod names;
 pub mod outbox;
 pub mod safety;
+pub mod spill;
 pub mod sync;
 pub mod timing;
 pub mod transcript;

@@ -585,6 +585,10 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     <LinkBar ui=ui id="call-link-lobby"/>
                     <div class="notice" role="note">
                         <span class="info" aria-hidden="true">"i"</span>
+                        <span>"Wear headphones: from speakers, everyone else ends up in your recording too."</span>
+                    </div>
+                    <div class="notice" role="note">
+                        <span class="info" aria-hidden="true">"i"</span>
                         <span>"This call is recorded. This device records your microphone, and your camera if it is on, at full quality and sends the files to the host after each take. Producers can see and switch which microphone and camera you use."</span>
                     </div>
                     {(!phone_notice.is_empty()).then(|| view! {
@@ -1063,6 +1067,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     <super::endcall::BusyElsewhere ui=ui/>
                     <devices::SilentMic ui=ui/>
                     <devices::LoudMic ui=ui/>
+                    <devices::SpillMic ui=ui/>
                     <recordings::SyncBanner ui=ui/>
                     <recordings::TakeToast ui=ui/>
                     <div class="stage">

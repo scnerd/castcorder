@@ -285,9 +285,9 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 .tile-track[data-state="recording"] { color: #fca5a5; }
 .tile-track[data-state="recording"] .dot { background: #dc2626; border-color: #dc2626; }
 .tile-track[data-state="mic-lost"], .tile-track[data-state="no-video"],
-.tile-track[data-state="unavailable"], .tile-track[data-state="silent"], .tile-track[data-state="clipping"] { color: #fbbf24; }
+.tile-track[data-state="unavailable"], .tile-track[data-state="silent"], .tile-track[data-state="clipping"], .tile-track[data-state="spill"] { color: #fbbf24; }
 .tile-track[data-state="mic-lost"] .dot, .tile-track[data-state="no-video"] .dot,
-.tile-track[data-state="unavailable"] .dot, .tile-track[data-state="silent"] .dot, .tile-track[data-state="clipping"] .dot { background: #fbbf24; border-color: #fbbf24; }
+.tile-track[data-state="unavailable"] .dot, .tile-track[data-state="silent"] .dot, .tile-track[data-state="clipping"] .dot, .tile-track[data-state="spill"] .dot { background: #fbbf24; border-color: #fbbf24; }
 /* Through a TURN relay (cast-9ok, rpc.rs and view.rs): a quiet badge at the top right. */
 .tile-relay { position: absolute; right: 10px; top: 10px; z-index: 2; padding: 4px 9px; border-radius: 999px;
   background: rgba(0, 0, 0, 0.6); color: #e8eaed; font-size: 12px; font-weight: 600; white-space: nowrap; }

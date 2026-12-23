@@ -10,6 +10,11 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Someone without headphones is told when their microphone picks up the others from the
+  speakers, and during a take so are the producers ("Hears the others" on the tile). The call
+  cancels that echo, so nobody heard it, but the recording kept it. The page asks for headphones
+  before joining.
+
 - The host's rooms page says who is in a live call.
 
 - Each take in Recordings has "Open to edit" on the host machine: it opens the take's lined-up

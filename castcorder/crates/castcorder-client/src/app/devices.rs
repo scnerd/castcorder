@@ -44,6 +44,7 @@ use super::lifecycle::producer_request;
 use super::*;
 use crate::session::source_track_name;
 use castcorder_core::micsound::{Hearing, Sound};
+use castcorder_core::spill::Spill;
 
 const PREFS_KEY: &str = "castcorder.devices";
 
@@ -128,6 +129,10 @@ pub(super) struct DeviceUi {
     /// The banner about them was dismissed (until a microphone changes: it
     /// comes and goes with how loud people talk).
     loud_dismissed: RwSignal<bool>,
+    /// The live microphone picks up the others from the speakers.
+    spill: RwSignal<bool>,
+    /// The banner about it was dismissed (until a microphone changes).
+    spill_dismissed: RwSignal<bool>,
 }
 
 impl DeviceUi {
@@ -148,6 +153,8 @@ impl DeviceUi {
             silent_dismissed: RwSignal::new(false),
             loud: RwSignal::new(Vec::new()),
             loud_dismissed: RwSignal::new(false),
+            spill: RwSignal::new(false),
+            spill_dismissed: RwSignal::new(false),
             status: RwSignal::new(String::new()),
         }
     }
@@ -570,6 +577,10 @@ thread_local! {
     /// The latest clock exchanges, replayed to a new backup worker.
     static CLOCK: RefCell<VecDeque<JsValue>> = const { RefCell::new(VecDeque::new()) };
     /// Whether each open microphone, by source, gives no sound or too much.
+    /// The live microphone against what the page plays of the others.
+    static SPILL: RefCell<Spill> = RefCell::new(Spill::default());
+    /// For what the meters' loop finds (set at init).
+    static UI: Cell<Option<Ui>> = const { Cell::new(None) };
     static SOUND: RefCell<BTreeMap<String, Sound>> = const { RefCell::new(BTreeMap::new()) };
     /// The Devices dialog's signals, for the rows (set at init).
     static ROWS: Cell<Option<RwSignal<Vec<BackupRow>>>> = const { Cell::new(None) };
@@ -583,6 +594,9 @@ pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
         l.insert(source.to_string(), peak);
     });
     let now = js_sys::Date::now();
+    if source == "mic" {
+        spill_changed(ui, SPILL.with(|s| s.borrow_mut().recorded(peak, now)));
+    }
     let changed = SOUND.with(|s| {
         let mut s = s.borrow_mut();
         if !s.contains_key(source) {
@@ -597,6 +611,11 @@ pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
         None => return,
     }
     sound_changed(ui);
+    tell_host(source);
+}
+
+/// During a take, tell the host how the microphone `source` stands.
+fn tell_host(source: &str) {
     let take = if source == "mic" {
         with_engine(|e| e.recording)
     } else {
@@ -607,11 +626,41 @@ pub(super) fn heard(ui: Ui, source: &str, peak: f64) {
     }
 }
 
-/// How a microphone that records stands: silent, too loud, or fine.
+/// The loudest of what the page plays of the others now (the tiles' meters).
+pub(super) fn played(peak: f64) {
+    let now = js_sys::Date::now();
+    let changed = SPILL.with(|s| s.borrow_mut().played(peak, now));
+    if let Some(ui) = UI.get() {
+        spill_changed(ui, changed);
+    }
+}
+
+/// The live microphone picks up the others now, or no longer does.
+fn spill_changed(ui: Ui, changed: Option<bool>) {
+    let Some(on) = changed else { return };
+    if on {
+        warn!("the microphone picks up the others from the speakers");
+    } else {
+        info!("the microphone no longer picks up the others");
+    }
+    ui.devices.spill.set(on);
+    tell_host("mic");
+}
+
+/// The live microphone is another one or gone: listen afresh.
+fn forget_spill(ui: Ui) {
+    SPILL.with(|s| *s.borrow_mut() = Spill::default());
+    ui.devices.spill.set(false);
+    ui.devices.spill_dismissed.set(false);
+}
+
+/// How a microphone that records stands: silent, too loud, with the others in
+/// it, or fine.
 pub(super) fn mic_state(source: &str) -> SourceState {
     match SOUND.with(|s| s.borrow().get(source).map(Sound::hearing)) {
         Some(Hearing::Silent) => SourceState::Silent,
         Some(Hearing::Loud) => SourceState::Clipping,
+        _ if source == "mic" && SPILL.with(|s| s.borrow().is_spilling()) => SourceState::Spill,
         _ => SourceState::Recording,
     }
 }
@@ -619,6 +668,9 @@ pub(super) fn mic_state(source: &str) -> SourceState {
 /// `source` was opened anew or is gone: its sound is measured afresh.
 fn forget_sound(ui: Ui, source: &str) {
     SOUND.with(|s| s.borrow_mut().remove(source));
+    if source == "mic" {
+        forget_spill(ui);
+    }
     ui.devices.loud_dismissed.set(false);
     ui.devices.levels.update(|l| {
         l.remove(source);
@@ -687,6 +739,23 @@ pub(super) fn LoudMic(ui: Ui) -> impl IntoView {
             <div id="loud-mic" class="banner" role="alert"><super::view::Icon name="alert" small=true/>
                 <span><strong>{head}</strong>{more}</span>
                 <button id="loud-mic-dismiss" class="btn" on:click=move |_| d.loud_dismissed.set(true)>"Dismiss"</button></div>
+        })
+    }
+}
+
+/// The banner for a microphone that records the others from the speakers: the
+/// call cancels that echo, so nobody hears it before the edit.
+#[component]
+pub(super) fn SpillMic(ui: Ui) -> impl IntoView {
+    let d = ui.devices;
+    move || {
+        (d.spill.get() && !d.spill_dismissed.get()).then(|| {
+            let (head, more) = crate::micwords::spill_text(ui.take_started_us.get().is_some());
+            view! {
+                <div id="spill-mic" class="banner" role="alert"><super::view::Icon name="alert" small=true/>
+                    <span><strong>{head}</strong>{more}</span>
+                    <button id="spill-mic-dismiss" class="btn" on:click=move |_| d.spill_dismissed.set(true)>"Dismiss"</button></div>
+            }
         })
     }
 }
@@ -1153,6 +1222,7 @@ pub(super) fn leave_backups(ui: Ui) {
         }
     }
     SOUND.with(|s| s.borrow_mut().clear());
+    forget_spill(ui);
     ui.devices.loud_dismissed.set(false);
     ui.devices.levels.set(BTreeMap::new());
     sound_changed(ui);
@@ -1342,6 +1412,7 @@ pub(super) fn toggle_dialog(ui: Ui) {
 /// sources to the host whenever they change while joined (cast-swn).
 pub(super) fn bind(ui: Ui) {
     ROWS.set(Some(ui.devices.backups));
+    UI.set(Some(ui));
     init(ui);
     Effect::new(move |_| {
         let list = sources(ui, true);

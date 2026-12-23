@@ -29,8 +29,10 @@ use web_sys::{AnalyserNode, AudioContext, AudioContextState, Element, MediaStrea
 use super::{quiet, window};
 use crate::levels::{MicReport, TICKS_PER_SECOND, TileLevel, WAVE_BARS, byte_to_level, peak};
 
-/// Samples per analyser read: about 11 ms at 48 kHz.
-const WINDOW: u32 = 512;
+/// Samples per analyser read: about 43 ms at 48 kHz, most of a tick.
+const WINDOW: u32 = 2048;
+/// The newest of them, for the waveform: about 11 ms.
+const NEWEST: usize = 512;
 /// The tallest bar, in pixels (the shortest is 2).
 const BAR_PX: f64 = 18.0;
 
@@ -221,6 +223,7 @@ fn schedule() {
 }
 
 fn frame(t: f64) {
+    let mut played = None;
     let again = METERS.with(|m| {
         let mut m = m.borrow_mut();
         if m.meters.is_empty() {
@@ -239,9 +242,11 @@ fn frame(t: f64) {
             ..
         } = &mut *m;
         buf.resize(WINDOW as usize, 0.0);
+        let mut loudest = 0.0f64;
         for x in meters.iter_mut() {
             x.analyser.get_float_time_domain_data(buf);
-            let live = peak(buf);
+            let live = peak(&buf[buf.len() - NEWEST..]);
+            loudest = loudest.max(peak(buf));
             let muted = x
                 .participant
                 .and_then(|p| reports.iter().find(|(q, _)| *q == p))
@@ -255,8 +260,12 @@ fn frame(t: f64) {
             }
             draw(x, live, muted);
         }
+        played = Some(loudest);
         true
     });
+    if let Some(peak) = played {
+        super::devices::played(peak);
+    }
     if again {
         schedule();
     }
