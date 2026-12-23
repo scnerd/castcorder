@@ -10,6 +10,9 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Opening the call link in a second tab says that this browser is in the call already, before it
+  adds you a second time.
+
 - Marks: while a take records, a producer presses M or the new Mark button to mark the moment, then
   picks Retake, Good bit or Cut (keys 1 to 3), types a name, or leaves it. The marks are in the
   take's Audacity label file and Audition marker file, and in the Recordings panel, where they can
@@ -110,6 +113,14 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- Guests see "Recording" on every tile during a take, not only on the host's and their own. What is
+  wrong with someone's recording is still told only to producers and to them.
+
+- Notices about recordings still being sent count recordings, not files: a microphone is one, also
+  while both its FLAC copy and its original are on their way.
+
+- Video tiles stay where they are when a notice appears above them, instead of rearranging.
+
 - The call page is a fifth of its size (5 MB instead of 27), so a guest's first visit loads faster.
 
 - A take can be edited much sooner when guests join from a browser: like the app, their browser
@@ -160,6 +171,16 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- When the host's disk is too full for a recording, the take says "no room on the host's disk"
+  instead of "saved". The recording waits on its device and arrives by itself once there is room.
+
+- A device that runs out of storage during a take no longer goes on saying "Recording" while nothing
+  is written. The guest and the producers are told, saving goes on by itself once there is room, the
+  missing part is silence so the rest stays in time, and what was saved is always sent to the host.
+
+- The host no longer reads "Take saved" while a guest's device is still preparing its recording. The
+  take lists them as "waiting to send" from the moment it stops.
 
 - A guest's recording says "delivered" once its original is with the host, not already when its
   compact copy is, so nobody closes the page too early.

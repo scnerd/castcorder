@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use castcorder_core::sync::ORIGINAL;
-use castcorder_protocol::TrackState;
+use castcorder_protocol::{SourceKind, TrackOffer, TrackState};
 
 /// Where one of this device's tracks stands on its way to the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +93,12 @@ pub fn track_of(item: &str) -> &str {
         .unwrap_or(item)
 }
 
+/// The recording an outbox item is part of, by which pages count: its track in
+/// its take, or none for a log.
+pub fn recording_of(offer: &TrackOffer) -> Option<String> {
+    (offer.kind != SourceKind::Log).then(|| track_of(&offer.name).to_string())
+}
+
 /// Whether an outbox item is webcam video (the track, its timing or sidecar):
 /// the camera source is named `takeNNNN-<n>-cam`.
 pub fn is_video_item(name: &str) -> bool {
@@ -155,6 +161,7 @@ pub fn track_state_label(s: TrackState) -> String {
         TrackState::Verified => "verified (received)".into(),
         TrackState::Aligned => "verified, aligned".into(),
         TrackState::Offline => "their device is offline".into(),
+        TrackState::NoRoom => "no room on the host's disk".into(),
     }
 }
 

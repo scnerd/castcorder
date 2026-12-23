@@ -1076,8 +1076,9 @@ impl<C: Clock + Clone> Call<C> {
     }
 
     /// Send each joined connection its view of the recorders if it changed:
-    /// a producer everyone's, anyone else its own and the host machine's. Checked when they
-    /// change and every half second (a role may have changed).
+    /// a producer everyone's, anyone else its own, the host machine's and
+    /// that the others record ([`crate::recorders::as_guests_see`]). Checked
+    /// when they change and every half second (a role may have changed).
     fn publish_recorders(&mut self) {
         let now = self.timeline.now_us();
         if !self.recorders_dirty && now < self.recorders_due_us {
@@ -1093,13 +1094,16 @@ impl<C: Clock + Clone> Call<C> {
             let view: Vec<Recorder> = if producers.contains(&id) {
                 all.clone()
             } else {
-                // Its own, and the host machine's: a guest sees that the
-                // host records (cast-n56.5), and nobody else's state.
                 all.iter()
-                    .filter(|r| {
-                        r.participant.0 == id || self.room.role(r.participant.0).host_machine
+                    .filter_map(|r| {
+                        let whole =
+                            r.participant.0 == id || self.room.role(r.participant.0).host_machine;
+                        if whole {
+                            Some(r.clone())
+                        } else {
+                            crate::recorders::as_guests_see(r)
+                        }
                     })
-                    .cloned()
                     .collect()
             };
             if self.recorders_sent.get(&id) == Some(&view) {
@@ -1795,7 +1799,8 @@ impl<C: Clock + Clone> Call<C> {
             .chain(self.participant.iter().map(|p| p.name.clone()))
             .collect();
         let aligned = self.aligned.lock().map(|a| a.clone()).unwrap_or_default();
-        let connected: Vec<String> = self.live_sync().connected.into_iter().collect();
+        let live = self.live_sync();
+        let connected: Vec<String> = live.connected.into_iter().collect();
         let mut out = Vec::new();
         for t in takes {
             let take = TakeId(t);
@@ -1813,16 +1818,19 @@ impl<C: Clock + Clone> Call<C> {
                     continue;
                 }
             };
-            // Not connected and nothing offered. A connected device that has
-            // offered nothing yet is just finishing its file.
-            let missing: Vec<String> = expected
+            // Nothing offered: a connected device is finishing its file
+            // (or making its copy), another is gone with it.
+            let (finishing, missing): (Vec<_>, Vec<_>) = expected
                 .missing(&entries)
                 .into_iter()
                 // While the take records, who dropped out is said as such,
                 // and may well be back before it stops.
-                .filter(|m| recording_take != Some(take) && !connected.contains(&m.device))
-                .map(|m| m.name)
-                .collect();
+                .filter(|_| recording_take != Some(take))
+                .partition(|m| connected.contains(&m.device));
+            let names = |v: Vec<castcorder_core::expected::Missing>| -> Vec<String> {
+                v.into_iter().map(|m| m.name).collect()
+            };
+            let (finishing, missing) = (names(finishing), names(missing));
             let recording: &[String] = if recording_take == Some(take) {
                 &who
             } else {
@@ -1843,6 +1851,8 @@ impl<C: Clock + Clone> Call<C> {
                     recording,
                     connected: &connected,
                     missing: &missing,
+                    finishing: &finishing,
+                    no_room: Some(&live.no_room),
                 },
                 length_s,
             ));

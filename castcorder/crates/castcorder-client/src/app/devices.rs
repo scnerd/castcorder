@@ -130,6 +130,11 @@ pub(super) struct DeviceUi {
     /// The banner about them was dismissed (until a microphone changes: it
     /// comes and goes with how loud people talk).
     loud_dismissed: RwSignal<bool>,
+    /// The sources recording now whose audio or video is not saved: this
+    /// device has no room left.
+    unsaved: RwSignal<std::collections::BTreeSet<String>>,
+    /// That happened, and the banner was not dismissed.
+    storage_full: RwSignal<bool>,
     /// The live microphone picks up the others from the speakers.
     spill: RwSignal<bool>,
     /// The banner about it was dismissed (until a microphone changes).
@@ -158,6 +163,8 @@ impl DeviceUi {
             silent_dismissed: RwSignal::new(false),
             loud: RwSignal::new(Vec::new()),
             loud_dismissed: RwSignal::new(false),
+            unsaved: RwSignal::new(Default::default()),
+            storage_full: RwSignal::new(false),
             spill: RwSignal::new(false),
             spill_dismissed: RwSignal::new(false),
             muted_talk: RwSignal::new(false),
@@ -642,6 +649,57 @@ fn tell_host(source: &str) {
     }
 }
 
+/// A track of `source` closed, or its audio is saved again: the next one is
+/// saved until its worker says otherwise.
+pub(super) fn saved_afresh(ui: Ui, source: &str) {
+    if ui.devices.unsaved.with_untracked(|u| u.contains(source)) {
+        ui.devices.unsaved.update(|u| {
+            u.remove(source);
+        });
+    }
+}
+
+/// A worker's `saving`: whether what `source` records reaches this device's
+/// storage. Told to the guest ([`StorageFull`]) and to the host.
+pub(super) fn on_saving(ui: Ui, d: &JsValue) {
+    let (source, saving) = (string(d, "source"), get(d, "saving").is_truthy());
+    if saving {
+        saved_afresh(ui, &source);
+    } else {
+        ui.devices.unsaved.update(|u| {
+            u.insert(source.clone());
+        });
+        ui.devices.storage_full.set(true);
+    }
+    if source == "cam" {
+        if let Some(take) = with_engine(|e| e.video_take) {
+            ack_source(take, "cam", SourceKind::Video, SourceState::Lost);
+        }
+    } else {
+        tell_host(&source);
+    }
+}
+
+/// The banner for a device with no room left. It stays until dismissed: part
+/// of the recording is missing, also once there is room again.
+#[component]
+pub(super) fn StorageFull(ui: Ui) -> impl IntoView {
+    let d = ui.devices;
+    let words = move || {
+        crate::micwords::storage_text(
+            d.unsaved.with(|u| !u.is_empty()),
+            ui.take_started_us.get().is_some(),
+        )
+    };
+    view! {
+        <Show when=move || d.storage_full.get()>
+            <div id="storage-full" class="banner" role="alert"><super::view::Icon name="alert" small=true/>
+                <span><strong>{move || words().0}</strong>{move || words().1}</span>
+                <button id="storage-full-dismiss" class="btn" on:click=move |_| d.storage_full.set(false)>"Dismiss"</button></div>
+        </Show>
+    }
+}
+
 /// The loudest of what the page plays of the others now (the tiles' meters).
 pub(super) fn played(peak: f64) {
     let now = js_sys::Date::now();
@@ -674,6 +732,12 @@ fn forget_spill(ui: Ui) {
 /// How a microphone that records stands: silent, too loud, with the others in
 /// it, or fine.
 pub(super) fn mic_state(source: &str) -> SourceState {
+    if UI
+        .get()
+        .is_some_and(|ui| ui.devices.unsaved.with_untracked(|u| u.contains(source)))
+    {
+        return SourceState::NotSaved;
+    }
     match SOUND.with(|s| s.borrow().get(source).map(Sound::hearing)) {
         Some(Hearing::Silent) => SourceState::Silent,
         Some(Hearing::Loud) => SourceState::Clipping,
@@ -1153,6 +1217,7 @@ fn on_backup_message(ui: Ui, source: &str, d: &JsValue) {
         }
         "level" => heard(ui, source, num(d, "peak")),
         "source-ok" | "source-failed" => resolve_source(d),
+        "saving" => on_saving(ui, d),
         "recording" => {
             let take = with_backup(source, |b| {
                 b.starting = false;
@@ -1165,6 +1230,7 @@ fn on_backup_message(ui: Ui, source: &str, d: &JsValue) {
             refresh_rows();
         }
         "stopped" => {
+            saved_afresh(ui, source);
             let removing = with_backup(source, |b| {
                 b.recording = None;
                 b.starting = false;

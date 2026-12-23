@@ -10,7 +10,7 @@
 //! measured a few times a second and styles are written only when the
 //! layout changed.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement};
@@ -26,6 +26,8 @@ pub(super) const SELF: &str = "self";
 
 thread_local! {
     static PINNED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The grid's columns now, kept while they still fit well.
+    static COLS: Cell<Option<u32>> = const { Cell::new(None) };
     /// What was last written, so an unchanged layout writes nothing.
     static LAST: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -140,7 +142,9 @@ pub(super) fn relayout() {
     let _ = classes.add_1("fitted");
     let Some(pin) = pinned else {
         let _ = classes.remove_1("spotlight");
-        let g = layout::grid(tiles.len() as u32, w, avail_h, GAP);
+        let n = tiles.len() as u32;
+        let g = layout::steady(n, COLS.get(), w, avail_h, GAP);
+        COLS.set(Some(g.cols));
         set_style(
             &stage,
             &format!(

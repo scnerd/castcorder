@@ -485,7 +485,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
     let sync_text = move || {
         let left = ui.sync_left.get();
         if left > 0 {
-            crate::leftcall::sending_line(left, &ui.sync.get())
+            crate::leftcall::sending_line(ui.sync_recordings.get(), &ui.sync.get())
         } else {
             ui.sync_done.get()
         }
@@ -506,6 +506,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
         }
     }
     let link = rejoin::ask_link(ui);
+    let elsewhere = othertab::watch(ui);
     let room_title = move || {
         let r = ui.shown_room();
         if r.is_empty() {
@@ -571,6 +572,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                         </Show>
                         <Show when=move || link.old.get() && ui.connection.with(|c| c == "idle" || c == "left")>
                             <span class="small warn-text" id="lobby-old-link" role="status">"This call link no longer works. Ask the host for a new one."</span>
+                        </Show>
+                        <Show when=move || elsewhere.get() && ui.connection.with(|c| c == "idle" || c == "left")>
+                            <span class="small warn-text" id="lobby-other-tab" role="status">"You are in this call already, in another tab or window. Joining here too adds you a second time."</span>
                         </Show>
                         // Someone late, or back after a reload or a crash: every
                         // second in the lobby is missing from their recording.
@@ -734,7 +738,7 @@ fn LeftPage(
                         <span style:width=move || format!("{}%", progress().2)></span>
                     </div>
                     <span class="small muted" id="left-files" hidden=move || !sending()>
-                        {move || { let (sent, whole, _) = progress(); crate::leftcall::sent_line(sent, whole, local || in_app) }}</span>
+                        {move || crate::leftcall::left_line(ui.sync_recordings.get(), local || in_app)}</span>
                     <span class="small" id="sync-state" hidden=move || sync_words().is_empty()>{sync_words}</span>
                 </div>
                 {move || summary().and_then(|s| crate::leftcall::others_line(&s.others, local || in_app)).map(|line| view! {
@@ -1074,6 +1078,7 @@ fn Call(ui: Ui) -> impl IntoView {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
                     <super::endcall::BusyElsewhere ui=ui/>
+                    <devices::StorageFull ui=ui/>
                     <devices::SilentMic ui=ui/>
                     <devices::LoudMic ui=ui/>
                     <devices::SpillMic ui=ui/>
@@ -1371,6 +1376,7 @@ pub(super) fn App() -> impl IntoView {
         video_pending: RwSignal::new(Vec::new()),
         sync: RwSignal::new(String::new()),
         sync_left: RwSignal::new(0),
+        sync_recordings: RwSignal::new(0),
         sync_done: RwSignal::new(String::new()),
         muted: RwSignal::new(false),
         mute_tip: RwSignal::new(false),

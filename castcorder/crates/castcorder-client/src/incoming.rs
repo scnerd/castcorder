@@ -16,6 +16,10 @@ pub fn label(state: &str, percent: u8, offered: bool) -> String {
         "queued" => "device connected, next in line".into(),
         "held" if percent > 0 => format!("{percent}% here; goes on when the take stops"),
         "held" => "arrives once the take stops".into(),
+        "no-room" if percent > 0 => {
+            format!("{percent}% here; this disk has no room for the rest. It goes on once there is")
+        }
+        "no-room" => "this disk has no room for it. It arrives once there is".into(),
         _ if percent > 0 => {
             format!("{percent}% here; paused until their device is back online")
         }
@@ -59,6 +63,7 @@ pub fn key(state: &str) -> &'static str {
         "receiving" => "receiving",
         "queued" => "queued",
         "held" => "held",
+        "no-room" => "no-room",
         _ => "offline",
     }
 }

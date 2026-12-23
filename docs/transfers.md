@@ -4,7 +4,7 @@ How recordings get from the devices that made them to the host that keeps them. 
 agreed model for every change that touches delivery; [design.md](design.md) describes the parts
 in detail, and [CONTEXT.md](../CONTEXT.md) holds the vocabulary.
 
-- **Version:** 1 (2026-12-17)
+- **Version:** 2 (2026-12-23)
 - **Checked by:** `scripts/check_transfer_invariants.py` (a pre-commit hook, so `task hygiene` and
   CI run it): every invariant below names the tests that hold it, and each named test must
   exist. Renaming or deleting one of those tests fails the hook until this file says what
@@ -135,10 +135,12 @@ Only these stop or delay a transfer. A new one needs a version bump (see above).
 2. **Video waits for a direct path.** Video is pulled only over a connection known to be direct:
    a relay's bytes are billed to the project (cast-btf). Audio and logs go over any path.
 3. **The host refuses an item.** A device kicked from the room, a call the device was never in,
-   an absurd size, a track that cannot fit the disk, a device over its offer bound: the item
-   stays on the device.
+   an absurd size, a device over its offer bound: the item stays on the device.
 4. **FLAC copy grace.** A guest's audio track (not from a phone's browser) waits up to 15 s for its FLAC
    copy before its WAV is offered, and the device's video waits with it (audio goes first); the copy supersedes the WAV whenever it is ready (T11).
+5. **No room on the host's disk.** An item that does not fit (16 MiB is left for everything else)
+   waits on its device, and what fits goes on. The host says so wherever the item is listed (T13)
+   and asks for it by itself once there is room: nobody reconnects or offers it again.
 
 - Source: David ("with current exceptions, like not transferring while recording",
   2026-12-17); cast-btf; the security review (offer limits).
@@ -147,7 +149,8 @@ Only these stop or delay a transfer. A new one needs a version bump (see above).
   `castcorder-core/tests/relay_video_hold_sim.rs::a_video_transfer_under_way_pauses_when_the_connection_turns_relayed`,
   `castcorder-host/src/call.rs::video_needs_a_known_direct_path`,
   `castcorder-app/tests/sync_only.rs::a_kick_also_closes_the_kicked_devices_sync_only_connection_and_its_pull`,
-  `castcorder-core/tests/offer_limits.rs::a_track_that_cannot_fit_the_disk_is_refused`,
+  `castcorder-core/tests/offer_limits.rs::a_track_that_cannot_fit_the_disk_is_noted_and_nothing_is_allocated_for_it`,
+  `castcorder-core/tests/full_disk_sim.rs::a_track_without_room_waits_while_a_smaller_one_goes_on_and_comes_once_there_is_room`,
   `castcorder-core/tests/offer_limits.rs::one_device_cannot_offer_without_bound`,
   `castcorder-client/browser-test/lib/flaccopy.mjs`,
   `castcorder-app/tests/sync_only.rs::the_install_holds_while_a_take_records_and_paces_in_a_call`
@@ -355,6 +358,10 @@ webview out of the recording path and makes slice 1's hand-off unnecessary.
 
 ## Changes
 
+- **v2 (2026-12-23).** T5: a track the host's disk has no room for is a hold (5) instead of a
+  refusal (part of 3), so it arrives by itself once there is room, as T1 promises. Found in the
+  AI walkthroughs David asked for: the refusal was silent and the take read "saved". Decided in
+  that work, not by David.
 - **v1 (2026-12-17).** First version: the Syncthing model (David, 2026-12-17), T1-T14 from the
   decisions of 2026-11-29 to 2026-12-17, and the install's delivery service as a target (David,
   2026-12-17: "transfers should be a service issue, not a frontend issue").

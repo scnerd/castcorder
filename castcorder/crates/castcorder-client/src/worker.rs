@@ -183,8 +183,10 @@ pub(crate) fn read_all(h: &FileSystemSyncAccessHandle) -> Result<Vec<u8>, JsValu
 }
 
 pub(crate) fn write_text(h: &FileSystemSyncAccessHandle, text: &str) -> Result<(), JsValue> {
-    h.truncate_with_f64(0.0)?;
+    // Written before it is cut to length: with no room left the write fails
+    // and the old text stays, instead of an empty file.
     h.write_with_u8_array_and_options(text.as_bytes(), &at(0.0))?;
+    h.truncate_with_f64(text.len() as f64)?;
     h.flush()
 }
 
@@ -199,7 +201,14 @@ struct Active {
     meta: JsValue,
     /// Set by the first frame written: (sample rate, channels).
     format: Option<(u32, u16)>,
+    /// Frames taken so far, saved or not: where the next one goes.
     frames: u64,
+    /// Frames up to the end of what the file holds: behind `frames` while the
+    /// device has no room.
+    saved: u64,
+    /// Writes fail (the device's storage is full): the page was told, and
+    /// frames pass unsaved until one works again.
+    unsaved: bool,
     frames_at_flush: u64,
     format_changes: u32,
     max_write_ms: f64,
@@ -219,6 +228,8 @@ struct Active {
     timing_buf: String,
     /// Reference points, once the first frame set the rate.
     refs: Option<RefPoints>,
+    /// No more reference points: the track ends before the last ones.
+    refs_done: bool,
     /// AudioData timestamps (us) of recent reference frames.
     ts_at: VecDeque<(u64, f64)>,
 }
@@ -261,9 +272,40 @@ impl Active {
     }
 
     fn timing_line(&mut self, line: &TimingLine) {
-        if self.refs.is_some() {
+        // None while nothing is saved: they are of audio that is not there.
+        if self.refs.is_some() && !self.unsaved {
             self.timing_buf.push_str(&line.to_line());
         }
+    }
+
+    /// Whether the track is being saved, when that changes: the page tells
+    /// the guest and the host (a tile that says "Recording" while nothing is
+    /// written cost a whole take).
+    fn saving(&mut self, saving: bool) {
+        self.unsaved = !saving;
+        let o = object();
+        set(&o, "type", "saving");
+        set(&o, "source", string(&self.meta, "source"));
+        set(&o, "saving", saving);
+        post(&o);
+    }
+
+    /// Before the track closes with no room left: give up its last half
+    /// second, which makes room for the header, sidecar and timing metadata,
+    /// so what was saved is a whole track that can be sent.
+    fn make_room(&mut self) {
+        let Some((rate, ch)) = self.format.filter(|_| self.unsaved) else {
+            return;
+        };
+        let keep = self.saved.saturating_sub(u64::from(rate) / 2);
+        match self.wav.truncate_with_f64(frame_offset(keep, ch) as f64) {
+            Ok(()) => self.saved = keep,
+            Err(e) => post_error("make room", &e),
+        }
+        warn!(call = %self.call, device = %self.device, take = self.take, track = %self.name, saved = self.saved, frames = self.frames, "the take ended with no room on this device: the end of the track is missing");
+        self.frames = self.saved;
+        self.refs_done = true;
+        self.unsaved = false;
     }
 
     /// A finished reference point, placed on the host timeline by the clock
@@ -378,15 +420,31 @@ impl Active {
         interleave_le(planes, n, &mut self.bytes);
         let t0 = now_ms();
         let pos = frame_offset(self.frames, ch) as f64;
-        if let Err(e) = self
+        let start = self.frames;
+        self.frames += n as u64;
+        match self
             .wav
             .write_with_u8_array_and_options(&self.bytes, &at(pos))
         {
-            post_error("write", &e);
-            return;
+            Ok(_) => {
+                // Written past the end of the file, what was not saved reads
+                // as silence: everything after it is still in its place.
+                let hole = start - self.saved;
+                if self.unsaved {
+                    self.saving(true);
+                    warn!(call = %self.call, device = %self.device, take = self.take, track = %self.name, silent_frames = hole, "this device saves the track again");
+                    self.discontinuity_ago(true, hole, hole + n as u64, "storage full: not saved");
+                }
+                self.saved = self.frames;
+            }
+            // Said once, not for every 10 ms of audio.
+            Err(e) if !self.unsaved => {
+                post_error("write", &e);
+                self.saving(false);
+            }
+            Err(_) => {}
         }
         self.max_write_ms = self.max_write_ms.max(now_ms() - t0);
-        self.frames += n as u64;
         self.observe_timing(n as u64, r, ts_us, arrived.device_us);
         if self.frames - self.frames_at_flush >= u64::from(r) {
             self.flush(false);
@@ -435,7 +493,13 @@ impl Active {
             .and_then(|n| self.timing.flush().map(|()| n));
         match r {
             Ok(n) => self.timing_len += n,
-            Err(e) => post_error("timing", &e),
+            // Kept for the next flush (no room now).
+            Err(e) => {
+                self.timing_buf = buf;
+                if !self.unsaved {
+                    post_error("timing", &e);
+                }
+            }
         }
     }
 
@@ -444,18 +508,20 @@ impl Active {
         self.flush_timing();
         let t0 = now_ms();
         if let Some((rate, ch)) = self.format {
-            let header = wav_header(rate, ch, self.frames);
+            let header = wav_header(rate, ch, self.saved);
             let r = self
                 .wav
                 .write_with_u8_array_and_options(&header, &at(0.0))
                 .and_then(|_| self.wav.flush());
-            if let Err(e) = r {
+            if let Err(e) = r
+                && !self.unsaved
+            {
                 post_error("flush", &e);
             }
         }
         self.max_flush_ms = self.max_flush_ms.max(now_ms() - t0);
         self.frames_at_flush = self.frames;
-        set(&self.meta, "frames", self.frames as f64);
+        set(&self.meta, "frames", self.saved as f64);
         set(&self.meta, "finalised", finalised);
         set(&self.meta, "updatedAt", js_sys::Date::now());
         set(&self.meta, "maxWriteMs", self.max_write_ms);
@@ -465,6 +531,7 @@ impl Active {
         set(&self.meta, "droppedFrames", self.dropped_frames as f64);
         if let Ok(text) = JSON::stringify(&self.meta)
             && let Err(e) = write_text(&self.sidecar, &String::from(text))
+            && !self.unsaved
         {
             post_error("sidecar", &e);
         }
@@ -1172,6 +1239,8 @@ async fn open_track(msg: JsValue) -> Result<String, JsValue> {
         meta,
         format: None,
         frames: 0,
+        saved: 0,
+        unsaved: false,
         frames_at_flush: 0,
         format_changes: 0,
         max_write_ms: 0.0,
@@ -1185,6 +1254,7 @@ async fn open_track(msg: JsValue) -> Result<String, JsValue> {
         timing_len: 0.0,
         timing_buf: String::new(),
         refs: None,
+        refs_done: false,
         ts_at: VecDeque::new(),
     };
     // What arrived while the files opened goes first (see `Held`).
@@ -1264,7 +1334,10 @@ async fn finish() -> Result<(), JsValue> {
     let Some(mut a) = ACTIVE.with(|a| a.borrow_mut().take()) else {
         return Ok(());
     };
-    if let Some(p) = a.refs.as_mut().and_then(RefPoints::finish) {
+    a.make_room();
+    if let Some(p) = a.refs.as_mut().and_then(RefPoints::finish)
+        && !a.refs_done
+    {
         a.reference(p);
     }
     let frames = a.frames;
@@ -1289,7 +1362,10 @@ async fn finish() -> Result<(), JsValue> {
     }
     list().await?;
     // Close the log file: closed files may be offered, and this take is over.
-    crate::logfiles::flush(true).await?;
+    // A log that cannot be written (no room) never holds the track back.
+    if let Err(e) = crate::logfiles::flush(true).await {
+        warn!(error = %describe(&e), "the log file was not closed");
+    }
     crate::outbox::prepare_current().await
 }
 
@@ -1657,6 +1733,11 @@ pub fn main() {
     let onmsg = Closure::<dyn FnMut(MessageEvent)>::new(move |e: MessageEvent| {
         let msg = e.data();
         let cmd = string(&msg, "cmd");
+        let opening = match cmd.as_str() {
+            "start" => Some(string(&get(&msg, "meta"), "source")),
+            "vstart" => Some("cam".to_string()),
+            _ => None,
+        };
         spawn_local(async move {
             let r = match cmd.as_str() {
                 "list" | "log" | "log-context" | "log-rotate" | "outbox" | "handoff-read"
@@ -1752,6 +1833,14 @@ pub fn main() {
             };
             if let Err(e) = r {
                 post_error(&cmd, &e);
+                if let Some(source) = opening {
+                    // No file, no track: said like a file that cannot grow.
+                    let o = object();
+                    set(&o, "type", "saving");
+                    set(&o, "source", source);
+                    set(&o, "saving", false);
+                    post(&o);
+                }
             }
         });
     });

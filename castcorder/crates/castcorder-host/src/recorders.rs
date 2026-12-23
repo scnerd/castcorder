@@ -45,6 +45,8 @@ impl Person {
             RecorderState::Starting
         } else if audio().any(|s| s == SourceState::Lost) {
             RecorderState::MicLost
+        } else if audio().any(|s| s == SourceState::NotSaved) {
+            RecorderState::NotSaved
         } else if audio().any(|s| s == SourceState::Silent) {
             RecorderState::Silent
         } else if audio().any(|s| s == SourceState::Clipping) {
@@ -142,7 +144,7 @@ impl Recorders {
             .collect()
     }
 
-    /// Participants whose microphone is lost, silent, too loud or picks up the
+    /// Participants whose microphone is lost, not saved, silent, too loud or picks up the
     /// others now (the
     /// tray's "needs a look").
     pub fn mic_trouble(&self) -> usize {
@@ -152,6 +154,7 @@ impl Recorders {
                 matches!(
                     r.state,
                     RecorderState::MicLost
+                        | RecorderState::NotSaved
                         | RecorderState::Silent
                         | RecorderState::Clipping
                         | RecorderState::Spill
@@ -159,6 +162,28 @@ impl Recorders {
             })
             .count()
     }
+}
+
+/// What a guest is told of another guest's recording: that it records, so no
+/// one looks left out of the take. Trouble with it is the producers' to
+/// handle: a mic that records with a flaw just records, and one that does not
+/// record has no entry.
+pub fn as_guests_see(r: &Recorder) -> Option<Recorder> {
+    let state = match r.state {
+        RecorderState::Ready | RecorderState::Starting => r.state,
+        RecorderState::Recording
+        | RecorderState::Silent
+        | RecorderState::Clipping
+        | RecorderState::Spill => RecorderState::Recording,
+        RecorderState::MicLost | RecorderState::NotSaved | RecorderState::Unavailable => {
+            return None;
+        }
+    };
+    Some(Recorder {
+        state,
+        video_unmet: false,
+        ..r.clone()
+    })
 }
 
 #[cfg(test)]
@@ -342,5 +367,44 @@ mod tests {
         r.take_started(TakeId(1));
         r.ack(1, &mic(1, SourceState::Unavailable));
         assert_eq!(r.list()[0].state, RecorderState::Unavailable);
+    }
+
+    #[test]
+    fn guests_see_that_another_records_but_not_what_is_wrong_with_it() {
+        let seen = |state| {
+            as_guests_see(&Recorder {
+                participant: castcorder_protocol::ParticipantId(2),
+                name: "Rachel".into(),
+                state,
+                video_unmet: true,
+            })
+            .map(|r| (r.state, r.video_unmet))
+        };
+        use RecorderState::*;
+        for s in [Recording, Silent, Clipping, Spill] {
+            assert_eq!(seen(s), Some((Recording, false)), "{s:?}");
+        }
+        assert_eq!(seen(Ready), Some((Ready, false)));
+        assert_eq!(seen(Starting), Some((Starting, false)));
+        for s in [MicLost, NotSaved, Unavailable] {
+            assert_eq!(seen(s), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_device_with_no_room_left_is_not_recording_until_it_saves_again() {
+        let mut r = Recorders::default();
+        r.joined(1, "Rachel");
+        r.take_started(TakeId(3));
+        r.ack(1, &mic(3, SourceState::Recording));
+        r.ack(
+            1,
+            &ack(3, "mic-2", SourceKind::Audio, SourceState::Recording),
+        );
+        r.ack(1, &mic(3, SourceState::NotSaved));
+        assert_eq!(r.list()[0].state, RecorderState::NotSaved);
+        assert_eq!(r.mic_trouble(), 1);
+        r.ack(1, &mic(3, SourceState::Recording));
+        assert_eq!(r.list()[0].state, RecorderState::Recording);
     }
 }

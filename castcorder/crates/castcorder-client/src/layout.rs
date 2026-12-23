@@ -13,6 +13,9 @@ pub const ASPECT: f64 = 16.0 / 9.0;
 /// Tiles no smaller than this wide (px), unless nothing else fits.
 pub const MIN_TILE_W: f64 = 160.0;
 
+/// How much larger the tiles must get to move them to another grid.
+const WORTH_MOVING: f64 = 1.25;
+
 /// A grid of equal tiles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
@@ -61,6 +64,22 @@ pub fn grid(n: u32, width: f64, height: f64, gap: f64) -> Grid {
         cols,
         w,
         h: w / ASPECT,
+    }
+}
+
+/// [`grid`], but a stage already in `cols` columns stays so while that shows
+/// the tiles nearly as large: a banner coming or going changes the height a
+/// little, and must not throw everyone's picture somewhere else.
+pub fn steady(n: u32, cols: Option<u32>, width: f64, height: f64, gap: f64) -> Grid {
+    let best = grid(n, width, height, gap);
+    let Some(cols) = cols.filter(|c| (1..=n.max(1)).contains(c)) else {
+        return best;
+    };
+    let (w, h) = fit(n.max(1), cols, width, height, gap);
+    if w >= MIN_TILE_W && w * WORTH_MOVING > best.w {
+        Grid { cols, w, h }
+    } else {
+        best
     }
 }
 
@@ -132,6 +151,23 @@ pub fn spotlight(others: u32, width: f64, height: f64, gap: f64) -> Spotlight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_banner_does_not_move_the_tiles_but_a_new_shape_does() {
+        // 1280x720 with a panel open: two tiles, with and without a banner.
+        let (tall, short) = ((888.0, 552.0), (888.0, 494.0));
+        let first = grid(2, tall.0, tall.1, 12.0);
+        let other = grid(2, short.0, short.1, 12.0);
+        assert_ne!(first.cols, other.cols, "each alone would differ");
+        let kept = steady(2, Some(first.cols), short.0, short.1, 12.0);
+        assert_eq!(kept.cols, first.cols);
+        assert!(kept.w < first.w && kept.w * 1.25 > other.w, "and fits");
+        // A panel closed: much wider, so the tiles do move.
+        assert_eq!(steady(2, Some(1), 1280.0, 494.0, 12.0).cols, 2);
+        // More people than the kept grid is good for.
+        assert_eq!(steady(9, Some(1), 1280.0, 700.0, 12.0).cols, 3);
+        assert_eq!(steady(1, Some(2), 888.0, 552.0, 12.0).cols, 1);
+    }
 
     #[test]
     fn a_last_row_that_is_not_full_is_centred() {

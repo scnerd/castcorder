@@ -67,6 +67,7 @@ mod marks;
 mod media;
 mod meters;
 mod native;
+mod othertab;
 mod person;
 mod phone;
 mod popups;
@@ -572,6 +573,9 @@ struct Ui {
     sync: RwSignal<String>,
     /// Background sync: items of this host still to deliver.
     sync_left: RwSignal<usize>,
+    /// Of those, how many recordings: a track with its copy, sidecar and
+    /// timing is one, a log none.
+    sync_recordings: RwSignal<usize>,
     /// Background sync: how it ended (empty while it runs or never did).
     sync_done: RwSignal<String>,
     /// Muted in the call: the live stream's microphone is off. The raw
@@ -795,7 +799,9 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     rpc::ack_source(take, "mic", SourceKind::Audio, devices::mic_state("mic"));
                 }
             }
+            "saving" => devices::on_saving(ui, &d),
             "stopped" => {
+                devices::saved_afresh(ui, "mic");
                 ui.recording.set(format!("stopped {}", string(&d, "name")));
                 release_parked();
             }
@@ -806,11 +812,14 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     rpc::ack_source(take, "cam", SourceKind::Video, SourceState::Recording);
                 }
             }
-            "vstopped" => ui.video_rec.set(format!(
-                "stopped {} ({} bytes)",
-                string(&d, "name"),
-                num(&d, "bytes")
-            )),
+            "vstopped" => {
+                devices::saved_afresh(ui, "cam");
+                ui.video_rec.set(format!(
+                    "stopped {} ({} bytes)",
+                    string(&d, "name"),
+                    num(&d, "bytes")
+                ))
+            }
             "list" => {
                 let arr = get(&d, "tracks");
                 let rows = Array::from(&arr)

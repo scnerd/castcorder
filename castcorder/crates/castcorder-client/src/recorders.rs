@@ -19,6 +19,7 @@ pub fn chip(r: &Recorder) -> (&'static str, &'static str) {
         RecorderState::Recording => ("Recording", "recording"),
         RecorderState::MicLost => ("Mic lost", "mic-lost"),
         RecorderState::Unavailable => ("Cannot record", "unavailable"),
+        RecorderState::NotSaved => ("Not saved: storage full", "not-saved"),
         RecorderState::Silent => ("No sound", "silent"),
         RecorderState::Clipping => ("Too loud", "clipping"),
         RecorderState::Spill => ("Hears the others", "spill"),
@@ -50,6 +51,7 @@ pub fn rollup_text(list: &[Recorder], gone: usize) -> String {
     let (n, m) = rollup(list);
     let mut text = format!("{n} of {m} recording");
     for (state, word) in [
+        (RecorderState::NotSaved, "out of storage"),
         (RecorderState::Silent, "silent"),
         (RecorderState::Clipping, "too loud"),
         (RecorderState::Spill, "without headphones"),
@@ -89,6 +91,7 @@ mod tests {
             (RecorderState::Recording, true, "Cannot record video"),
             (RecorderState::MicLost, true, "Mic lost"),
             (RecorderState::Unavailable, false, "Cannot record"),
+            (RecorderState::NotSaved, false, "Not saved: storage full"),
             (RecorderState::Silent, false, "No sound"),
             (RecorderState::Clipping, false, "Too loud"),
             (RecorderState::Spill, false, "Hears the others"),
@@ -114,6 +117,11 @@ mod tests {
             r(2, RecorderState::Silent, false),
         ];
         assert_eq!(rollup_text(&quiet, 0), "2 of 2 recording, 1 silent");
+        let full = [
+            r(1, RecorderState::Recording, false),
+            r(2, RecorderState::NotSaved, false),
+        ];
+        assert_eq!(rollup_text(&full, 0), "1 of 2 recording, 1 out of storage");
         assert_eq!(rollup(&[]), (0, 0));
     }
 }

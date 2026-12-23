@@ -60,11 +60,18 @@ pub struct Now<'a> {
     pub connected: &'a [String],
     /// Who recorded the take, is not connected and never offered a track.
     pub missing: &'a [String],
+    /// Who recorded the take, is connected and has not offered a track yet:
+    /// the device is still finishing its files.
+    pub finishing: &'a [String],
+    /// (device, offered name) of what this disk has no room for.
+    pub no_room: Option<&'a BTreeSet<(String, String)>>,
 }
 
 /// One take's tracks. Whoever is recording it gets a `Recording` row beside
 /// whatever of theirs is already in the manifest (a segment finished
-/// mid-take), and whoever is missing an `Offline` one. `length_s` is how long
+/// mid-take), whoever is missing an `Offline` one, and whoever is finishing
+/// their files a `Pending` one (without it the take would read as saved
+/// before theirs is even on its way). `length_s` is how long
 /// the take ran, once it stopped.
 pub fn take_tracks(
     take: TakeId,
@@ -96,7 +103,14 @@ pub fn take_tracks(
                     percent: (r.have.min(r.total) * 100 / r.total.max(1)).min(99) as u8,
                 }
             } else if now.connected.contains(&o.device) {
-                TrackState::Pending
+                let no_room = now
+                    .no_room
+                    .is_some_and(|n| n.contains(&(o.device.clone(), o.name.clone())));
+                if no_room {
+                    TrackState::NoRoom
+                } else {
+                    TrackState::Pending
+                }
             } else {
                 TrackState::Offline
             };
@@ -120,6 +134,11 @@ pub fn take_tracks(
             .map(|w| no_file(w, TrackState::Recording)),
     );
     tracks.extend(now.missing.iter().map(|w| no_file(w, TrackState::Offline)));
+    tracks.extend(
+        now.finishing
+            .iter()
+            .map(|w| no_file(w, TrackState::Pending)),
+    );
     tracks.sort_by(|a, b| {
         (&a.participant, a.file.is_empty(), &a.file).cmp(&(
             &b.participant,
@@ -340,6 +359,22 @@ mod tests {
     }
 
     #[test]
+    fn a_track_this_disk_has_no_room_for_says_so_while_its_device_is_here() {
+        let entries = vec![entry("B", "b-mic", SourceKind::Audio, "wav", false)];
+        let no_room: BTreeSet<_> = [("dev-B".to_string(), "b-mic".to_string())].into();
+        let state = |connected: &[String]| {
+            let now = Now {
+                connected,
+                no_room: Some(&no_room),
+                ..Now::default()
+            };
+            take_tracks(TakeId(1), &entries, now, None).tracks[0].state
+        };
+        assert_eq!(state(&all()), TrackState::NoRoom);
+        assert_eq!(state(&[]), TrackState::Offline);
+    }
+
+    #[test]
     fn whoever_is_not_connected_is_offline_offered_or_not() {
         let entries = vec![
             entry("A", "a-mic", SourceKind::Audio, "wav", true),
@@ -348,6 +383,7 @@ mod tests {
         let now = Now {
             connected: &["dev-A".into()],
             missing: &["Greg".into()],
+            finishing: &["Rachel".into()],
             ..Now::default()
         };
         assert_eq!(
@@ -356,6 +392,7 @@ mod tests {
                 ("A:take01_a-mic.wav".into(), TrackState::Verified),
                 ("B:take01_b-mic.wav".into(), TrackState::Offline),
                 ("Greg:".into(), TrackState::Offline),
+                ("Rachel:".into(), TrackState::Pending),
             ]
         );
     }

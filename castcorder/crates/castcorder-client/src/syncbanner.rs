@@ -7,6 +7,8 @@
 //! producer also sees everyone else's, as the host reports them
 //! ([`others`]).
 
+use std::collections::BTreeSet;
+
 use castcorder_protocol::{TrackState, TracksState};
 
 use crate::delivery::{Delivery, take_of};
@@ -58,10 +60,19 @@ pub fn mine_text(n: usize, percent: u8) -> String {
 pub struct Owed {
     /// Their display name.
     pub name: String,
-    /// How many of their files are not on the host yet.
-    pub files: usize,
+    /// How many of their recordings are not on the host yet: a track's
+    /// 24-bit copy and its original are one.
+    pub recordings: usize,
     /// Where those files stand together.
     pub state: Saved,
+}
+
+/// A track's file name without its format.
+fn stem(file: &str) -> &str {
+    [".wav", ".lossy.flac", ".flac"]
+        .iter()
+        .find_map(|x| file.strip_suffix(x))
+        .unwrap_or(file)
 }
 
 /// Everyone but `me` whose finished files the host does not hold yet,
@@ -70,22 +81,33 @@ pub struct Owed {
 /// (`take`): they are not owed until the take stops.
 pub fn others(state: &TracksState, me: &str, take: Option<u32>) -> Vec<Owed> {
     let mut names: Vec<&str> = Vec::new();
-    let mut by: Vec<Vec<&TrackState>> = Vec::new();
+    // Each one's recordings (take and file stem) and the states of their files.
+    type Files<'a> = (BTreeSet<(u32, &'a str)>, Vec<&'a TrackState>);
+    let mut by: Vec<Files> = Vec::new();
     for t in state.takes.iter().filter(|t| Some(t.take.0) != take) {
         for tr in &t.tracks {
             let owed = matches!(
                 tr.state,
-                TrackState::Pending | TrackState::Receiving { .. } | TrackState::Offline
+                TrackState::Pending
+                    | TrackState::Receiving { .. }
+                    | TrackState::Offline
+                    | TrackState::NoRoom
             );
             // Nor an original whose copy is here: the take can be edited.
             if !owed || tr.participant == me || crate::takes::copy_is_here(t, tr) {
                 continue;
             }
             match names.iter().position(|n| *n == tr.participant) {
-                Some(i) => by[i].push(&tr.state),
+                Some(i) => {
+                    by[i].0.insert((t.take.0, stem(&tr.file)));
+                    by[i].1.push(&tr.state);
+                }
                 None => {
                     names.push(&tr.participant);
-                    by.push(vec![&tr.state]);
+                    by.push((
+                        BTreeSet::from([(t.take.0, stem(&tr.file))]),
+                        vec![&tr.state],
+                    ));
                 }
             }
         }
@@ -93,25 +115,24 @@ pub fn others(state: &TracksState, me: &str, take: Option<u32>) -> Vec<Owed> {
     names
         .into_iter()
         .zip(by)
-        .map(|(name, states)| Owed {
+        .map(|(name, (files, states))| Owed {
             name: name.to_string(),
-            files: states.len(),
+            recordings: files.len(),
             state: state_of(states),
         })
         .collect()
 }
 
 /// The banner's line for [`others`]: "Still to arrive at the host: Greg, 2
-/// files, sending 45%; Rachel, 1 file, waiting to send."
+/// recordings, sending 45%; Rachel, 1 recording, waiting to send."
 pub fn others_text(owed: &[Owed]) -> String {
     let each: Vec<String> = owed
         .iter()
         .map(|o| {
             format!(
-                "{}, {} file{}, {}",
+                "{}, {}, {}",
                 o.name,
-                o.files,
-                if o.files == 1 { "" } else { "s" },
+                crate::leftcall::recordings(o.recordings),
                 o.state.label()
             )
         })
@@ -229,20 +250,33 @@ mod tests {
             vec![
                 Owed {
                     name: "Greg".into(),
-                    files: 2,
+                    recordings: 2,
                     state: Saved::Sending(45)
                 },
                 Owed {
                     name: "Rachel".into(),
-                    files: 1,
+                    recordings: 1,
                     state: Saved::Waiting
                 },
             ]
         );
         assert_eq!(
             others_text(&o),
-            "Still to arrive at the host: Greg, 2 files, sending 45%; Rachel, 1 file, waiting to send."
+            "Still to arrive at the host: Greg, 2 recordings, sending 45%; Rachel, 1 recording, waiting to send."
         );
+        // A 24-bit copy and its original are one recording.
+        let file = |name: &str| TrackStatus {
+            file: name.into(),
+            ..tr("Greg", TrackState::Pending)
+        };
+        let pair = TracksState {
+            folder: None,
+            takes: vec![take(
+                1,
+                vec![file("take01_Greg_mic.flac"), file("take01_Greg_mic.wav")],
+            )],
+        };
+        assert_eq!(others(&pair, "Ann", None)[0].recordings, 1);
         // Gone, with nothing offered: owed all the same.
         let gone = TracksState {
             folder: None,
@@ -250,7 +284,7 @@ mod tests {
         };
         assert_eq!(
             others_text(&others(&gone, "Ann", None)),
-            "Still to arrive at the host: Greg, 1 file, device offline."
+            "Still to arrive at the host: Greg, 1 recording, device offline."
         );
         let done = TracksState {
             folder: None,
