@@ -156,6 +156,13 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- A guest's recording says "delivered" once its original is with the host, not already when its
+  compact copy is, so nobody closes the page too early.
+
+- On a slow home connection, sending recordings during a call went out in bursts that ignored their
+  own speed limit, and started too fast after a quiet stretch, which delayed everyone's audio by up
+  to a third of a second. Uploads now keep to what the connection carries.
+
 - A FLAC of very loud, clipped sound could be tens of megabytes too big (no audio was lost), so it
   took long to arrive. A FLAC block is now never bigger than the samples it holds.
 

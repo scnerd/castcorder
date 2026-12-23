@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use castcorder_core::sync::ORIGINAL;
 use castcorder_protocol::TrackState;
 
 /// Where one of this device's tracks stands on its way to the host.
@@ -82,10 +83,13 @@ pub fn all_in_words(tracks: &[&str]) -> Vec<String> {
 }
 
 /// The track an outbox item belongs to: a track's sidecar (`<track>-sidecar`)
-/// and timing metadata (`<track>-timing`) travel as items of their own.
+/// and timing metadata (`<track>-timing`) travel as items of their own, and so
+/// does the original WAV of a track whose FLAC copy goes first
+/// (`<track>-original`).
 pub fn track_of(item: &str) -> &str {
     item.strip_suffix("-sidecar")
         .or_else(|| item.strip_suffix("-timing"))
+        .or_else(|| item.strip_suffix(ORIGINAL))
         .unwrap_or(item)
 }
 
@@ -109,7 +113,8 @@ pub fn relay_video_warning(names: &[String]) -> String {
 /// This device's tracks, each with where it stands: `listed` are the tracks
 /// on this device as (name, recording now); `progress` the outbox's
 /// transfers in flight by item name; `delivered` the items the host
-/// confirmed this session (their tracks are gone from `listed`).
+/// confirmed this session (their tracks are gone from `listed`), FLAC copies
+/// left out: a track is delivered when its original is.
 pub fn rows(
     listed: &[(String, bool)],
     progress: &BTreeMap<String, u8>,
@@ -118,11 +123,12 @@ pub fn rows(
     let done: BTreeSet<&str> = delivered.iter().map(|d| track_of(d)).collect();
     let mut out: BTreeMap<String, Delivery> = BTreeMap::new();
     for (name, recording) in listed {
+        let original = format!("{name}{ORIGINAL}");
         let d = if *recording {
             Delivery::Recording
-        } else if let Some(p) = progress.get(name) {
+        } else if let Some(p) = progress.get(&original).or_else(|| progress.get(name)) {
             Delivery::Uploading(*p)
-        } else if done.contains(name.as_str()) {
+        } else if delivered.contains(&original) || delivered.contains(name) {
             Delivery::Delivered
         } else {
             Delivery::Waiting
@@ -225,6 +231,27 @@ mod tests {
             &s(&["a-sidecar"]),
         );
         assert_eq!(r, vec![("a".into(), Delivery::Recording)]);
+    }
+
+    /// The FLAC copy is in, and the sidecar with it, while the original WAV
+    /// waits or goes: the banner must not clear, or a guest would close the
+    /// page on it.
+    #[test]
+    fn a_track_is_not_delivered_before_its_original() {
+        let listed = [("a".to_string(), false)];
+        let extras = s(&["a-sidecar", "a-timing"]);
+        assert_eq!(
+            rows(&listed, &BTreeMap::new(), &extras),
+            vec![("a".into(), Delivery::Waiting)]
+        );
+        assert_eq!(
+            rows(&listed, &[("a-original".to_string(), 30)].into(), &extras),
+            vec![("a".into(), Delivery::Uploading(30))]
+        );
+        assert_eq!(
+            rows(&listed, &BTreeMap::new(), &s(&["a-sidecar", "a-original"])),
+            vec![("a".into(), Delivery::Delivered)]
+        );
     }
 
     #[test]

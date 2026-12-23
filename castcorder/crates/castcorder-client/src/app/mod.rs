@@ -833,7 +833,10 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                 background::on_outbox(ui, &d);
                 handoff::on_outbox(ui, &d);
             }
-            "xfer-out" => send_frames(&get(&d, "frames")),
+            "xfer-out" => send_frames(
+                &get(&d, "frames"),
+                get(&d, "granted").as_f64().unwrap_or(0.0),
+            ),
             "handoff-data" => handoff::on_data(&d),
             "xfer-progress" => ui.progress.set(
                 Array::from(&get(&d, "items"))
@@ -848,7 +851,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                     .collect(),
             ),
             "synced" => {
-                if !get(&d, "log").is_truthy() {
+                if !get(&d, "log").is_truthy() && !get(&d, "copy").is_truthy() {
                     ui.delivered.update(|s| {
                         s.insert(string(&d, "name"));
                     });
