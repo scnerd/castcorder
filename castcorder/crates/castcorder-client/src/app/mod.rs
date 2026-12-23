@@ -63,6 +63,7 @@ mod leaveask;
 mod left;
 mod lifecycle;
 mod lobby;
+mod marks;
 mod media;
 mod meters;
 mod native;
@@ -525,6 +526,10 @@ struct Ui {
     /// The host transcribes the call, between takes too
     /// (`Event::TranscriptOn`): the top bar says so.
     transcript_on: RwSignal<bool>,
+    /// The marks in the call's takes, by take (producers).
+    marks: RwSignal<std::collections::BTreeMap<u32, Vec<castcorder_protocol::TakeMark>>>,
+    /// The mark (take, id) this page just dropped, while it asks its name.
+    new_mark: RwSignal<Option<(u32, u32)>>,
     /// The call's chat, in `seq` order.
     chat: RwSignal<Vec<castcorder_protocol::ChatLine>>,
     /// Typed here, not yet answered by the host (sent again on a rejoin).

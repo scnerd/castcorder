@@ -10,6 +10,11 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Marks: while a take records, a producer presses M or the new Mark button to mark the moment, then
+  picks Retake, Good bit or Cut (keys 1 to 3), types a name, or leaves it. The marks are in the
+  take's Audacity label file and Audition marker file, and in the Recordings panel, where they can
+  be renamed or removed later. Those files no longer list where each recording begins and ends.
+
 - Someone without headphones is told when their microphone picks up the others from the
   speakers, and during a take so are the producers ("Hears the others" on the tile). The call
   cancels that echo, so nobody heard it, but the recording kept it. The page asks for headphones

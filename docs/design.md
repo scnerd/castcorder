@@ -323,6 +323,8 @@ The design pass (cast-72g) is the "Castcorder UX" canvas; `castcorder-client/sty
 
 - **Microphones that hear the others (2026-12-23).** The live path cancels echo and the recorded one does not, so someone on speakers records everybody else and nobody in the call can tell. The page compares the loudness of what it plays with that of its raw live microphone (`castcorder-core` `spill.rs`, 100 ms steps over 20 s): alike when the microphone follows by up to 500 ms, and clearly less alike at shifts where it would run ahead, three looks in a row. Told in the same places (`SourceState::Spill`, `RecorderState::Spill`, the chip "Hears the others"), until 15 s of looks show no trace of them. For the host machine's native microphone the host compares it with its own playback (`castcorder-host` `hostmic.rs`).
 
+- **Marks (David, 2026-12-23).** While a take records, a producer drops a mark with the dock's Mark button or the M key (as in Audition and Premiere). It is placed when the host gets it, then a sheet asks its name: Retake, Good bit, Cut (keys 1 to 3), or typed. A mark needs no name, and can be named or removed later in the Recordings panel. The host files them in the take's folder (`marks.jsonl`, `castcorder-core` `marks.rs`), tells every producer (`Event::Marks`) and exports them with the aligned tracks as Audacity labels and Audition markers, on the aligned tracks' timeline. Those files no longer list where each recording begins and ends (the alignment summary does), only gaps and dropped audio: a producer's marks were lost among them. Guests cannot mark. At most 300 a take.
+
 - **Icon.** A mic inside broadcast arcs on slate (`castcorder-app/icons/src`, `task app:icons`); state is a corner badge painted at runtime: red recording, amber needs a look (a device short of disk, the library volume included, a source that cannot meet the recording profile, or a microphone lost, silent or too loud mid-take), blue while guests sync; red wins over amber, amber over blue.
 
 - **Theme.** System, Dark or Light, chosen in Settings (no longer in the lobby or the top bar), remembered per browser or desktop webview in localStorage (`castcorder.theme`). An explicit choice is `data-theme` on `<html>` and overrides `prefers-color-scheme`; System removes it. index.html applies it before first paint.
@@ -348,4 +350,4 @@ Each participant has one live source per kind and a set of recorded sources (cas
 
 ## Not in v1
 
-Screen sharing, live streaming to platforms, editing or mixing, mobile apps, scheduling UI, S3 targets, continuous upload during takes, explicit device pairing, self-served browser client, code signing. Host markers during a take are the first candidate after v1.
+Screen sharing, live streaming to platforms, editing or mixing, mobile apps, scheduling UI, S3 targets, continuous upload during takes, explicit device pairing, self-served browser client, code signing.

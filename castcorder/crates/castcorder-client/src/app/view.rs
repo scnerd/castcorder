@@ -115,6 +115,7 @@ pub(super) fn Icon(name: &'static str, #[prop(optional)] small: bool) -> impl In
         }
         .into_any(),
         "x" => view! { <path d="M18 6L6 18M6 6l12 12"/> }.into_any(),
+        "flag" => view! { <path d="M5 21V4M5 4h12l-3 4 3 4H5"/> }.into_any(),
         "check" => view! { <path d="M5 12.5l4.5 4.5L19 7"/> }.into_any(),
         "sliders" => view! {
             <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/>
@@ -1266,6 +1267,7 @@ fn Call(ui: Ui) -> impl IntoView {
                                 {move || format!("Stop {}", take_label(&ui.take.get()).to_lowercase())}</button>
                             <span class="dock-label">{move || if can_stop() { "Stops it for everyone" } else { "Every machine starts its tracks" }}</span>
                         </div>
+                        <super::marks::MarkButton ui=ui/>
                     </Show>
                 </div>
                 <div class="dock-side end">
@@ -1346,6 +1348,8 @@ pub(super) fn App() -> impl IntoView {
         transcript_on: RwSignal::new(false),
         chat: RwSignal::new(Vec::new()),
         chat_pending: RwSignal::new(Vec::new()),
+        marks: RwSignal::new(Default::default()),
+        new_mark: RwSignal::new(None),
         chat_unread: RwSignal::new(0),
         chat_toast: RwSignal::new(None),
         chat_draft: RwSignal::new(String::new()),
@@ -1426,6 +1430,7 @@ pub(super) fn App() -> impl IntoView {
     // Outside click and Escape close every popup and dialog (cast-3u9, cast-1ft).
     popups::register_flag("devices", "#devices-dialog", ui.devices.open);
     popups::install();
+    super::marks::install_keys(ui);
     super::contact_offer::report_busy(ui);
     super::delegate::vouch_for_install();
     // The tab title and icon say "recording" too, for a guest in another tab.

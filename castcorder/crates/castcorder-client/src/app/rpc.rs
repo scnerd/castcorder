@@ -1,5 +1,7 @@
 //! See the parent module.
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 pub(super) fn send_signal(s: &Signal) {
@@ -260,6 +262,10 @@ pub(super) fn pump_rpc(ui: Ui) {
                 | Response::TakeStoppedAt { take, host_us } => {
                     format!("{{\"take\":{},\"hostUs\":{host_us}}}", take.0)
                 }
+                Response::Marked { take, mark } => {
+                    super::marks::marked(ui, take.0, mark);
+                    format!("mark {mark} in take {}", take.0)
+                }
                 Response::Done => "done".into(),
                 Response::Link(Some(l)) => format!("new call link: {l}"),
                 Response::Link(None) => "call secret regenerated".into(),
@@ -292,6 +298,8 @@ pub(super) fn pump_rpc(ui: Ui) {
                         ui.room.set(None);
                         ui.disk.set(Vec::new());
                         ui.takes.set(None);
+                        ui.marks.set(BTreeMap::new());
+                        ui.new_mark.set(None);
                     } else if let Ok(id) = rpc.send(Request::GetRoom) {
                         e.producer_requests.push((id, false));
                     }
@@ -362,6 +370,8 @@ pub(super) fn pump_rpc(ui: Ui) {
                         ui.transcript_drafts.set(Vec::new());
                         ui.chat.set(Vec::new());
                         ui.chat_unread.set(0);
+                        ui.marks.set(BTreeMap::new());
+                        ui.new_mark.set(None);
                         ui.chat_toast.set(None);
                         info!(call = %scope, device = %ctx.device, room = %c.room, "in call {}", c.call);
                         e.ctx.call = scope;
@@ -422,6 +432,9 @@ pub(super) fn pump_rpc(ui: Ui) {
                         std::time::Duration::ZERO,
                     );
                 }
+                Event::Marks { take, marks } => ui.marks.update(|m| {
+                    m.insert(take.0, marks);
+                }),
                 Event::TranscriptOn(on) => ui.transcript_on.set(on),
                 Event::Chat(lines) => {
                     info!(call = %ctx.call, lines = lines.len(), "chat lines");
