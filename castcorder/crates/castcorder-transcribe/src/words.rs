@@ -1,0 +1,287 @@
+//! Every word of a recording with its time, for editing after the call.
+
+use std::path::Path;
+
+use castcorder_port_transcribe::SAMPLE_RATE;
+use whisper_rs::{DtwMode, DtwModelPreset, DtwParameters, WhisperContextParameters};
+
+use crate::{Device, QUIET_RMS, Whisper, engine, is_marker};
+
+/// A word and roughly where it is, timed from the start of the audio given.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    /// Start, in milliseconds. A pause before a word can count as part of it
+    /// or of the word before.
+    pub start_ms: u64,
+    /// End, in milliseconds (at or after `start_ms`).
+    pub end_ms: u64,
+    /// The word with its punctuation, trimmed; never empty.
+    pub text: String,
+    /// How sure the model is, 0 to 1: that of its least sure part.
+    pub probability: f32,
+}
+
+/// The longest piece given to the model at once. Its window is 30 s; a little
+/// less keeps a word at the end from being cut short.
+const LONGEST_PIECE: usize = 28 * SAMPLE_RATE as usize;
+/// A piece ends at the quietest moment of at most this much of its end.
+const CUT_WITHIN: usize = 10 * SAMPLE_RATE as usize;
+/// How long a moment is when looking for the quietest one.
+const MOMENT: usize = SAMPLE_RATE as usize / 10;
+
+impl Whisper {
+    /// Load the ggml model at `path` so that [`Whisper::words`] works. This
+    /// takes more memory than [`Whisper::load`]. The model must be one of
+    /// OpenAI's, under whisper.cpp's name for it ("ggml-base.en.bin",
+    /// "ggml-large-v3-turbo-q5_0.bin"): the name says which parts of it follow
+    /// the audio.
+    pub fn load_for_words(path: &Path, device: Device) -> Result<Self, String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let model_preset =
+            preset(&name).ok_or_else(|| format!("no word times are known for the model {name}"))?;
+        let mut params = WhisperContextParameters::default();
+        params.dtw_parameters(DtwParameters {
+            mode: DtwMode::ModelPreset { model_preset },
+            ..DtwParameters::default()
+        });
+        Self::load_with(path, device, params)
+    }
+
+    /// Every word of `pcm` (mono, [`SAMPLE_RATE`], full scale at +-1.0), which
+    /// can be hours long. The model imitates the style of `prompt`: it leaves
+    /// out most ums unless the prompt has some.
+    ///
+    /// Unlike a call's transcript, this keeps what the model thinks may not be
+    /// speech, so an um alone in a long pause is not lost. Expect some words
+    /// where there are none.
+    ///
+    /// `progress` is told how much of `pcm` is done, 0 to 1.
+    pub fn words(
+        &mut self,
+        pcm: &[f32],
+        prompt: &str,
+        mut progress: impl FnMut(f32),
+    ) -> Result<Vec<Word>, String> {
+        if prompt.contains('\0') {
+            return Err("the prompt has a NUL character".into());
+        }
+        let mut words = Vec::new();
+        let mut start = 0;
+        while start < pcm.len() {
+            let end = start + piece(&pcm[start..]);
+            self.piece_words(&pcm[start..end], prompt, start, &mut words)?;
+            start = end;
+            progress(start as f32 / pcm.len() as f32);
+        }
+        Ok(words)
+    }
+
+    /// The words of one piece, which begins `offset` samples into the whole.
+    fn piece_words(
+        &mut self,
+        pcm: &[f32],
+        prompt: &str,
+        offset: usize,
+        words: &mut Vec<Word>,
+    ) -> Result<(), String> {
+        // One loud moment is enough: a short um hardly shows in the average.
+        if pcm
+            .chunks(MOMENT)
+            .all(|m| mean_square(m) < QUIET_RMS * QUIET_RMS)
+        {
+            return Ok(());
+        }
+        let mut audio = pcm.to_vec();
+        audio.resize(pcm.len().max(SAMPLE_RATE as usize * 11 / 10), 0.0);
+
+        let _one = engine();
+        let mut p = self.params();
+        p.set_initial_prompt(prompt);
+        let (state, context) = self.inner.as_mut().ok_or("the model is closed")?;
+        state
+            .full(p, &audio)
+            .map_err(|e| format!("transcription failed: {e}"))?;
+
+        // Times are in 10 ms steps.
+        let ms = |at: i64| at.max(0) as u64 * 10;
+        let offset = offset as u64 * 1000 / u64::from(SAMPLE_RATE);
+        let length = pcm.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
+        let mut heard = 0;
+        for segment in state.as_iter() {
+            let text = segment
+                .to_str_lossy()
+                .map_err(|e| format!("bad segment text: {e}"))?;
+            let mut parts = Vec::new();
+            heard = heard.max(ms(segment.start_timestamp()));
+            for i in 0..segment.n_tokens() {
+                let Some(token) = segment.get_token(i) else {
+                    continue;
+                };
+                if token.token_id() >= context.token_eot() {
+                    continue;
+                }
+                // Despite its name in whisper.cpp, this is when the audio moves
+                // on from the token: its end.
+                let end = ms(token.token_data().t_dtw).clamp(heard, length.max(heard));
+                parts.push(Part {
+                    bytes: token
+                        .to_bytes()
+                        .map_err(|e| format!("bad token text: {e}"))?
+                        .to_vec(),
+                    start_ms: offset + heard,
+                    end_ms: offset + end,
+                    probability: token.token_probability(),
+                });
+                heard = end;
+            }
+            if !is_marker(&text) {
+                words.extend(join(parts));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Part of a word, as the model writes them. Letters outside ASCII can be split
+/// between two.
+struct Part {
+    bytes: Vec<u8>,
+    start_ms: u64,
+    end_ms: u64,
+    probability: f32,
+}
+
+/// Puts parts together into words. A part that starts with a space starts a
+/// word.
+fn join(parts: Vec<Part>) -> Vec<Word> {
+    let mut groups: Vec<Part> = Vec::new();
+    for part in parts {
+        match groups.last_mut() {
+            Some(word) if !part.bytes.starts_with(b" ") => {
+                word.bytes.extend(part.bytes);
+                word.end_ms = part.end_ms;
+                word.probability = word.probability.min(part.probability);
+            }
+            _ => groups.push(part),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|word| Word {
+            start_ms: word.start_ms,
+            end_ms: word.end_ms,
+            text: String::from_utf8_lossy(&word.bytes).trim().to_string(),
+            probability: word.probability,
+        })
+        .filter(|word| !word.text.is_empty())
+        .collect()
+}
+
+/// How much of `pcm` to give the model next: all of it if it fits, else up to
+/// the quietest moment near the end of what does.
+fn piece(pcm: &[f32]) -> usize {
+    if pcm.len() <= LONGEST_PIECE {
+        return pcm.len();
+    }
+    let from = LONGEST_PIECE - CUT_WITHIN;
+    let quietest = pcm[from..LONGEST_PIECE]
+        .as_chunks::<MOMENT>()
+        .0
+        .iter()
+        .map(|m| mean_square(m))
+        .enumerate()
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map_or(0, |(i, _)| i);
+    from + quietest * MOMENT + MOMENT / 2
+}
+
+fn mean_square(pcm: &[f32]) -> f32 {
+    pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len().max(1) as f32
+}
+
+/// Which model a file holds, going by whisper.cpp's names.
+fn preset(file: &str) -> Option<DtwModelPreset> {
+    let name = file.strip_prefix("ggml-")?.strip_suffix(".bin")?;
+    // The ones that begin like another come first.
+    [
+        ("tiny.en", DtwModelPreset::TinyEn),
+        ("tiny", DtwModelPreset::Tiny),
+        ("base.en", DtwModelPreset::BaseEn),
+        ("base", DtwModelPreset::Base),
+        ("small.en", DtwModelPreset::SmallEn),
+        ("small", DtwModelPreset::Small),
+        ("medium.en", DtwModelPreset::MediumEn),
+        ("medium", DtwModelPreset::Medium),
+        ("large-v1", DtwModelPreset::LargeV1),
+        ("large-v2", DtwModelPreset::LargeV2),
+        ("large-v3-turbo", DtwModelPreset::LargeV3Turbo),
+        ("large-v3", DtwModelPreset::LargeV3),
+    ]
+    .into_iter()
+    .find(|(model, _)| {
+        name.strip_prefix(model)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("-q"))
+    })
+    .map(|(_, preset)| preset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(bytes: &[u8], start_ms: u64, end_ms: u64, probability: f32) -> Part {
+        Part {
+            bytes: bytes.to_vec(),
+            start_ms,
+            end_ms,
+            probability,
+        }
+    }
+
+    #[test]
+    fn parts_become_words_with_the_time_of_all_of_them() {
+        let words = join(vec![
+            part(b" Um", 0, 300, 0.9),
+            part(b",", 300, 310, 0.5),
+            part(b" caf", 900, 1100, 0.8),
+            // One letter in two parts.
+            part(b"\xc3", 1100, 1150, 0.9),
+            part(b"\xa9", 1150, 1200, 0.9),
+            part(b" ", 1200, 1210, 0.9),
+        ]);
+        let shown: Vec<_> = words
+            .iter()
+            .map(|w| (w.text.as_str(), w.start_ms, w.end_ms, w.probability))
+            .collect();
+        assert_eq!(shown, [("Um,", 0, 310, 0.5), ("caf\u{e9}", 900, 1200, 0.8)]);
+    }
+
+    #[test]
+    fn a_long_recording_is_split_at_its_quietest_moments() {
+        let second = SAMPLE_RATE as usize;
+        let mut pcm = vec![0.1; 60 * second];
+        pcm[22 * second..22 * second + second / 2].fill(0.0);
+        let first = piece(&pcm);
+        assert!((22 * second..22 * second + second / 2).contains(&first));
+        assert!(piece(&pcm[first..]) <= LONGEST_PIECE);
+        assert_eq!(piece(&pcm[..LONGEST_PIECE]), LONGEST_PIECE);
+    }
+
+    #[test]
+    fn models_are_known_by_their_names() {
+        let is = |name: &str| preset(name).map(|p| format!("{p:?}"));
+        assert_eq!(is("ggml-base.en.bin").as_deref(), Some("BaseEn"));
+        assert_eq!(is("ggml-small.en-q5_1.bin").as_deref(), Some("SmallEn"));
+        assert_eq!(
+            is("ggml-large-v3-turbo.bin").as_deref(),
+            Some("LargeV3Turbo")
+        );
+        assert_eq!(
+            is("ggml-large-v3-turbo-q5_0.bin").as_deref(),
+            Some("LargeV3Turbo")
+        );
+        assert_eq!(is("ggml-large-v3-q5_0.bin").as_deref(), Some("LargeV3"));
+        assert_eq!(is("ggml-large-v9.bin"), None);
+        assert_eq!(is("my-model.bin"), None);
+    }
+}

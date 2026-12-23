@@ -10,8 +10,15 @@
 //! rates as probably not speech, and markers such as "[BLANK_AUDIO]" or
 //! "(music)".
 //!
+//! For an editor rather than a call, [`Whisper::load_for_words`] and
+//! [`Whisper::words`] give every word of a recording with its time.
+//!
 //! The contract suite runs against it in `tests/contract.rs` when
 //! `CASTCORDER_WHISPER_MODEL` names a model.
+
+mod words;
+
+pub use words::Word;
 
 use std::path::Path;
 
@@ -137,9 +144,16 @@ impl Drop for Whisper {
 impl Whisper {
     /// Load the ggml model at `path`.
     pub fn load(path: &Path, device: Device) -> Result<Self, String> {
+        Self::load_with(path, device, WhisperContextParameters::default())
+    }
+
+    fn load_with(
+        path: &Path,
+        device: Device,
+        mut params: WhisperContextParameters,
+    ) -> Result<Self, String> {
         let _one = engine();
         whisper_rs::install_logging_hooks();
-        let mut params = WhisperContextParameters::default();
         params.use_gpu(device == Device::Auto && cfg!(any(feature = "vulkan", feature = "metal")));
         let path_str = path
             .to_str()
@@ -202,21 +216,8 @@ impl Transcriber for Whisper {
 }
 
 impl Whisper {
-    /// [`Transcriber::transcribe`], with [`ENGINE`] already held.
-    fn run(&mut self, pcm: &[f32]) -> Result<Vec<Segment>, String> {
-        let rms = (pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len().max(1) as f32).sqrt();
-        if pcm.is_empty() || rms < QUIET_RMS {
-            return Ok(Vec::new());
-        }
-        // whisper.cpp wants at least a second; pad short utterances.
-        let mut padded;
-        let audio = if pcm.len() < SAMPLE_RATE as usize + SAMPLE_RATE as usize / 10 {
-            padded = pcm.to_vec();
-            padded.resize(SAMPLE_RATE as usize * 11 / 10, 0.0);
-            &padded[..]
-        } else {
-            pcm
-        };
+    /// How every decode runs; see the crate docs.
+    fn params(&self) -> FullParams<'static, 'static> {
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         p.set_n_threads(self.threads);
         p.set_language(Some("en"));
@@ -238,6 +239,25 @@ impl Whisper {
         p.set_print_realtime(false);
         p.set_print_special(false);
         p.set_print_timestamps(false);
+        p
+    }
+
+    /// [`Transcriber::transcribe`], with [`ENGINE`] already held.
+    fn run(&mut self, pcm: &[f32]) -> Result<Vec<Segment>, String> {
+        let rms = (pcm.iter().map(|s| s * s).sum::<f32>() / pcm.len().max(1) as f32).sqrt();
+        if pcm.is_empty() || rms < QUIET_RMS {
+            return Ok(Vec::new());
+        }
+        // whisper.cpp wants at least a second; pad short utterances.
+        let mut padded;
+        let audio = if pcm.len() < SAMPLE_RATE as usize + SAMPLE_RATE as usize / 10 {
+            padded = pcm.to_vec();
+            padded.resize(SAMPLE_RATE as usize * 11 / 10, 0.0);
+            &padded[..]
+        } else {
+            pcm
+        };
+        let p = self.params();
         // The encoder always runs its whole 30 s window (no `set_audio_ctx`):
         // the model was trained on nothing else, and a shorter one makes it loop
         // and miss words.
