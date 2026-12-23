@@ -86,11 +86,11 @@ pub fn find_ums(speakers: &[Speaker], style: &JoinStyle, hearing: &Hearing, rate
     let mut found = Found::default();
     let mut candidates = Vec::new();
     for (who, speaker) in speakers.iter().enumerate() {
-        let others: Vec<Span> = heard
+        let others: Vec<&Heard> = heard
             .iter()
             .enumerate()
             .filter(|(other, _)| *other != who)
-            .flat_map(|(_, heard)| heard.whole.iter().copied())
+            .map(|(_, heard)| heard)
             .collect();
         for (index, word) in speaker.words.iter().enumerate() {
             if !is_um(&word.text) {
@@ -137,8 +137,8 @@ pub fn find_ums(speakers: &[Speaker], style: &JoinStyle, hearing: &Hearing, rate
 }
 
 /// A cut takes time from everyone, so what anyone else says bounds the pause like a word does.
-fn make_way(mut around: Surroundings, others: &[Span]) -> Result<Surroundings, Reason> {
-    for voice in others {
+fn make_way(mut around: Surroundings, others: &[&Heard]) -> Result<Surroundings, Reason> {
+    for voice in others.iter().flat_map(|other| &other.voice) {
         if voice.overlaps(around.um) {
             return Err(Reason::SomeoneElse);
         }
@@ -148,6 +148,8 @@ fn make_way(mut around: Surroundings, others: &[Span]) -> Result<Surroundings, R
             around.next_word_start = around.next_word_start.min(voice.start);
         }
     }
+    let edges = others.iter().flat_map(|other| &other.edges).copied();
+    around.breaths.extend(edges);
     Ok(around)
 }
 
@@ -179,8 +181,8 @@ fn cleanliness(quiet: f64) -> f32 {
 struct Heard {
     /// Words at the level of speech.
     voice: Vec<Span>,
-    /// The same words, each with the softer sound that runs into or out of it.
-    whole: Vec<Span>,
+    /// Softer sounds that run into or out of a word.
+    edges: Vec<Span>,
     /// Softer sounds that stand apart.
     breaths: Vec<Span>,
     /// The longest softer sound that can be the end of an um rather than a breath.
@@ -205,23 +207,17 @@ impl Heard {
             samples(hearing.bridge),
             samples(hearing.shortest_voice),
         );
-        let mut whole = voice.clone();
+        let mut edges = Vec::new();
         let mut breaths = Vec::new();
         if breath_level < voice_level {
             for sound in levels.above(breath_level, levels.step(), 0) {
                 for soft in outside(sound, &voice) {
-                    let before = voice.binary_search_by_key(&soft.start, |w| w.end);
-                    let after = voice.binary_search_by_key(&soft.end, |w| w.start);
-                    if let Ok(before) = before {
-                        whole[before].end = soft.end;
-                    }
-                    if let Ok(after) = after {
-                        whole[after].start = soft.start;
-                    }
-                    if before.is_err()
-                        && after.is_err()
-                        && soft.len() >= samples(hearing.shortest_breath)
+                    if voice
+                        .iter()
+                        .any(|w| w.end == soft.start || w.start == soft.end)
                     {
+                        edges.push(soft);
+                    } else if soft.len() >= samples(hearing.shortest_breath) {
                         breaths.push(soft);
                     }
                 }
@@ -229,7 +225,7 @@ impl Heard {
         }
         Self {
             voice,
-            whole,
+            edges,
             breaths,
             longest_tail: samples(hearing.longest_tail),
         }
@@ -237,29 +233,33 @@ impl Heard {
 
     fn surroundings(&self, words: &[Word], um: usize) -> Result<Surroundings, Reason> {
         let own = self.sound_of(&words[um]).ok_or(Reason::NotHeard)?;
-        let (um_voice, um_whole) = (self.voice[own], self.whole[own]);
+        let um_voice = self.voice[own];
         let shared = words.iter().enumerate().any(|(i, word)| {
             i != um && word.at.overlaps(um_voice) && self.sound_of(word) == Some(own)
         });
         if shared {
             return Err(Reason::JoinedToWord);
         }
-        // Sound that runs into the words on either side is kept with them. What runs out of the um
-        // goes with it, so a fade may cross it, unless it is long enough to be a breath.
-        let next_word_start = self.whole.get(own + 1).ok_or(Reason::LastSound)?.start;
-        let previous_word_end = own.checked_sub(1).map_or(0, |i| self.whole[i].end);
-        let edges = [
-            Span::new(um_whole.start, um_voice.start),
-            Span::new(um_voice.end, um_whole.end),
-        ];
-        let room = previous_word_end..next_word_start;
+        let next_word_start = self.voice.get(own + 1).ok_or(Reason::LastSound)?.start;
+        let previous_word_end = own.checked_sub(1).map_or(0, |i| self.voice[i].end);
+        // The faint ends of the words on either side are kept with them, like a breath, so no fade
+        // may cross them. They do not make the pause any shorter: how long it sounds depends on
+        // the words. What runs out of the um goes with it, so a fade may cross that, unless it
+        // reaches a word or is long enough to be a breath.
+        let is_tail = |e: &Span| {
+            let runs_out = e.start == um_voice.end && e.end != next_word_start;
+            let runs_in = e.end == um_voice.start && e.start != previous_word_end;
+            (runs_out || runs_in) && e.len() <= self.longest_tail
+        };
+        let room = Span::new(previous_word_end, next_word_start);
         Ok(Surroundings {
             previous_word_end,
             um: um_voice,
             next_word_start,
-            breaths: (self.breaths.iter().copied())
-                .filter(|b| room.contains(&b.start))
-                .chain(edges.into_iter().filter(|e| e.len() > self.longest_tail))
+            breaths: (self.breaths.iter())
+                .chain(self.edges.iter().filter(|e| !is_tail(e)))
+                .copied()
+                .filter(|b| b.overlaps(room))
                 .collect(),
         })
     }

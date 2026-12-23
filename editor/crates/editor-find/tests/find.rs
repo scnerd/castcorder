@@ -163,6 +163,17 @@ fn j2_a_breath_that_runs_into_a_word_is_kept_with_it() {
 }
 
 #[test]
+fn the_faint_end_of_a_word_limits_where_a_fade_goes_but_not_its_length() {
+    let plain = find(&[speaker("Ann", 1.0, 10.0, &UM)])[0].clone();
+    let faint = [UM[0], ("~", 2.0, 2.2), UM[1], ("~", 4.3, 4.4), UM[2]];
+    let faint = find(&[speaker("Ann", 1.0, 10.0, &faint)])[0].clone();
+    assert!((faint.cut.fade - plain.cut.fade).abs() <= at(0.02));
+    assert!((faint.cleanliness - plain.cleanliness).abs() < 0.02);
+    assert!(faint.cut.outgoing().start >= at(2.19));
+    assert!(faint.cut.incoming().end <= at(4.31));
+}
+
+#[test]
 fn j2_an_um_may_fade_under_the_join_but_a_breath_after_it_may_not() {
     // The um is over at 3.4 and the next word starts at 3.7. A fade of 0.15 s or more only fits
     // if it may cross the end of the um.
@@ -172,6 +183,10 @@ fn j2_an_um_may_fade_under_the_join_but_a_breath_after_it_may_not() {
     let breath = [UM[0], UM[1], ("~", 3.4, 3.8), UM[2]];
     let cut = find(&[speaker("Ann", 1.0, 10.0, &breath)])[0].cut;
     assert!(cut.incoming().start >= at(3.78));
+    // Nor is it just the um fading if it runs on into the next word.
+    let runs_on = [UM[0], UM[1], ("~", 3.4, 3.58), ("yes", 3.58, 5.0)];
+    let runs_on = speaker("Ann", 1.0, 10.0, &runs_on);
+    assert_eq!(dropped(&[runs_on]), [Reason::Breath]);
     let tight = [UM[0], UM[1], ("~", 3.4, 3.8), ("yes", 3.9, 5.0)];
     assert_eq!(
         dropped(&[speaker("Ann", 1.0, 10.0, &tight)]),
@@ -193,6 +208,10 @@ fn someone_else_in_the_pause_is_never_cut_into() {
     let bob = speaker("Bob", 1.0, 10.0, &[("right", 2.2, 2.5), ("ok", 4.0, 4.2)]);
     let cut = find(&[speaker("Ann", 1.0, 10.0, &UM), bob])[0].cut;
     assert!(cut.reach().start >= at(2.5) && cut.reach().end <= at(4.0));
+    // Nor is the faint start of what they say.
+    let bob = speaker("Bob", 1.0, 10.0, &[("~", 3.7, 4.0), ("ok", 4.0, 4.2)]);
+    let cut = find(&[speaker("Ann", 1.0, 10.0, &UM), bob])[0].cut;
+    assert!(cut.reach().end <= at(3.71));
 }
 
 #[test]
