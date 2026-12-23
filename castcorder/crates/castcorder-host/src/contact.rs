@@ -1087,7 +1087,7 @@ impl Contacts {
     /// the background; [`View::adding`] follows it.
     pub fn add(&self, code: &str, rendezvous: Option<String>) -> Result<(), String> {
         let parsed = ContactCode::parse(code)
-            .map_err(|_| "that is not a contact code: ask for a new one".to_string())?;
+            .map_err(|_| "That is not a contact link. Ask them for a new one.".to_string())?;
         if parsed.host == self.host.id() {
             return Err("that code is from this app: send it to the other person".into());
         }

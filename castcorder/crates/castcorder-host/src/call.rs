@@ -1708,7 +1708,9 @@ impl<C: Clock + Clone> Call<C> {
             let missing: Vec<String> = expected
                 .missing(&entries)
                 .into_iter()
-                .filter(|m| !connected.contains(&m.device))
+                // While the take records, who dropped out is said as such,
+                // and may well be back before it stops.
+                .filter(|m| recording_take != Some(take) && !connected.contains(&m.device))
                 .map(|m| m.name)
                 .collect();
             let recording: &[String] = if recording_take == Some(take) {

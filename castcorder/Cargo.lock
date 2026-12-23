@@ -872,6 +872,7 @@ dependencies = [
  "castcorder-transfer",
  "castcorder-transport",
  "ctrlc",
+ "gethostname",
  "getrandom 0.4.4",
  "if-addrs 0.16.0",
  "mdns-sd",

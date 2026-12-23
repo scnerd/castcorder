@@ -143,7 +143,7 @@ pub(super) fn connect(ui: Ui, epoch: u32) {
         line.set(if attempt == 0 {
             "connecting".into()
         } else {
-            format!("reconnecting... (attempt {attempt})")
+            crate::connecting::line(attempt, None, with_engine(|e| e.host_off))
         });
     }
     spawn_local(async move {
@@ -838,9 +838,7 @@ fn connect_channels(
         let (ctx, attempts) = with_engine(|e| (e.ctx.clone(), e.attempts));
         info!(call = %ctx.call, device = %ctx.device, state = %state, "connection state");
         status_line(ui).set(match state.as_str() {
-            "new" | "connecting" if attempts > 0 => {
-                format!("reconnecting... (attempt {attempts})")
-            }
+            "new" | "connecting" if attempts > 0 => crate::connecting::line(attempts, None, false),
             "disconnected" => "disconnected (waiting for the host)".into(),
             _ => state.clone(),
         });

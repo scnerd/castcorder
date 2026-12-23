@@ -25,6 +25,9 @@ moves them under the new version (docs/release.md).
 - Producers are told when someone drops out of the call during a take, and the count at the top
   says so too ("2 of 2 recording, 1 gone").
 
+- When a take ended while someone was disconnected, for one because the host restarted, they
+  are told so when they are back, instead of talking on as if it still recorded.
+
 - Someone who drops out of the call during a take and does not come back is listed as
   missing, in the call, after leaving it and on the rooms page. Before, their recording was
   never mentioned and the take looked complete.
@@ -43,6 +46,16 @@ moves them under the new version (docs/release.md).
 - When a late recording arrives, the aligned tracks already in the folder keep their timing
   and are left as they are, so editing can start before everyone's is in. Before, a late track
   that had started earliest moved the start of the take and rewrote all of them.
+- A guest who joins before the host has started Castcorder reads that the host isn't online yet
+  and that they will join by themselves, instead of a count of attempts. The host's rooms page
+  says when guests can't join by link because it is not online.
+- Contacts: what became of a link you made or pasted is said in the Add contact panel, not
+  behind it; Enter adds a pasted link, and a wrong one stays there to be corrected. After
+  inviting someone to a room there is a Join button beside it.
+- On macOS and Linux a computer goes by its own name to contacts, instead of "This computer".
+- A guest no longer reads "Take saved" for a moment before their recording is even sent.
+- Aligned tracks end a second after the take was stopped, so they are all of one length
+  whichever arrived first.
 - Recordings from someone who is not connected say "device offline" instead of "waiting to
   send".
 - Takes of an earlier call are aligned as each recording arrives, as in the open call, instead

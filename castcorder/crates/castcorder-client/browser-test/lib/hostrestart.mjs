@@ -107,4 +107,23 @@ export async function hostRestartChecks() {
   await waitFor(async () => !(await opfsNames(G)).some((f) => f.startsWith('take0002')), 'G\x27s take left its storage', 30000);
   check(callDirs(LIB, 'restart-show').length === 1, 'the take went into the call it was recorded in, not a new one');
   check(true, 'a guest\x27s take recorded before a host restart syncs to the restarted host');
+
+  // The host dies while a take records (walkthrough, 2026-12-23): everyone
+  // is back by themselves, and told that nothing records any more.
+  await P.goto(pUrl);
+  await G.goto(gUrl);
+  await rejoin();
+  await P.click('#take-start');
+  await waitFor(async () => (await text(P, '#track-rollup').catch(() => '')) === '2 of 2 recording', 'take 3 records', 20000);
+  await sleep(1500);
+  await new Promise((resolve) => { host.once('exit', resolve); host.kill('SIGKILL'); });
+  ({ p: host } = await start());
+  const ended = async (p) => (await p.locator('#take-ended').innerText({ timeout: 500 }).catch(() => ''));
+  const said = await waitFor(async () => (await ended(P)) && (await ended(G)), 'both are told the take ended', 60000).catch(() => false);
+  check(said && /Take 3 ended/.test(await ended(P)) && /Press Start take/.test(await ended(P)) && !/Start take/.test(await ended(G)),
+    'a host restart mid-take is said to everyone: ' + (await ended(P)));
+  await waitFor(async () => synced('take03'), 'what was recorded of take 3 arrives', 60000);
+  await P.click('#take-start');
+  await waitFor(async () => !(await ended(P)) && !(await ended(G)), 'the next take clears it', 15000);
+  await P.click('#take-stop');
 }

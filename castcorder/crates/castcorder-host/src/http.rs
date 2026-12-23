@@ -1285,6 +1285,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     "lan": app.lan_links,
                     // The reachability self-check (castcorder-host `reach`).
                     "reachable": app.call_links.health.lock().map(|h| h.reachable.clone()).unwrap_or_default(),
+                    "registered": app.call_links.health.lock().map(|h| h.connected).unwrap_or_default(),
                     "library": std::path::absolute(&app.library)
                         .unwrap_or_else(|_| app.library.clone())
                         .display()

@@ -105,6 +105,9 @@ struct HomeData {
     /// The host's reachability self-check: "yes", "no", or empty (unknown).
     #[serde(default)]
     reachable: String,
+    /// Registered with the rendezvous now (an older host does not say).
+    #[serde(default)]
+    registered: Option<bool>,
 }
 
 /// One `/rooms` or `/folder/open` request; the answer's text, or the host's
@@ -610,6 +613,8 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
         if d.reachable == "no" {
             // The self-check found the rendezvous does not deliver to it.
             "Others can't reach this computer right now"
+        } else if d.registered == Some(false) && d.rooms.iter().any(|r| r.link.is_some()) {
+            "Not online: guests can't join by link yet"
         } else if d.rooms.iter().any(|r| r.link.is_some()) {
             "Reachable from anywhere"
         } else {

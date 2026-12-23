@@ -716,7 +716,10 @@ fn a_late_track_leaves_the_aligned_ones_as_they_are() {
     write_text(
         &dir,
         "times.jsonl",
-        &format!("{{\"started\":{{\"host_us\":{H}}}}}\n"),
+        &format!(
+            "{{\"started\":{{\"host_us\":{H}}}}}\n{{\"stopped\":{{\"host_us\":{}}}}}\n",
+            H + 90_000_000
+        ),
     );
     let cfg = AlignConfig {
         min_drift_span_us: 10_000_000,
@@ -745,6 +748,15 @@ fn a_late_track_leaves_the_aligned_ones_as_they_are() {
     let second = align_take(&dir, &cfg).unwrap();
     assert_eq!(second.tracks.len(), 3, "{second:?}");
     assert_eq!(second.start_host_us, H, "the timeline in use stays");
+    assert_eq!(
+        second.frames,
+        91 * u64::from(RATE),
+        "to a second past the stop"
+    );
+    assert!(
+        second.tracks.iter().all(|t| t.frames == second.frames),
+        "one length whoever came first"
+    );
     assert!(names.map(stamp) == before, "not written again");
     let b = &second.tracks[1];
     assert!((b.offset_s + 2.1).abs() < 1e-5, "{}", b.offset_s);

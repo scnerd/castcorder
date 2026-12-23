@@ -229,6 +229,11 @@ struct Engine {
     last_rx: f64,
     /// Failed connection attempts in a row, and the pending retry timeout.
     attempts: u32,
+    /// The last one failed because the host is not online.
+    host_off: bool,
+    /// The connection was lost while a take recorded here, and the host has
+    /// not said since how the take stands.
+    lost_mid_take: bool,
     retry: Option<i32>,
     /// The Screen Wake Lock sentinel while one is held.
     wake: Option<JsValue>,
@@ -483,6 +488,9 @@ struct Ui {
     room_title: RwSignal<String>,
     /// The host's take status, as text ("idle", "recording take N").
     take: RwSignal<String>,
+    /// The take that ended while this page had no connection to the host
+    /// (it restarted, or somebody stopped it), until the next one starts.
+    ended_unseen: RwSignal<Option<u32>>,
     /// How much room each device has for recording (producers only).
     disk: RwSignal<Vec<castcorder_protocol::DeviceDisk>>,
     /// Each participant's recording as the host shares it: everyone's for a

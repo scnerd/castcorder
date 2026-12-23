@@ -372,6 +372,21 @@ pub(super) struct ContactItem {
     pub(super) last_seen_ms: Option<u64>,
 }
 
+/// "Online on DESK", "Online on DESK, LAPTOP"; just "Online" for a device
+/// with no name of its own ("This computer" is somebody else's).
+fn online_line(devices: &[String]) -> String {
+    let named: Vec<&str> = devices
+        .iter()
+        .map(String::as_str)
+        .filter(|d| *d != "This computer")
+        .collect();
+    if named.is_empty() {
+        "Online".into()
+    } else {
+        format!("Online on {}", named.join(", "))
+    }
+}
+
 impl ContactItem {
     /// How the home names them: the nickname, else the name they gave.
     pub(super) fn label(&self) -> String {
@@ -387,7 +402,7 @@ impl ContactItem {
     /// last seen, or nothing when not known.
     pub(super) fn presence(&self, now_ms: f64) -> String {
         if !self.online.is_empty() {
-            return format!("Online on {}", self.online.join(", "));
+            return online_line(&self.online);
         }
         match self.last_seen_ms {
             Some(at) => {
@@ -723,14 +738,25 @@ pub(super) fn ContactsCard(
             }
         })
     };
-    let add = move |_| {
+    let add = move |ev: web_sys::SubmitEvent| {
+        ev.prevent_default();
         let c = code.get_untracked();
-        code.set(String::new());
-        post(
-            "/contacts/add",
-            serde_json::json!({ "code": c }),
-            "Adding...",
-        )
+        if c.trim().is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let body = serde_json::json!({ "code": c }).to_string();
+            match person_request("/contacts/add", Some(body)).await {
+                // "Adding..." and how it ended come from the host.
+                Ok(_) => {
+                    code.set(String::new());
+                    message.set(String::new());
+                }
+                // What was pasted stays, to be corrected.
+                Err(e) => flash(message, e),
+            }
+            refresh();
+        })
     };
     // Ask the contact's installs which rooms they share, over contact links.
     let ask_shared = move |person: String| {
@@ -804,6 +830,19 @@ pub(super) fn ContactsCard(
                 .count()
         })
     };
+    // How the link pasted last is doing, from the host.
+    let adding = move || match data.get().adding {
+        Some(j) if j.state == "waiting" => "Adding...".to_string(),
+        Some(j) if j.state == "added" => {
+            format!("Added {} as a contact.", j.detail.unwrap_or_default())
+        }
+        Some(j) => format!("Not added: {}", j.detail.unwrap_or_default()),
+        None => String::new(),
+    };
+    let said = move || {
+        let m = message.get();
+        if m.is_empty() { adding() } else { m }
+    };
     view! {
         <section id="contacts" class="contacts-page">
             <header class="contacts-head">
@@ -865,28 +904,25 @@ pub(super) fn ContactsCard(
                                 </For>
                             </ul>
                         </Show>
+                        // Here, not under the panel, which covers the page's line.
+                        <span class="small add-contact-said" role="status" hidden=move || said().is_empty()>{said}</span>
                         <span class="or-rule small muted">"or"</span>
                         <label class="field" for="contact-code-input">"Paste a link someone sent you"</label>
-                        <div class="row">
+                        <form class="row" on:submit=add>
                             <input id="contact-code-input" placeholder="Castcorder contact link" prop:value=move || code.get()
                                 on:input=move |ev| code.set(event_target_value(&ev)) />
-                            <button id="use-contact-code" class="btn" disabled=move || code.get().trim().is_empty() on:click=add>"Add"</button>
-                        </div>
+                            <button id="use-contact-code" class="btn" type="submit" disabled=move || code.get().trim().is_empty()>"Add"</button>
+                        </form>
                     </div>
                 </div>
             </header>
-            <span id="contacts-message" class="small muted" role="status">{move || message.get()}</span>
-            <span id="contact-adding" class="small muted">{move || match data.get().adding {
-                Some(j) if j.state == "waiting" => "Adding...".to_string(),
-                Some(j) if j.state == "added" => format!("Added {} as a contact", j.detail.unwrap_or_default()),
-                Some(j) => format!("Not added: {}", j.detail.unwrap_or_default()),
-                None => String::new(),
-            }}</span>
+            <span id="contacts-message" class="small muted" role="status" hidden=move || adding_open.get()>{move || message.get()}</span>
+            <span id="contact-adding" class="small muted" hidden=move || adding_open.get()>{adding}</span>
             <div class="contacts-cols">
                 <div class="contacts-lists">
                     <div id="contact-list">
                         <Show when=move || data.with(|v| v.contacts.is_empty())>
-                            <p class="small muted">"No contacts yet. Copy your contact link to send it, or paste one you were sent."</p>
+                            <p class="small muted">"No contacts yet. With Add contact you make a link to send someone, or paste one you were sent."</p>
                         </Show>
                         <Show when=move || data.with(|v| !v.contacts.is_empty())>
                         <Show when=presence_on fallback=move || view! {
@@ -906,9 +942,6 @@ pub(super) fn ContactsCard(
                         </Show>
                         </Show>
                     </div>
-                    <Show when=move || data.with(|v| v.contacts.is_empty())>
-                        <span class="small muted">"No contacts yet. Add one with Add contact."</span>
-                    </Show>
                     <Show when=presence_on>
                         <label class="small muted check">
                             <input id="appear-offline" type="checkbox" role="switch" class="switch" prop:checked=move || data.get().appear_offline
@@ -922,14 +955,7 @@ pub(super) fn ContactsCard(
                         let online = !c.online.is_empty();
                         let label = c.label();
                         let presence = if presence_on() {
-                            if online {
-                                match c.online.len() {
-                                    1 => format!("Online on {}", c.online[0]),
-                                    n => format!("Online on {n} devices: {}", c.online.join(", ")),
-                                }
-                            } else {
-                                c.presence(js_sys::Date::now())
-                            }
+                            c.presence(js_sys::Date::now())
                         } else {
                             String::new()
                         };
@@ -977,14 +1003,19 @@ pub(super) fn ContactsCard(
                                                         None => "",
                                                     };
                                                     let (r1, who) = (room.clone(), person.clone());
+                                                    // They come to the room, not to this person: be there.
+                                                    let join = (!state.is_empty()).then(|| view! {
+                                                        <a class="btn tiny primary join-invited" href=format!("/?room={room}")>"Join"</a>
+                                                    });
                                                     view! {
                                                         <li class="invite-room" data-room=room.clone()>
                                                             <span>{shown}</span>
                                                             <span class="small muted invite-room-state">{state}</span>
                                                             <button class="btn tiny send-invite-room"
-                                                                on:click=move |_| post("/contacts/invite", serde_json::json!({ "person": who.clone(), "room": r1.clone() }), "Invite sent.")>
+                                                                on:click=move |_| post("/contacts/invite", serde_json::json!({ "person": who.clone(), "room": r1.clone() }), "Invite sent. Join the room so they find you there.")>
                                                                 {if state.is_empty() { "Invite" } else { "Invite again" }}
                                                             </button>
+                                                            {join}
                                                         </li>
                                                     }
                                                 }).collect_view().into_any()
@@ -993,12 +1024,14 @@ pub(super) fn ContactsCard(
                                     </ul>
                                 </Show>
                                 <label class="field" for="contact-nickname">"Nickname (only you see it)"</label>
-                                <div class="row">
+                                <form class="row" on:submit=move |ev: web_sys::SubmitEvent| {
+                                    ev.prevent_default();
+                                    post("/contacts/nickname", serde_json::json!({ "person": p2.clone(), "nickname": nick.get_untracked() }), "Saved.")
+                                }>
                                     <input id="contact-nickname" class="contact-nickname" prop:value=move || nick.get()
                                         on:input=move |ev| nick.set(event_target_value(&ev)) />
-                                    <button class="btn tiny save-nickname"
-                                        on:click=move |_| post("/contacts/nickname", serde_json::json!({ "person": p2.clone(), "nickname": nick.get_untracked() }), "Saved.")>"Save"</button>
-                                </div>
+                                    <button class="btn tiny save-nickname" type="submit">"Save"</button>
+                                </form>
                                 <div class="contact-shared-box">
                                     <span class="group-label">"Rooms you share"</span>
                                     <span class="small contact-shared">{move || shared.with(|s| match s {
@@ -1010,7 +1043,7 @@ pub(super) fn ContactsCard(
                                     <button class="btn tiny outline shared-rooms" on:click=move |_| ask_shared(p3.clone())>"Ask again"</button>
                                 </div>
                                 <div class="contact-shared-box">
-                                    <span class="group-label">"Recordings on the way"</span>
+                                    <span class="group-label">"Their recordings"</span>
                                     <span class="small muted">{format!("Files {first} records in your rooms arrive whenever you are both online.")}</span>
                                 </div>
                                 <button class="btn ghost remove-contact"

@@ -86,4 +86,5 @@ pub(super) fn leave(ui: Ui) {
         mid_take: ui.take.with_untracked(|t| t.starts_with("recording")),
     }));
     super::leave(ui);
+    ui.ended_unseen.set(None);
 }

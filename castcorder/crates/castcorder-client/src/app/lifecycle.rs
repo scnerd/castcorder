@@ -173,13 +173,13 @@ pub(super) fn connection_lost(ui: Ui, epoch: u32, reason: &str) {
     disconnect();
     let attempt = with_engine(|e| {
         e.attempts += 1;
+        e.host_off = crate::connecting::host_off(reason);
+        e.lost_mid_take |= e.recording.is_some();
         e.attempts
     });
     let delay = reconnect_delay_ms(attempt);
-    status_line(ui).set(format!(
-        "reconnecting... (attempt {attempt} in {} s)",
-        delay / 1000
-    ));
+    let off = crate::connecting::host_off(reason);
+    status_line(ui).set(crate::connecting::line(attempt, Some(delay / 1000), off));
     ui.participant.set(String::new());
     ui.role.set(Role::default());
     let cb = Closure::once_into_js(move || {
