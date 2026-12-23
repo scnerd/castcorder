@@ -271,6 +271,9 @@ pub struct Incoming {
     /// Where it stands: [`Incoming::RECEIVING`], [`Incoming::QUEUED`],
     /// [`Incoming::HELD`] or [`Incoming::OFFLINE`].
     pub state: &'static str,
+    /// It is an original whose full-quality copy is here: the take can be
+    /// edited without it.
+    pub copy: bool,
 }
 
 impl Incoming {
@@ -335,6 +338,7 @@ pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Inc
                     size: 0,
                     percent: 0,
                     state: Incoming::OFFLINE,
+                    copy: false,
                 });
             }
         }
@@ -346,6 +350,15 @@ pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Inc
             .filter(|u| expected.waits_for(&u.entry.participant))
         {
             let o = &u.entry.offer;
+            // An original comes after its copy: one recording, one line.
+            let copy = castcorder_core::sync::copy_name(o).and_then(|name| {
+                entries
+                    .iter()
+                    .find(|e| e.offer.device == o.device && e.offer.name == name)
+            });
+            if copy.is_some_and(|c| !c.verified) {
+                continue;
+            }
             let key = (o.device.clone(), o.name.clone());
             let (percent, state) = match live.receiving.get(&key) {
                 Some(p) if live.recording => (*p, Incoming::HELD),
@@ -369,6 +382,7 @@ pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Inc
                 size: o.size,
                 percent,
                 state,
+                copy: copy.is_some(),
             });
         }
     }
@@ -943,7 +957,7 @@ impl<C: Clock + Clone> Call<C> {
             }
             live.no_room
                 .extend(p.without_room().map(|o| (o.device.clone(), o.name.clone())));
-            if let Some((e, have, total)) = p.receiving() {
+            if let Some((_, e, have, total)) = p.under_way() {
                 let pct = (have * 100 / total.max(1)).min(99) as u8;
                 live.receiving
                     .insert((e.offer.device.clone(), e.offer.name.clone()), pct);
@@ -1301,6 +1315,40 @@ mod tests {
             held.contains(&(40, Incoming::HELD)) && held.contains(&(0, Incoming::HELD)),
             "{held:?}"
         );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// A guest's recording comes twice, a FLAC copy and then its original: the
+    /// home counted both while neither was here.
+    #[test]
+    fn a_copy_and_its_original_are_one_recording() {
+        let (dir, _) = call_dir("copy");
+        let root = FsStorage::new(dir.parent().unwrap()).unwrap();
+        let mut lib = Library::open(&root, "2026-12-16", SyncConfig::default()).unwrap();
+        let offer = |name: &str, format: &str| TrackOffer {
+            device: "dev-tess".into(),
+            take: TakeId(1),
+            source: SourceId("mic".into()),
+            kind: SourceKind::Audio,
+            name: name.into(),
+            size: 5,
+            root: [7; 32],
+            format: format.into(),
+        };
+        lib.offer("Tess", &offer("t1-original", "wav")).unwrap();
+        lib.offer("Tess", &offer("t1", "flac")).unwrap();
+        let tess = || {
+            let mut l = incoming_in_call(&dir, "2026-12-16", &LiveSync::default());
+            l.retain(|t| t.participant == "Tess");
+            l
+        };
+        let before = tess();
+        assert_eq!(before.len(), 1, "{before:?}");
+        assert!(before[0].file.ends_with(".flac") && !before[0].copy);
+        lib.mark_verified(TakeId(1), "dev-tess", "t1").unwrap();
+        let after = tess();
+        assert_eq!(after.len(), 1, "{after:?}");
+        assert!(after[0].file.ends_with(".wav") && after[0].copy);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

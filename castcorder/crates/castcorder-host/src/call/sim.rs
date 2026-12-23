@@ -367,3 +367,42 @@ fn a_room_says_whether_wavs_stay_else_the_host_default() {
             .is_err()
     );
 }
+
+/// Two guests are in the call for a take and only the first one's microphone
+/// records: the take says that the other was not recorded, and still does once
+/// its folder is read again (it lists nobody from memory).
+#[test]
+fn a_take_says_who_was_there_and_not_recorded() {
+    use castcorder_protocol::{SourceAck, SourceId, SourceKind, SourceState, TrackState};
+    let mut w = World::new(5);
+    let (_a, mut a_rpc, _) = w.join(1);
+    let (_b, _b_rpc, _) = w.join(2);
+    let (take, _) = w
+        .command(|reply| Command::StartTake { reply })
+        .expect("started");
+    let ack = a_rpc
+        .send(Request::SourceAck(SourceAck {
+            take,
+            source: SourceId("mic".into()),
+            kind: SourceKind::Audio,
+            state: SourceState::Recording,
+        }))
+        .unwrap();
+    w.run_until(Duration::from_secs(15), "the ack is answered", |_| {
+        a_rpc.poll().unwrap();
+        a_rpc.take_response(ack).is_some()
+    });
+    w.command(|reply| Command::StopTake { reply })
+        .expect("stopped");
+    let states = |w: &mut World| -> Vec<(String, TrackState)> {
+        let t = w.call.tracks_state().takes.remove(0).tracks;
+        t.into_iter().map(|t| (t.participant, t.state)).collect()
+    };
+    let want = [
+        ("g1".to_string(), TrackState::Pending),
+        ("g2".to_string(), TrackState::NotRecorded),
+    ];
+    assert_eq!(states(&mut w), want);
+    w.call.expected.clear();
+    assert_eq!(states(&mut w), want, "from the take's folder");
+}

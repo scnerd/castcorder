@@ -63,6 +63,8 @@ pub struct Now<'a> {
     /// Who recorded the take, is connected and has not offered a track yet:
     /// the device is still finishing its files.
     pub finishing: &'a [String],
+    /// Who was in the call as the take stopped and was not recorded.
+    pub not_recorded: &'a [String],
     /// (device, offered name) of what this disk has no room for.
     pub no_room: Option<&'a BTreeSet<(String, String)>>,
 }
@@ -71,7 +73,8 @@ pub struct Now<'a> {
 /// whatever of theirs is already in the manifest (a segment finished
 /// mid-take), whoever is missing an `Offline` one, and whoever is finishing
 /// their files a `Pending` one (without it the take would read as saved
-/// before theirs is even on its way). `length_s` is how long
+/// before theirs is even on its way). Whoever was there and not recorded gets a
+/// `NotRecorded` one. `length_s` is how long
 /// the take ran, once it stopped.
 pub fn take_tracks(
     take: TakeId,
@@ -138,6 +141,11 @@ pub fn take_tracks(
         now.finishing
             .iter()
             .map(|w| no_file(w, TrackState::Pending)),
+    );
+    tracks.extend(
+        now.not_recorded
+            .iter()
+            .map(|w| no_file(w, TrackState::NotRecorded)),
     );
     tracks.sort_by(|a, b| {
         (&a.participant, a.file.is_empty(), &a.file).cmp(&(

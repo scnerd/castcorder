@@ -172,6 +172,16 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- A take says who was in the call but not recorded ("Greg not recorded"), for example because their
+  browser could not record. Until now such a take just said "saved".
+
+- The home page says "receiving" with its progress while a guest who reopened the link delivers an
+  older recording; it said "next in line" for the whole transfer. It also counts a recording once,
+  not once for its compressed copy and again for its original.
+
+- A browser guest's recordings are safer until the host has them: the browser is asked not to clear
+  them when its disk runs low.
+
 - When the host's disk is too full for a recording, the take says "no room on the host's disk"
   instead of "saved". The recording waits on its device and arrives by itself once there is room.
 

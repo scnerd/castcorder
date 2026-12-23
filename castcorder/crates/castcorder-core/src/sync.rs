@@ -45,6 +45,14 @@ pub fn is_original(offer: &TrackOffer) -> bool {
     offer.kind == SourceKind::Audio && offer.format == "wav" && offer.name.ends_with(ORIGINAL)
 }
 
+/// The name the FLAC copy of the original `offer` went under ([`ORIGINAL`]);
+/// `None` if it is no original.
+pub fn copy_name(offer: &TrackOffer) -> Option<&str> {
+    is_original(offer)
+        .then(|| offer.name.strip_suffix(ORIGINAL))
+        .flatten()
+}
+
 /// Whether `offer` is of a backup microphone (`mic-2`, ...), which records
 /// beside the main one (`mic`).
 fn is_backup(offer: &TrackOffer) -> bool {

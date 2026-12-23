@@ -427,6 +427,19 @@ fn a_guest_that_left_syncs_over_a_sync_only_connection_beside_another_rooms_call
         matches!(answer(&s, &mut s_rpc, id), Response::TrackAccepted { .. }),
         "her own call's track is accepted"
     );
+    // The home says it is arriving, though its call is not the open one (it
+    // read "next in line" until the track was whole).
+    wait("the home shows it arriving", || {
+        s.borrow_mut().step();
+        let (code, body) = request(host.http_addr(), "GET", "/rooms", "");
+        assert_eq!(code, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        v["rooms"].as_array().unwrap().iter().any(|r| {
+            r["incoming"].as_array().unwrap().iter().any(|t| {
+                t["call"] == call.call.as_str() && t["take"] == 1 && t["state"] == "receiving"
+            })
+        })
+    });
     let mut data_end = End {
         guest: s.clone(),
         data: true,

@@ -44,6 +44,9 @@ struct HomeIncoming {
     /// `receiving`, `queued` (device connected) or `offline`.
     #[serde(default)]
     state: String,
+    /// An original whose full-quality copy is on the host.
+    #[serde(default)]
+    copy: bool,
 }
 
 /// One room, as `GET /rooms` says.
@@ -711,7 +714,8 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                         // or call: obvious on arrival, not only on its room's card.
                         let all: Vec<HomeIncoming> = data.with(|d| d.rooms.iter().flat_map(|r| r.incoming.clone()).collect());
                         let offline = all.iter().filter(|t| crate::incoming::key(&t.state) == "offline").count();
-                        crate::incoming::summary(all.len(), offline).map(|line| view! {
+                        let originals = all.iter().filter(|t| t.copy).count();
+                        crate::incoming::summary(all.len(), offline, originals).map(|line| view! {
                             <div id="still-to-arrive" class="room-card still-to-arrive" role="status" hidden=move || place.get() != Place::Rooms>
                                 <div class="room-head">
                                     <div class="room-title"><h2>{line}</h2></div>
@@ -1072,7 +1076,7 @@ fn room_card(
                             {ask}
                             <ul>
                                 {rows.into_iter().map(|t| {
-                                    let label = crate::incoming::label(&t.state, t.percent, !t.file.is_empty());
+                                    let label = crate::incoming::label(&t.state, t.percent, !t.file.is_empty(), t.copy);
                                     let key = crate::incoming::key(&t.state);
                                     let body = serde_json::json!({ "room": nm.get_value(), "call": t.call.clone(), "take": t.take, "participant": t.participant.clone() });
                                     let stop = (key == "offline").then(|| view! {
@@ -1260,8 +1264,11 @@ fn room_card(
                                     <span class="small call-takes">{takes(c.takes)}</span>
                                     <span class="small muted call-id" title="Its folder in the room's recordings">{c.id.clone()}</span>
                                     {move || {
-                                        let missing = incoming.with(|l| l.iter().filter(|t| t.call == call_id).count());
-                                        crate::incoming::call_state(c.takes, missing, clive).map(|words| view! {
+                                        let (missing, originals) = incoming.with(|l| {
+                                            let here = l.iter().filter(|t| t.call == call_id);
+                                            (here.clone().count(), here.filter(|t| t.copy).count())
+                                        });
+                                        crate::incoming::call_state(c.takes, missing, originals, clive).map(|words| view! {
                                             <span class="chip call-state" class:ok=missing == 0 class:warn={missing > 0}>{words}</span>
                                         })
                                     }}

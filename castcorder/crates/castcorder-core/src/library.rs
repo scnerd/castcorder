@@ -1237,8 +1237,18 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
     /// The open call's track being received now, if any: its manifest entry,
     /// the transfer units already on disk and the units in the whole track.
     pub fn receiving(&self) -> Option<(&ManifestEntry, u64, u64)> {
-        self.current.as_ref().filter(|c| c.call.is_none()).map(|c| {
+        self.under_way()
+            .filter(|(call, ..)| call.is_none())
+            .map(|(_, e, have, total)| (e, have, total))
+    }
+
+    /// The track being received now whichever call it is of: as
+    /// [`receiving`](Self::receiving), and first the key its call was offered
+    /// under (`None`: the open call's).
+    pub fn under_way(&self) -> Option<(Option<&str>, &ManifestEntry, u64, u64)> {
+        self.current.as_ref().map(|c| {
             (
+                c.call.as_deref(),
                 &c.entry,
                 c.receiver.units_have(),
                 c.receiver.geometry().n_units(),
