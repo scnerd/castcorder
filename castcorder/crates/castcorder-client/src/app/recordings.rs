@@ -25,6 +25,7 @@ fn state_key(s: TrackState) -> &'static str {
         TrackState::Receiving { .. } => "receiving",
         TrackState::Verified => "verified",
         TrackState::Aligned => "aligned",
+        TrackState::Offline => "offline",
     }
 }
 
@@ -80,12 +81,11 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
         })
     };
     view! {
-        <h3>"Recordings"</h3>
         <Show when=move || folder().is_some()>
             <p id="recordings-folder-row" class="small">
-                "Saved on this computer in " <code id="recordings-folder">{move || folder().unwrap_or_default()}</code>
-                " " <button id="open-folder" class="btn" on:click=on_open>"Open recordings folder"</button>
-                " " <span id="open-folder-result">{move || result.get()}</span>
+                <span>"Saved on this computer in " <code id="recordings-folder">{move || folder().unwrap_or_default()}</code></span>
+                <button id="open-folder" class="btn" on:click=on_open>"Open recordings folder"</button>
+                <span id="open-folder-result">{move || result.get()}</span>
             </p>
         </Show>
         <Show when=move || state().is_some() && folder().is_none()>
@@ -105,8 +105,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
                         <li class="take" data-take=t.take.0.to_string() data-state=all.key()
                             data-length=t.length_s.map(|s| s.to_string()).unwrap_or_default()>
                             <div class="take-head">
-                                <span class="take-line">{crate::takes::line(&t)}</span>
-                                <span class="chip take-chip" data-state=all.key()>{all.label()}</span>
+                                <span class="take-line" data-state=all.key()>{crate::takes::line(&t)}</span>
                             </div>
                             <ul class="take-people">
                                 {people.into_iter().map(|p| view! {
@@ -126,7 +125,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
                                         <li class="track" data-participant=tr.participant.clone() data-file=tr.file.clone()
                                             data-state=state_key(tr.state)>
                                             {format!("{}: {} - {}", tr.participant,
-                                                if tr.file.is_empty() { "(being recorded)".to_string() } else { tr.file.clone() },
+                                                if !tr.file.is_empty() { tr.file.clone() } else if tr.state == TrackState::Offline { "(nothing sent yet)".to_string() } else { "(being recorded)".to_string() },
                                                 track_state_label(tr.state))}
                                         </li>
                                     }).collect_view()}
@@ -187,9 +186,10 @@ pub(super) fn TakeToast(ui: Ui) -> impl IntoView {
             ))
         }
     };
-    // Gone a few seconds after it says saved.
+    // Gone a few seconds after it says saved, or that the rest waits for
+    // someone who is not here (the banner goes on saying so).
     Effect::new(move |_| {
-        if let Some((n, crate::takes::Saved::Saved)) = state() {
+        if let Some((n, crate::takes::Saved::Saved | crate::takes::Saved::Offline)) = state() {
             set_timeout(
                 move || {
                     if stopped.get_untracked() == Some(n) {
@@ -258,10 +258,11 @@ pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
                 <li data-name=row.0.clone() data-state=delivery_key(row.1)>
                     {
                         let (name, d) = row.clone();
+                        let words = crate::delivery::in_words(&name);
                         move || if held(&name, d) {
-                            format!("{name}: waiting for a direct connection")
+                            format!("{words}: waiting for a direct connection")
                         } else {
-                            format!("{name}: {}", d.label())
+                            format!("{words}: {}", d.label())
                         }
                     }
                 </li>

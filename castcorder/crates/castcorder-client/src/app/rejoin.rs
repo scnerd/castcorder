@@ -57,6 +57,9 @@ pub(super) struct Room {
     /// Its host: the host id of a call link, else the LAN page's origin.
     pub host: String,
     pub room: String,
+    /// The name its host gave it, when last in it (empty: none known).
+    #[serde(default)]
+    pub title: String,
     /// The calls this device was in, oldest first.
     #[serde(default)]
     pub calls: Vec<Call>,
@@ -66,6 +69,42 @@ pub(super) struct Room {
     /// When this device was last in it (ms since the Unix epoch).
     #[serde(default)]
     pub last_ms: u64,
+}
+
+impl Room {
+    /// The name to show for it.
+    pub(super) fn shown(&self) -> &str {
+        if self.title.is_empty() {
+            &self.room
+        } else {
+            &self.title
+        }
+    }
+}
+
+/// The name of the room this page's link opens, if this browser was in it.
+pub(super) fn known_title() -> Option<String> {
+    let link = LINK.with(|l| l.borrow().clone())?;
+    let frag = format!("#{}", link.fragment());
+    load()
+        .iter()
+        .find(|r| r.host == link.host.encode() && r.url.ends_with(&frag))
+        .map(|r| r.shown().to_string())
+}
+
+/// The host told the name of `room`: keep it for the list and the lobby.
+fn remember_title(room: &str, title: &str) {
+    let Some((host, _)) = this_page(room) else {
+        return;
+    };
+    let mut list = load();
+    if let Some(r) = list
+        .iter_mut()
+        .find(|r| r.host == host && r.room == room && r.title != title)
+    {
+        r.title = title.to_string();
+        save(&list);
+    }
 }
 
 /// What the last status query of a host said.
@@ -535,6 +574,15 @@ pub(super) fn MyRooms(ui: Ui) -> impl IntoView {
         }
         joined
     });
+    Effect::new(move |_| {
+        let title = ui.room_title.get();
+        if let Some(c) = ui.call_ref.get()
+            && ui.joined.get()
+            && !title.is_empty()
+        {
+            remember_title(&c.room, &title);
+        }
+    });
     let pending = target();
     view! {
         <section class="home-main my-rooms" id="my-rooms" hidden=move || list.get().is_empty()>
@@ -682,7 +730,7 @@ fn RoomCard(
     view! {
         <li class="room-card" data-room=r.room.clone() data-host=r.host.clone() class:live=live>
             <div class="room-head">
-                <h2>{r.room.clone()}</h2>
+                <h2>{r.shown().to_string()}</h2>
                 <span class=move || state.with(|s| chip(s, removed()).0) data-status=move || state.with(|s| chip(s, removed()).1)>
                     {move || state.with(|s| chip(s, removed()).1)}
                 </span>

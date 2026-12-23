@@ -23,7 +23,7 @@ pub(super) fn initials(name: &str) -> String {
 }
 
 /// "Take 3" (and "with video") from the take status text.
-fn take_label(take: &str) -> String {
+pub(super) fn take_label(take: &str) -> String {
     let rest = take.strip_prefix("recording take ").unwrap_or(take);
     match rest.split_once(' ') {
         Some((n, _)) => format!("Take {n}, with video"),
@@ -37,6 +37,11 @@ pub(super) const PHONE_WIDTH: f64 = 760.0;
 /// From this width the Transcript panel and People or Recordings fit side by
 /// side beside the stage (two 360 px panels).
 pub(super) const TWO_PANELS_WIDTH: f64 = 1240.0;
+
+/// From this width a producer's People panel opens by itself beside the
+/// Transcript panel. At 1280 px the two left the stage 560 px, less than half
+/// the page (walkthrough, 2026-12-23).
+pub(super) const AUTO_PANELS_WIDTH: f64 = 1600.0;
 
 pub(super) fn page_width() -> f64 {
     web_sys::window()
@@ -231,6 +236,12 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
         },
     );
     let act = move |a: RoomAction| producer_request(ui, Request::Room(a), false);
+    let set_password = move || {
+        let typed = new_password.get_untracked();
+        if !typed.is_empty() {
+            act(RoomAction::SetPassword(Some(typed)));
+        }
+    };
     let rows = move || room().map(|r| r.participants).unwrap_or_default();
     let me = move || ui.participant.get().parse::<u64>().ok();
     // A row's second line: is their machine recording, and its room left.
@@ -331,8 +342,9 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
                     <div class="row">
                         <label class="sr-only" for="new-password">"New call password"</label>
                         <input id="new-password" type="password" placeholder="Call password" prop:value=move || new_password.get()
-                            on:input=move |ev| new_password.set(event_target_value(&ev)) />
-                        <button id="set-password" class="btn" on:click=move |_| act(RoomAction::SetPassword(Some(new_password.get_untracked())))>"Set"</button>
+                            on:input=move |ev| new_password.set(event_target_value(&ev))
+                            on:keydown=move |ev| if ev.key() == "Enter" { set_password() } />
+                        <button id="set-password" class="btn" disabled=move || new_password.get().is_empty() on:click=move |_| set_password()>"Set"</button>
                         <button id="clear-password" class="btn outline" on:click=move |_| act(RoomAction::SetPassword(None))>"Clear"</button>
                     </div>
                     <span class="small">"Recording: " <span id="room-record-video">{move || if record_video() { "audio and video" } else { "audio only" }}</span>
@@ -405,7 +417,7 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
 fn Lobby(ui: Ui) -> impl IntoView {
     let test = lobby::test_ui();
     let gone = left::left_ui();
-    let on_join = move |_| {
+    let start_join = move || {
         lobby::stop();
         gone.summary.set(None);
         ui.join_note.set(String::new());
@@ -417,7 +429,13 @@ fn Lobby(ui: Ui) -> impl IntoView {
             }
         })
     };
+    let on_join = move |_| start_join();
     let named = move || !clean_name(&ui.name.get()).is_empty();
+    let join_on_enter = move |ev: web_sys::KeyboardEvent| {
+        if ev.key() == "Enter" && untrack(|| named() && !ui.joined.get()) {
+            start_join();
+        }
+    };
     let phone_notice = phone::lobby_notice();
     // The host refused the last attempt for its password (or one is typed).
     let asked_password = move || {
@@ -428,7 +446,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
     let note = move || {
         let n = ui.join_note.get();
         if asked_password() && ui.password.get().is_empty() {
-            "This call has a password. Type it below, then press Try again.".to_string()
+            "This call has a password. Type it above, then press Try again.".to_string()
         } else {
             n
         }
@@ -445,15 +463,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
     let sync_text = move || {
         let left = ui.sync_left.get();
         if left > 0 {
-            let state = ui.sync.get();
-            let state = if state.is_empty() {
-                "waiting".to_string()
-            } else {
-                state
-            };
-            format!(
-                "Sending your recordings to the host: {left} file(s) left ({state}). Keep this page open."
-            )
+            crate::leftcall::sending_line(left, &ui.sync.get())
         } else {
             ui.sync_done.get()
         }
@@ -476,7 +486,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
     let room_title = move || {
         let r = ui.shown_room();
         if r.is_empty() {
-            "A Castcorder call".to_string()
+            rejoin::known_title().unwrap_or_else(|| "A Castcorder call".to_string())
         } else {
             r
         }
@@ -536,12 +546,12 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     <div class="field">
                         <label for="name">"Your name"</label>
                         <input id="name" placeholder="How others will see you" autocomplete="name" prop:value=move || ui.name.get()
-                            on:input=move |ev| ui.name.set(event_target_value(&ev)) />
+                            on:input=move |ev| ui.name.set(event_target_value(&ev)) on:keydown=join_on_enter />
                     </div>
                     <div class="field" hidden=move || !show_password()>
                         <label for="password">"Call password"</label>
                         <input id="password" type="password" placeholder="From the host" prop:value=move || ui.password.get()
-                            on:input=move |ev| ui.password.set(event_target_value(&ev)) />
+                            on:input=move |ev| ui.password.set(event_target_value(&ev)) on:keydown=join_on_enter />
                     </div>
                     <LinkBar ui=ui id="call-link-lobby"/>
                     <div class="notice" role="note">
@@ -606,6 +616,16 @@ fn LeftPage(
     });
     let progress = move || crate::leftcall::progress(ui.sync_left.get(), gone.most.get());
     let sending = move || ui.sync_left.get() > 0;
+    // The bar and the count above say how far; this says why nothing moves,
+    // or how it ended.
+    let sync_words = move || {
+        if !sending() {
+            return sync_text();
+        }
+        let mid_take = summary().is_some_and(|s| s.mid_take);
+        let moving = progress().0 > 0 || ui.progress.with(|p| !p.is_empty());
+        crate::leftcall::waiting_line(mid_take, moving, &ui.sync.get()).to_string()
+    };
     let your_calls = move |_| {
         if let Some(el) = window()
             .document()
@@ -673,9 +693,12 @@ fn LeftPage(
                         <span style:width=move || format!("{}%", progress().2)></span>
                     </div>
                     <span class="small muted" id="left-files" hidden=move || !sending()>
-                        {move || { let (sent, whole, _) = progress(); format!("{sent} of {whole} files sent. Keep this tab open until it says done.") }}</span>
-                    <span class="small" id="sync-state">{sync_text}</span>
+                        {move || { let (sent, whole, _) = progress(); crate::leftcall::sent_line(sent, whole, local || in_app) }}</span>
+                    <span class="small" id="sync-state" hidden=move || sync_words().is_empty()>{sync_words}</span>
                 </div>
+                {move || summary().and_then(|s| crate::leftcall::others_line(&s.others, local || in_app)).map(|line| view! {
+                    <span class="small warn-text" id="left-others">{line}</span>
+                })}
                 <div class="row">
                     <button id="join" class="btn primary" on:click=on_join>"Rejoin"</button>
                     <button id="your-calls" class="btn outline" on:click=your_calls hidden=move || rejoin::load().is_empty()>"Your calls"</button>
@@ -723,15 +746,17 @@ fn Call(ui: Ui) -> impl IntoView {
         on_resize.forget();
     }
     let one_fits = move || ui.width.get() < TWO_PANELS_WIDTH;
+    // Both open by themselves only where the stage keeps most of the page.
+    let auto_one = move || ui.width.get() < AUTO_PANELS_WIDTH;
     let transcript_want = move || transcript_wanted(ui.transcript_open.get(), ui.width.get());
-    let panel = move || shown_panel(ui.panel.get(), producer(), transcript_want() && one_fits());
+    let panel = move || shown_panel(ui.panel.get(), producer(), transcript_want() && auto_one());
     let transcript_shown = move || transcript_want() && (!one_fits() || panel() == Panel::Closed);
     let toggle = move |p: Panel| {
         let now = shown_panel(
             ui.panel.get_untracked(),
             ui.role.get_untracked().producer,
             transcript_wanted(ui.transcript_open.get_untracked(), ui.width.get_untracked())
-                && ui.width.get_untracked() < TWO_PANELS_WIDTH,
+                && ui.width.get_untracked() < AUTO_PANELS_WIDTH,
         );
         ui.panel.set(if now == p { Panel::Closed } else { p });
     };
@@ -823,11 +848,44 @@ fn Call(ui: Ui) -> impl IntoView {
             .map(|r| crate::recorders::chip(&r))
     };
     // Producers, during a take: how many microphones record, of how many.
+    // Who dropped out since it started is counted apart: the host's list
+    // holds only those in the call.
+    let dropouts = RwSignal::new(crate::dropouts::Dropouts::default());
+    Effect::new(move |_| {
+        let recording = take_rec();
+        let present: Option<Vec<_>> = ui.room.get().map(|r| {
+            r.participants
+                .into_iter()
+                .map(|p| (p.device, p.name))
+                .collect()
+        });
+        // No list (this page is reconnecting): nobody is known to be missing.
+        if present.is_some() || !recording {
+            dropouts.update(|d| d.update(recording, &present.unwrap_or_default()));
+        }
+    });
+    let gone = Memo::new(move |_| dropouts.with(|d| d.names()));
+    let gone_dismissed = RwSignal::new(Vec::<String>::new());
+    Effect::new(move |_| {
+        if gone.get().is_empty() {
+            gone_dismissed.set(Vec::new());
+        }
+    });
+    let gone_text = move || {
+        let names = gone.get();
+        (producer() && names != gone_dismissed.get())
+            .then(|| crate::dropouts::text(&names))
+            .flatten()
+    };
     let rollup = move || {
         let list = ui.recorders.get();
         (producer() && take_rec() && !list.is_empty()).then(|| {
             let (n, m) = crate::recorders::rollup(&list);
-            (crate::recorders::rollup_text(&list), n < m)
+            let gone = gone.with(Vec::len);
+            (
+                crate::recorders::rollup_text(&list, gone),
+                n < m || gone > 0,
+            )
         })
     };
     let invite_open = RwSignal::new(false);
@@ -954,6 +1012,11 @@ fn Call(ui: Ui) -> impl IntoView {
                             {move || ui.disk.get().into_iter().filter(|d| d.low).map(|d| format!("{}: {} of recording left. ", d.name, format_time_left(d.seconds_left))).collect::<String>()}
                             "Recording goes on; free some space if you can."</span>
                     </div>
+                    {move || gone_text().map(|(head, more)| view! {
+                        <div id="dropouts" class="banner" role="status"><Icon name="alert" small=true/>
+                            <span><strong>{head}</strong>{more}</span>
+                            <button id="dropouts-dismiss" class="btn" on:click=move |_| gone_dismissed.set(gone.get_untracked())>"Dismiss"</button></div>
+                    })}
                     {move || connection_note().map(|(head, more)| view! {
                         <div class="banner" role="status"><span><strong>{head}</strong>{more}</span></div>
                     })}
@@ -1149,8 +1212,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     </Show>
                 </div>
                 <div class="dock-side end">
-                    <button id="leave" class="btn outline big" disabled=move || !ui.joined.get() on:click=move |_| left::leave(ui)>
-                        <Icon name="leave"/>"Leave call"</button>
+                    <super::leaveask::LeaveButton ui=ui/>
                 </div>
             </footer>
         </div>

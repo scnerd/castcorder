@@ -92,11 +92,16 @@ code { font-size: 12px; overflow-wrap: anywhere; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   min-height: 36px; padding: 0 12px; border-radius: 8px; border: 0; background: var(--surface2);
   font-size: 13px; font-weight: 500; }
+a.btn { text-decoration: none; }
 .btn { cursor: pointer; transition: background .12s, filter .12s, transform .06s; }
 .btn:hover:not(:disabled) { filter: brightness(1.12); }
 .btn:active:not(:disabled) { transform: translateY(1px) scale(.98); filter: brightness(.92); }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn:disabled { cursor: default; opacity: .55; }
+.copy-room-link { position: relative; }
+/* Above its button, which is too small to hold it. */
+.copy-room-link .copy-state { position: absolute; bottom: calc(100% + 4px); right: 0; padding: 2px 8px; white-space: nowrap;
+  border-radius: 6px; background: var(--surface); border: 1px solid var(--border); z-index: 3; }
 .copy-state { font-size: 12px; font-weight: 600; color: var(--accent); }
 .copy-state.bad, [data-copy-link][data-state="2"] { color: var(--rec-text); }
 .btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
@@ -104,7 +109,7 @@ code { font-size: 12px; overflow-wrap: anywhere; }
 .btn.big { min-height: 48px; padding: 0 20px; border-radius: var(--radius); font-size: 15px; }
 .btn.tiny { min-height: 28px; padding: 0 8px; font-size: 12px; }
 .btn[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
-input[type="text"], input[type="password"], input:not([type]), select {
+input[type="text"], input[type="password"], input[type="search"], input:not([type]), select {
   height: 40px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--border);
   background: var(--surface2); }
 
@@ -175,6 +180,10 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 /* Top bar */
 .topbar { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center;
   gap: 12px; padding: 8px 16px; background: var(--surface); border-bottom: 3px solid var(--border); }
+/* Its buttons stay on one row; the pill gives way before they wrap. */
+@media (min-width: 1100px) {
+  .topbar { grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); }
+}
 .topbar.recording { border-bottom-color: var(--rec); }
 .top-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .topbar .top-left strong, .topbar .top-left h1 { margin: 0; font-size: 15px; font-weight: 700;
@@ -215,7 +224,8 @@ details.advanced summary { cursor: pointer; font-size: 12px; color: var(--muted)
 .banner { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: var(--radius);
   background: var(--warn-bg); border: 1px solid var(--warn-line); font-size: 14px; line-height: 1.45; }
 .banner strong { display: block; }
-.sync-banner > span { flex: 1; }
+.sync-banner > span, #dropouts > span { flex: 1; }
+#dropouts .btn { flex: none; }
 .sync-banner .btn { flex: none; }
 .stage { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   grid-auto-rows: minmax(180px, 1fr); gap: 12px; }
@@ -356,6 +366,11 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
   max-width: calc(100vw - 24px); max-height: 70vh; overflow-y: auto; z-index: 5; background: var(--surface);
   color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px;
   display: flex; flex-direction: column; gap: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); text-align: left; }
+/* Leave's question during a take: over its own button, at the dock's end. */
+.leave-wrap { position: relative; }
+.dialog.leave-ask { left: auto; right: 0; bottom: 60px; transform: none; width: 300px; gap: 10px; }
+.leave-ask .btn { justify-content: center; text-align: center; }
+.home-stop-take { height: auto; padding: 8px 14px; font-size: 14px; }
 .dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .dialog-head h2 { margin: 0; font-size: 16px; }
 .dialog select { width: 100%; }
@@ -409,7 +424,7 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
   .side, .transcript-side { position: fixed; top: 52px; left: 0; right: 0; bottom: 0; width: auto; z-index: 10;
     border-left: 0; border-top: 1px solid var(--border); }
   /* The Devices dialog fits the viewport, not its dock button (cast-lg7). */
-  .dialog { position: fixed; left: 12px; right: 12px; bottom: 84px; transform: none; width: auto;
+  .dialog, .dialog.leave-ask { position: fixed; left: 12px; right: 12px; bottom: 84px; transform: none; width: auto;
     max-width: none; box-sizing: border-box; }
 }
 
@@ -424,7 +439,7 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
 /* The host machine's home: rooms, their links and calls. */
 .home-main { width: 100%; padding: 8px max(24px, calc((100% - 832px) / 2)) 32px; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 16px; }
-.home-head { display: flex; flex-direction: column; gap: 4px; }
+.home-head { display: flex; flex-direction: column; gap: 8px; }
 .home-head h1 { margin: 0; font-size: 26px; }
 .home-head h2 { margin: 0; font-size: 20px; }
 .room-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--radius);
@@ -445,6 +460,7 @@ details.diag dd { margin: 0; overflow-wrap: anywhere; }
 .chip.ok { color: var(--ok-text); border-color: var(--ok); }
 
 /* Home layout v2 (cast-n56.1): a left nav, then the place it picks. */
+.home-shell .home-main { padding-top: 24px; }
 .home-shell { flex: 1; display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 0; }
 .home-nav { display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; border-right: 1px solid var(--border);
   background: var(--surface); position: sticky; top: 0; align-self: start; min-height: 100vh; box-sizing: border-box; }
@@ -632,11 +648,12 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .fold-body { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; }
 
 /* Recordings panel (cast-n56.8): a take per row, each person's delivery. */
-.takes > li.take { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.takes > li.take { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; }
+#recordings-folder-row { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin: 0; overflow-wrap: anywhere; }
 .take-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .take-line { font-weight: 600; }
-.take-chip[data-state="saved"] { color: var(--ok); }
-.take-chip[data-state="recording"] { color: var(--rec-text); }
+.take-line[data-state="saved"] { color: var(--ok); }
+.take-line[data-state="recording"] { color: var(--rec-text); }
 .take-people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .take-person { display: grid; grid-template-columns: minmax(0, 8em) 1fr auto; align-items: center; gap: 8px; font-size: 13px; }
 .take-person-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -658,6 +675,8 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 #transcript-latest[hidden] { display: none; }
 #transcript-search {
   width: 100%;
+  box-sizing: border-box;
+  flex: none;
   margin-bottom: 8px;
 }
 #transcript-count {
@@ -713,7 +732,8 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .chat-error { color: var(--warn); margin: 0; }
 .chat-error[hidden] { display: none; }
 .chat-form { display: flex; gap: 8px; }
-.chat-form textarea { flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 8em; font: inherit; }
+.chat-form textarea { flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 8em; font: inherit;
+  padding: 9px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: inherit; }
 .chat-line .said .b { font-weight: 700; }
 .chat-line .said .i { font-style: italic; }
 .chat-line .said .s { text-decoration: line-through; }
@@ -729,10 +749,11 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .room-incoming { flex-basis: 100%; margin: 6px 0 2px; }
 .room-incoming h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .room-incoming ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.incoming-track { display: grid; grid-template-columns: minmax(120px, 220px) 1fr 8em; gap: 10px; align-items: center; font-size: 13px; }
+.incoming-track { display: grid; grid-template-columns: minmax(160px, 280px) minmax(60px, 1fr) minmax(0, 24em) 7.5em; gap: 10px; align-items: center; font-size: 13px; }
 .incoming-track progress { width: 100%; height: 8px; }
 .incoming-pct { color: var(--muted); }
-.incoming-track { grid-template-columns: minmax(160px, 280px) 1fr 18em; }
+.incoming-track .stop-waiting { justify-self: end; }
+.incoming-ask { margin: 4px 0 8px; }
 .incoming-track[data-state="offline"] .incoming-pct { color: var(--warn); }
 .room-incoming h3 { color: var(--warn); }
 /* The home's banner over the rooms while any recording is still to arrive (2026-12-16). */

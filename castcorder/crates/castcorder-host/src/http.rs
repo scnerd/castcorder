@@ -469,6 +469,11 @@ struct HomeRequest {
     /// `/rooms/rename`: the room's new name (blank: its folder name).
     #[serde(default)]
     title: Option<String>,
+    /// `/rooms/stop-waiting`: the take, and whose recordings of it.
+    #[serde(default)]
+    take: u32,
+    #[serde(default)]
+    participant: Option<String>,
     /// `/folder/open`: the whole recordings folder (Settings).
     #[serde(default)]
     library: bool,
@@ -1152,7 +1157,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             "POST",
             "/native/join" | "/native/leave" | "/native/mute" | "/native/switch" | "/native/backup"
             | "/rooms" | "/rooms/link" | "/rooms/call" | "/rooms/archive" | "/rooms/rename"
-            | "/rooms/delete" | "/rooms/keep-wav"
+            | "/rooms/delete" | "/rooms/keep-wav" | "/rooms/stop-waiting"
             | "/person" | "/person/code" | "/person/decide" | "/person/join" | "/person/revoke"
             | "/person/leave",
         ) if !native_allowed(req, producer) => text(
@@ -1305,7 +1310,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
         (
             "POST",
             "/rooms" | "/rooms/link" | "/rooms/call" | "/rooms/archive" | "/rooms/rename"
-            | "/rooms/delete" | "/rooms/keep-wav",
+            | "/rooms/delete" | "/rooms/keep-wav" | "/rooms/stop-waiting",
         ) => {
             let r = match serde_json::from_slice::<HomeRequest>(&req.body) {
                 Ok(r) => r,
@@ -1343,6 +1348,14 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     title: None,
                     archived: None,
                     keep_wav: Some(r.keep_wav),
+                    reply,
+                })
+                .map(|a| a.map(|()| serde_json::json!({}))),
+                "/rooms/stop-waiting" => ask(app, |reply| Command::StopWaiting {
+                    room: r.room.unwrap_or_default(),
+                    call: r.call.unwrap_or_default(),
+                    take: r.take,
+                    participant: r.participant.unwrap_or_default(),
                     reply,
                 })
                 .map(|a| a.map(|()| serde_json::json!({}))),

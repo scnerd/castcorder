@@ -13,6 +13,9 @@ pub enum Saved {
     Waiting,
     /// On its way to the host: how much is there, 0 to 99.
     Sending(u8),
+    /// Finished and not all on the host, and the device is not connected: it
+    /// goes on once they are back.
+    Offline,
     /// Every track is on the host, verified.
     Saved,
 }
@@ -24,6 +27,7 @@ impl Saved {
             Saved::Recording => "recording",
             Saved::Waiting => "waiting",
             Saved::Sending(_) => "sending",
+            Saved::Offline => "offline",
             Saved::Saved => "saved",
         }
     }
@@ -34,6 +38,7 @@ impl Saved {
             Saved::Recording => "recording".into(),
             Saved::Waiting => "waiting to send".into(),
             Saved::Sending(p) => format!("sending {p}%"),
+            Saved::Offline => "device offline".into(),
             Saved::Saved => "saved".into(),
         }
     }
@@ -41,7 +46,7 @@ impl Saved {
     /// How far along, 0 to 100 (for a bar).
     pub fn percent(self) -> u8 {
         match self {
-            Saved::Recording | Saved::Waiting => 0,
+            Saved::Recording | Saved::Waiting | Saved::Offline => 0,
             Saved::Sending(p) => p,
             Saved::Saved => 100,
         }
@@ -51,24 +56,27 @@ impl Saved {
 fn track_percent(s: TrackState) -> Option<u8> {
     match s {
         TrackState::Recording => None,
-        TrackState::Pending => Some(0),
+        TrackState::Pending | TrackState::Offline => Some(0),
         TrackState::Receiving { percent } => Some(percent.min(99)),
         TrackState::Verified | TrackState::Aligned => Some(100),
     }
 }
 
 /// Where a set of tracks stands together: recording while any records,
-/// saved once every one is, otherwise sending (the mean of how far each is)
+/// offline while any waits for a device that is not connected, saved once
+/// every one is here, otherwise sending (the mean of how far each is)
 /// or waiting while none has started. No tracks yet counts as waiting.
 pub fn state_of<'a>(states: impl IntoIterator<Item = &'a TrackState>) -> Saved {
     let mut n = 0u32;
     let mut sum = 0u32;
     let mut done = true;
     let mut started = false;
+    let mut offline = false;
     for s in states {
         let Some(p) = track_percent(*s) else {
             return Saved::Recording;
         };
+        offline |= *s == TrackState::Offline;
         n += 1;
         sum += u32::from(p);
         done &= p == 100;
@@ -76,6 +84,8 @@ pub fn state_of<'a>(states: impl IntoIterator<Item = &'a TrackState>) -> Saved {
     }
     if n == 0 {
         Saved::Waiting
+    } else if offline {
+        Saved::Offline
     } else if done {
         Saved::Saved
     } else if started {
@@ -135,16 +145,24 @@ pub fn clock(secs: u32) -> String {
 /// "Take 1 \u{b7} 12:34 \u{b7} saved" (the length left out while unknown).
 pub fn line(t: &TakeTracks) -> String {
     let state = state_of(t.tracks.iter().map(|tr| &tr.state));
+    let words = match state {
+        Saved::Offline => {
+            let mut who: Vec<&str> = t
+                .tracks
+                .iter()
+                .filter(|tr| tr.state == TrackState::Offline)
+                .map(|tr| tr.participant.as_str())
+                .collect();
+            who.dedup();
+            format!("waiting for {}", crate::dropouts::list(&who))
+        }
+        s => s.label(),
+    };
     match t.length_s {
         Some(s) if state != Saved::Recording => {
-            format!(
-                "Take {} \u{b7} {} \u{b7} {}",
-                t.take.0,
-                clock(s),
-                state.label()
-            )
+            format!("Take {} \u{b7} {} \u{b7} {}", t.take.0, clock(s), words)
         }
-        _ => format!("Take {} \u{b7} {}", t.take.0, state.label()),
+        _ => format!("Take {} \u{b7} {}", t.take.0, words),
     }
 }
 
@@ -154,6 +172,9 @@ pub fn line(t: &TakeTracks) -> String {
 pub fn toast(take: u32, state: Saved, everyone: bool) -> String {
     match state {
         Saved::Saved => format!("Take {take} saved"),
+        Saved::Offline => {
+            format!("Take {take} stopped \u{b7} some recordings wait for a device that is offline")
+        }
         _ if everyone => format!("Take {take} stopped \u{b7} saving everyone's tracks"),
         _ => format!("Take {take} stopped \u{b7} sending your tracks to the host"),
     }
@@ -189,6 +210,8 @@ mod tests {
         assert_eq!(state_of(&[Verified, Recording]), Saved::Recording);
         assert_eq!(state_of(&[Verified, Aligned]), Saved::Saved);
         assert_eq!(state_of(&[Pending, Pending]), Saved::Waiting);
+        assert_eq!(state_of(&[Verified, Offline]), Saved::Offline);
+        assert_eq!(state_of(&[Offline, Recording]), Saved::Recording);
         assert_eq!(state_of(&[Verified, Pending]), Saved::Sending(50));
         assert_eq!(
             state_of(&[Receiving { percent: 40 }, Pending]),
@@ -232,6 +255,15 @@ mod tests {
         assert_eq!(clock(3723), "1:02:03");
         let saved = take(vec![tr("A", TrackState::Verified)], Some(65));
         assert_eq!(line(&saved), "Take 3 \u{b7} 1:05 \u{b7} saved");
+        let gone = take(
+            vec![
+                tr("A", TrackState::Verified),
+                tr("Greg", TrackState::Offline),
+                tr("Greg", TrackState::Offline),
+            ],
+            Some(65),
+        );
+        assert_eq!(line(&gone), "Take 3 \u{b7} 1:05 \u{b7} waiting for Greg");
         // No length while it records, or when the host never saw the stop.
         let rec = take(vec![tr("A", TrackState::Recording)], Some(65));
         assert_eq!(line(&rec), "Take 3 \u{b7} recording");

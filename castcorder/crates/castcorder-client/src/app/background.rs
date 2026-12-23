@@ -219,7 +219,10 @@ pub(super) fn recount(ui: Ui) {
         }
         if kept > 0 {
             ui.sync_done.set(format!(
-                "{kept} file(s) could not be delivered: the host refused them. They stay on this device."
+                "{} could not be delivered: the host refused {}. {} on this device.",
+                crate::leftcall::files(kept),
+                if kept == 1 { "it" } else { "them" },
+                if kept == 1 { "It stays" } else { "They stay" },
             ));
         } else if delivered > 0 {
             ui.sync_done
@@ -271,7 +274,8 @@ const RELIST_SECONDS: u32 = 10;
 
 /// A browser page still sending recordings asks before it closes or goes
 /// elsewhere (2026-12-16): in a plain browser nothing else of this device
-/// is left running to finish them. Not the host machine's own pages (its
+/// is left running to finish them, and while a take records (a reload ends
+/// this device's track). Not the host machine's own pages (its
 /// home goes on sending) nor the app's call window (closing it hides it;
 /// it goes on sending from the tray).
 pub(super) fn warn_before_unload(ui: Ui) {
@@ -281,7 +285,11 @@ pub(super) fn warn_before_unload(ui: Ui) {
     let cb = Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(
         move |ev: web_sys::BeforeUnloadEvent| {
             let left = ui.sync_left.get_untracked();
-            if left > 0 {
+            if ui.joined.get_untracked() && ui.take.with_untracked(|t| t.starts_with("recording")) {
+                info!("page closing while a take records; asked first");
+                ev.prevent_default();
+                ev.set_return_value(TAKE_WARNING);
+            } else if left > 0 {
                 info!(
                     left,
                     "page closing with recordings still to send; asked first"
@@ -294,6 +302,9 @@ pub(super) fn warn_before_unload(ui: Ui) {
     let _ = window().add_event_listener_with_callback("beforeunload", cb.as_ref().unchecked_ref());
     cb.forget();
 }
+
+/// The same while a take records: closing ends this device's track.
+const TAKE_WARNING: &str = "A take is recording. Closing this page stops your part of it.";
 
 /// What a browser may show when a page with recordings still to send closes
 /// (most show their own words instead).

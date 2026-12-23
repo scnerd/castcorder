@@ -59,6 +59,10 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             .sum();
         let summary = if total == 0 && drafts.is_empty() {
             "Nothing yet. What people say in the call appears here, between takes too.".to_string()
+        } else if total == 0 {
+            "Listening...".to_string()
+        } else if total == 1 && query.trim().is_empty() {
+            "1 line".to_string()
         } else if query.trim().is_empty() {
             format!("{total} lines")
         } else {
@@ -92,7 +96,7 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             // Producers can pause it (David, 2026-12-10): it records what people say.
             <div class="row transcript-state">
                 <span id="transcript-state" class="small muted">
-                    {move || if on() { "Transcribing everything said in the call." } else { "Transcript paused." }}</span>
+                    {move || if on() { "Transcribing everything said in the call." } else if ui.participant.get().is_empty() { "The transcript starts once you are in the call." } else { "Transcript paused." }}</span>
                 <Show when=producer>
                     <button id="transcript-toggle" class="btn tiny" aria-pressed=move || if on() { "false" } else { "true" }
                         on:click=move |_| super::lifecycle::producer_request(ui,

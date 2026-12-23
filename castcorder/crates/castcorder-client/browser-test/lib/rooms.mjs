@@ -176,7 +176,7 @@ export async function roomsChecks() {
   const oldRow = P.locator('#rooms li[data-room="' + ROOM + '"] .call-row[data-call="' + first + '"]');
   await oldRow.locator('.archive-call').click();
   await waitFor(async () => !(await oldRow.isVisible()), 'an archived call leaves the list', 10000);
-  check((await summary.textContent()).includes('Past calls (1)') && (await toggle.textContent()).includes('Show archived (1)'),
+  check((await summary.textContent()).includes('Calls (1)') && (await toggle.textContent()).includes('Show archived (1)'),
     'the list counts what is left and offers the archived one: ' + (await summary.textContent()));
   check(callDirs(LIB, ROOM).length === 2, 'archiving deletes nothing: both call folders remain');
   await toggle.click();
@@ -184,7 +184,7 @@ export async function roomsChecks() {
   check((await oldRow.textContent()).includes('Archived'), 'an archived call says so');
   await oldRow.locator('.archive-call').click();
   await waitFor(async () => (await toggle.count()) === 0 || !(await toggle.isVisible()), 'Unarchive puts the call back for good', 10000);
-  check((await oldRow.isVisible()) && (await summary.textContent()).includes('Past calls (2)'), 'an unarchived call is in the list again');
+  check((await oldRow.isVisible()) && (await summary.textContent()).includes('Calls (2)'), 'an unarchived call is in the list again');
   // Continue the first call from the home: it becomes the next join's.
   await rows.nth(1).locator('.continue-call').click();
   await waitFor(async () => (await rooms()).find((r) => r.name === ROOM).current === first, 'Continue makes the old call the current one', 10000);
@@ -299,8 +299,8 @@ export async function roomsChecks() {
   await sleep(500);
   await P.click('#take-stop');
   await waitFor(async () => (await text(P, '#take-status')).startsWith('idle'), 'take 1 of the third call stopped', 10000);
-  await waitFor(async () => /file\(s\) left/.test(await syncState()), 'G shows its recordings waiting to sync', 30000);
-  check(!synced(thirdDir, 'take01', 2), 'G\x27s take is not on the host while held: ' + (await syncState()));
+  await waitFor(async () => /of [1-9]\d* files? sent/.test(await text(G, '#left-files')), 'G shows its recordings waiting to sync', 30000);
+  check(!synced(thirdDir, 'take01', 2), 'G\x27s take is not on the host while held: ' + (await text(G, '#left-files')));
   check((await opfsNames(G)).some((f) => f.startsWith('take0001')), 'G kept its take 1 after Leave');
   await P.click('#leave');
   await waitFor(async () => !(await live()), 'the late show empties', 20000);

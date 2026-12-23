@@ -11,6 +11,8 @@ pub(super) async fn join(ui: Ui) -> Result<(), JsValue> {
     if stale(epoch) {
         return Ok(());
     }
+    // The last attempt's problems are not this one's.
+    ui.errors.set(Vec::new());
     let device = key.id.clone();
     info!(device = %device, alias = ?key.alias, "device key loaded");
     let typed = clean_name(&ui.name.get_untracked());

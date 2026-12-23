@@ -705,3 +705,73 @@ fn a_guests_flac_copy_aligns_first_and_its_original_takes_over_once_here() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Someone is editing the first aligned tracks when the last guest's track
+/// lands: its files do not move under them, though that guest's recording
+/// begins first (walkthrough, 2026-12-23).
+#[test]
+fn a_late_track_leaves_the_aligned_ones_as_they_are() {
+    let fx = fixture("late");
+    let dir = FsStorage::new(&fx.take).unwrap();
+    write_text(
+        &dir,
+        "times.jsonl",
+        &format!("{{\"started\":{{\"host_us\":{H}}}}}\n"),
+    );
+    let cfg = AlignConfig {
+        min_drift_span_us: 10_000_000,
+        ..AlignConfig::default()
+    };
+    let (raw, away) = (
+        fx.take.join("take01_B_mic.wav"),
+        fx.root.join("take01_B_mic.wav"),
+    );
+    std::fs::rename(&raw, &away).unwrap();
+    let first = align_take(&dir, &cfg).unwrap();
+    assert_eq!(first.tracks.len(), 2, "{first:?}");
+    assert_eq!(first.start_host_us, H, "the take's own start");
+    let aligned = fx.take.join("aligned");
+    let stamp = |name: &str| {
+        let p = aligned.join(name);
+        (
+            std::fs::read(&p).unwrap(),
+            std::fs::metadata(&p).unwrap().modified().unwrap(),
+        )
+    };
+    let names = ["take01_A_mic.aligned.flac", "take01_host_mic.aligned.flac"];
+    let before = names.map(stamp);
+
+    std::fs::rename(&away, &raw).unwrap();
+    let second = align_take(&dir, &cfg).unwrap();
+    assert_eq!(second.tracks.len(), 3, "{second:?}");
+    assert_eq!(second.start_host_us, H, "the timeline in use stays");
+    assert!(names.map(stamp) == before, "not written again");
+    let b = &second.tracks[1];
+    assert!((b.offset_s + 2.1).abs() < 1e-5, "{}", b.offset_s);
+    let (_, ch0, _) = read_aligned(&aligned, &b.aligned, 0);
+    assert_eq!(ch0.len() as u64, b.frames);
+    let mut found = 0;
+    for c in clicks().into_iter().filter(|c| *c > H) {
+        let expect = (c - H) as f64 * f64::from(RATE) / 1e6;
+        if let Some(at) = click_at(&ch0, expect) {
+            assert!((at - expect).abs() < 1.0, "click at {expect} found at {at}");
+            found += 1;
+        }
+    }
+    assert!(found >= 6, "only {found} clicks");
+    assert!(second.markers.iter().all(|m| m.start_s >= 0.0));
+
+    // The first run had only someone who came a minute in, and nobody knew
+    // when the take started: that timeline would cut a minute off everyone.
+    std::fs::remove_file(fx.take.join("times.jsonl")).unwrap();
+    let json = aligned.join("take01_alignment.json");
+    let text = std::fs::read_to_string(&json).unwrap();
+    std::fs::write(
+        &json,
+        text.replace(&H.to_string(), &(H + 60_000_000).to_string()),
+    )
+    .unwrap();
+    let third = align_take(&dir, &cfg).unwrap();
+    assert!((third.start_host_us - (H - 2_100_000)).abs() <= 1);
+    let _ = std::fs::remove_dir_all(&fx.root);
+}

@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use castcorder_core::library::{Library, Puller, unfinished};
+use castcorder_core::expected::Expected;
+use castcorder_core::library::{Library, Puller, read_entries, unfinished};
 use castcorder_core::safety::{self, SafetyRecorder, SafetyWriter};
 use castcorder_core::sync::SyncConfig;
 use castcorder_port_clock::Clock;
@@ -190,6 +191,15 @@ pub struct JoinedDevice {
     pub banned: bool,
 }
 
+/// A take under way, for the host machine's home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct RecordingTake {
+    /// Its number.
+    pub take: u32,
+    /// When it started (ms since the Unix epoch).
+    pub started_ms: u64,
+}
+
 /// One room, for the host machine's home.
 #[derive(Clone, Debug, Serialize)]
 pub struct RoomView {
@@ -210,6 +220,9 @@ pub struct RoomView {
     pub password: bool,
     /// Its call is the live one.
     pub live: bool,
+    /// The take recording in its call now, if any: the home says so and can
+    /// stop it, also when no producer is left in the call.
+    pub recording: Option<RecordingTake>,
     /// The call a join lands in now (the live one, or the routed one);
     /// `None`: joining starts a new call.
     pub current: Option<String>,
@@ -243,15 +256,16 @@ pub struct Incoming {
     pub take: u32,
     /// Whose it is.
     pub participant: String,
-    /// Its file name.
+    /// Its file name; empty if its device recorded the take, dropped out and
+    /// has not offered the track yet.
     pub file: String,
     /// Its size in bytes.
     pub size: u64,
     /// How much is on the host now (0 to 99): from the transfer under way,
     /// else from its journal on disk.
     pub percent: u8,
-    /// Where it stands: [`Incoming::RECEIVING`], [`Incoming::QUEUED`] or
-    /// [`Incoming::OFFLINE`].
+    /// Where it stands: [`Incoming::RECEIVING`], [`Incoming::QUEUED`],
+    /// [`Incoming::HELD`] or [`Incoming::OFFLINE`].
     pub state: &'static str,
 }
 
@@ -260,6 +274,8 @@ impl Incoming {
     pub const RECEIVING: &'static str = "receiving";
     /// Its device is connected; it waits behind another of its tracks.
     pub const QUEUED: &'static str = "queued";
+    /// Its device is connected; nothing is asked for while a take records.
+    pub const HELD: &'static str = "held";
     /// Its device is not connected to this host.
     pub const OFFLINE: &'static str = "offline";
 }
@@ -273,9 +289,12 @@ pub struct LiveSync {
     pub receiving: BTreeMap<(String, String), u8>,
     /// Devices with a connection to this host.
     pub connected: BTreeSet<String>,
+    /// A take is recording: nothing is asked for until it stops.
+    pub recording: bool,
 }
 
-/// Every track a call folder still expects (offered, not verified), with
+/// Every track a call folder still expects (offered and not verified, or
+/// recorded by a device that dropped out before it could offer it), with
 /// where each stands, given what is live now. Oldest take first.
 pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Incoming> {
     let mut out = Vec::new();
@@ -291,23 +310,46 @@ pub fn incoming_in_call(call_dir: &Path, call: &str, live: &LiveSync) -> Vec<Inc
                 continue;
             }
         };
+        let expected = Expected::read(&dir).unwrap_or_else(|e| {
+            warn!(call = %call, take, error = %e, "who recorded the take not read for the home");
+            Expected::default()
+        });
+        let entries = read_entries(&dir).unwrap_or_default();
+        // A connected device that has offered nothing yet is still recording,
+        // or just finishing its file.
+        for m in expected.missing(&entries) {
+            if !live.connected.contains(&m.device) {
+                out.push(Incoming {
+                    call: call.to_string(),
+                    take,
+                    participant: m.name,
+                    file: String::new(),
+                    size: 0,
+                    percent: 0,
+                    state: Incoming::OFFLINE,
+                });
+            }
+        }
         // Media only: a track's sidecar and timing file follow it and are
         // tiny; listing them buried the track itself.
         for u in left
             .into_iter()
             .filter(|u| crate::tracks::is_media(&u.entry))
+            .filter(|u| expected.waits_for(&u.entry.participant))
         {
             let o = &u.entry.offer;
             let key = (o.device.clone(), o.name.clone());
             let (percent, state) = match live.receiving.get(&key) {
+                Some(p) if live.recording => (*p, Incoming::HELD),
                 Some(p) => (*p, Incoming::RECEIVING),
                 None => {
                     let p = (u.have * 100 / u.total.max(1)).min(99) as u8;
-                    if live.connected.contains(&o.device) {
-                        (p, Incoming::QUEUED)
-                    } else {
-                        (p, Incoming::OFFLINE)
-                    }
+                    let state = match live.connected.contains(&o.device) {
+                        true if live.recording => Incoming::HELD,
+                        true => Incoming::QUEUED,
+                        false => Incoming::OFFLINE,
+                    };
+                    (p, state)
                 }
             };
             out.push(Incoming {
@@ -400,6 +442,7 @@ impl<C: Clock + Clone> Call<C> {
             a.clear();
         }
         self.aligned_seeded = false;
+        self.expected.clear();
         self.tracks_sent.clear();
         self.calls_sent.clear();
         self.calls_dirty = true;
@@ -590,6 +633,36 @@ impl<C: Clock + Clone> Call<C> {
         rooms::set_archived(&dir, archived).map_err(|e| e.to_string())?;
         info!(room = %room, call = %call, archived, "call archived or restored");
         self.calls_dirty = true;
+        Ok(())
+    }
+
+    /// The home's "Stop waiting" for one person's recordings of a take.
+    /// Whatever comes after all is still received.
+    pub(super) fn stop_waiting(
+        &mut self,
+        room: &str,
+        call: &str,
+        take: TakeId,
+        participant: &str,
+    ) -> Result<(), String> {
+        let path = self
+            .rooms
+            .room_dir(room)
+            .join(call)
+            .join(crate::tracks::take_dir(take));
+        if !self.rooms.exists(room) || !rooms::is_call_id(call) || !path.is_dir() {
+            return Err(format!("no take {} in the call {call}", take.0));
+        }
+        let dir = FsStorage::new(path).map_err(|e| e.to_string())?;
+        let open = room == self.room_name && self.call_id.as_deref() == Some(call);
+        if open {
+            self.expected_of(&dir, take).stop_waiting(&dir, participant)
+        } else {
+            Expected::read(&dir).and_then(|mut e| e.stop_waiting(&dir, participant))
+        }
+        .map_err(|e| format!("not saved: {e}"))?;
+        crate::stillarriving::update(take.0, &dir);
+        info!(room = %room, call = %call, take = take.0, name = %participant, "no longer waiting for a recording");
         Ok(())
     }
 
@@ -845,8 +918,11 @@ impl<C: Clock + Clone> Call<C> {
     }
 
     /// Transfers under way and devices connected now, for the home.
-    fn live_sync(&self) -> LiveSync {
-        let mut live = LiveSync::default();
+    pub(super) fn live_sync(&self) -> LiveSync {
+        let mut live = LiveSync {
+            recording: matches!(self.status, TakeStatus::Recording { .. }),
+            ..LiveSync::default()
+        };
         let mut note = |device: Option<&str>, p: &Puller<FsStorage, _>| {
             if let Some(d) = device {
                 live.connected.insert(d.to_string());
@@ -879,6 +955,15 @@ impl<C: Clock + Clone> Call<C> {
         let default = self.rooms.default_room();
         let live_call = if live { self.call_id.clone() } else { None };
         let sync = self.live_sync();
+        let recording = match self.status {
+            TakeStatus::Recording {
+                take, started_us, ..
+            } => Some(RecordingTake {
+                take: take.0,
+                started_ms: (started_us / 1000).max(0) as u64,
+            }),
+            TakeStatus::Idle => None,
+        };
         let views = rooms::list_rooms(&self.rooms.library)
             .into_iter()
             .filter(|r| self.rooms.exists(r))
@@ -930,6 +1015,7 @@ impl<C: Clock + Clone> Call<C> {
                     locked: state.locked,
                     password: state.password,
                     live: room_live,
+                    recording: recording.filter(|_| room_live),
                     current,
                     calls: Vec::new(),
                     default: name == default,
@@ -1181,6 +1267,48 @@ mod tests {
         };
         assert_eq!(state("David"), (40, Incoming::RECEIVING));
         assert_eq!(state("greg"), (0, Incoming::QUEUED));
+
+        // A take records: neither moves until it stops.
+        live.recording = true;
+        let now = incoming_in_call(&dir, "2026-12-16", &live);
+        let held: Vec<_> = now.iter().map(|t| (t.percent, t.state)).collect();
+        assert!(
+            held.contains(&(40, Incoming::HELD)) && held.contains(&(0, Incoming::HELD)),
+            "{held:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn the_home_lists_who_dropped_out_before_offering_their_track() {
+        let (dir, _) = call_dir("dropped");
+        let take = FsStorage::new(dir.join("take01")).unwrap();
+        let mut who = Expected::read(&take).unwrap();
+        who.recorded(&take, "dev-greg", "greg").unwrap();
+        who.recorded(&take, "dev-rachel", "Rachel").unwrap();
+        let rachel = |live: &LiveSync| {
+            incoming_in_call(&dir, "2026-12-16", live)
+                .into_iter()
+                .filter(|t| t.participant == "Rachel")
+                .collect::<Vec<_>>()
+        };
+        let gone = rachel(&LiveSync::default());
+        assert_eq!(gone.len(), 1, "Rachel's track is known to be missing");
+        assert_eq!(
+            (gone[0].file.as_str(), gone[0].state),
+            ("", Incoming::OFFLINE)
+        );
+
+        // Connected: she is recording, or finishing her file.
+        let mut live = LiveSync::default();
+        live.connected.insert("dev-rachel".into());
+        assert_eq!(rachel(&live), []);
+
+        // Given up on, whether offered (greg) or not.
+        who.stop_waiting(&take, "Rachel").unwrap();
+        who.stop_waiting(&take, "greg").unwrap();
+        let left = incoming_in_call(&dir, "2026-12-16", &LiveSync::default());
+        assert_eq!(left.len(), 1, "only David's: {left:?}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

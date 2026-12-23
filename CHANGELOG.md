@@ -12,17 +12,59 @@ moves them under the new version (docs/release.md).
 
 - Settings, Updates shows the installed version (a beta reads as "0.1.6 beta, built
   2026-12-14").
+
 - Settings, Updates has a "Check for updates" button, as the tray menu does, and says what
   it found; once an update is downloaded it offers Restart to update.
 
+- A producer who leaves while a take records is asked first: stop it and leave, or leave it
+  recording. The question says whether anyone left in the call could stop it.
+
+- The host's rooms page says when a take is recording and has a Stop take button, so a take
+  can be stopped after every producer has left the call.
+
+- Producers are told when someone drops out of the call during a take, and the count at the top
+  says so too ("2 of 2 recording, 1 gone").
+
+- Someone who drops out of the call during a take and does not come back is listed as
+  missing, in the call, after leaving it and on the rooms page. Before, their recording was
+  never mentioned and the take looked complete.
+
+- The rooms page says whom to ask for recordings that are still to arrive, with a message to
+  copy for them, and each call says whether all its recordings are here. "Stop waiting" takes
+  one that will never come off the list; it is still saved if it does come.
+
+- A take's `aligned` folder holds a "STILL ARRIVING.txt" note naming whose recordings are not
+  there yet, until they are.
+
+- Reloading or closing a guest's browser page during a take asks first.
+
 ### Changed
 
+- When a late recording arrives, the aligned tracks already in the folder keep their timing
+  and are left as they are, so editing can start before everyone's is in. Before, a late track
+  that had started earliest moved the start of the take and rewrote all of them.
+- Recordings from someone who is not connected say "device offline" instead of "waiting to
+  send".
+- Takes of an earlier call are aligned as each recording arrives, as in the open call, instead
+  of only once all of them have.
+- On a page narrower than 1600 px, People no longer opens by itself beside the transcript, so
+  the call keeps most of the page. The top bar's buttons stay on one row on a laptop.
+- The Recordings panel names your tracks in words ("Take 3, microphone: delivered") instead of
+  by file, and says each thing once.
+- Recordings that wait for a take to stop say so, on the rooms page and after leaving a call,
+  instead of "next in line".
 - Aligned tracks are named `<track>.aligned.flac` (or `.aligned.wav`), like `.lossy.flac`, so
   one copied out of the take's `aligned` folder is still told apart from its raw track.
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
 
+- Enter works where you would expect it: a new room's name, your name and the password in the
+  lobby, and setting a room's password.
+- Renaming a room, or confirming that a call should be deleted, is no longer interrupted when
+  the room's card updates.
+- A problem from a failed try at joining no longer stays on screen after the next try works.
+- A guest's list of joined rooms, and the lobby, show a room's name rather than its folder's.
 - A guest's camera no longer goes missing for everyone else. When the camera opened while the
   page was still connecting, the guest saw their own picture but the others saw a black tile
   until the camera was turned off and on.

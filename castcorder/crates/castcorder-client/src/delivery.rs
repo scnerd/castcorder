@@ -26,11 +26,29 @@ impl Delivery {
     pub fn label(self) -> String {
         match self {
             Delivery::Recording => "recording".into(),
-            Delivery::Waiting => "waiting to sync".into(),
+            Delivery::Waiting => "waiting to send".into(),
             Delivery::Uploading(p) => format!("uploading {p}%"),
-            Delivery::Delivered => "delivered to host (removed here)".into(),
+            Delivery::Delivered => "delivered".into(),
         }
     }
+}
+
+/// A track of this device in words: `take0003-<time>-mic` is "Take 3,
+/// microphone". A name of another shape is shown as it is.
+pub fn in_words(track: &str) -> String {
+    let words = || {
+        let (take, rest) = track.strip_prefix("take")?.split_once('-')?;
+        let take: u32 = take.parse().ok()?;
+        let (_, source) = rest.split_once('-')?;
+        let source = match source {
+            "mic" => "microphone",
+            "cam" => "camera",
+            s if s.starts_with("mic-") => "backup microphone",
+            _ => return None,
+        };
+        Some(format!("Take {take}, {source}"))
+    };
+    words().unwrap_or_else(|| track.to_string())
 }
 
 /// The track an outbox item belongs to: a track's sidecar (`<track>-sidecar`)
@@ -100,6 +118,7 @@ pub fn track_state_label(s: TrackState) -> String {
         TrackState::Receiving { percent } => format!("receiving {percent}%"),
         TrackState::Verified => "verified (received)".into(),
         TrackState::Aligned => "verified, aligned".into(),
+        TrackState::Offline => "their device is offline".into(),
     }
 }
 
@@ -179,9 +198,17 @@ mod tests {
     }
 
     #[test]
+    fn a_track_is_named_in_words() {
+        assert_eq!(in_words("take0003-1798-mic"), "Take 3, microphone");
+        assert_eq!(in_words("take0012-1798-cam"), "Take 12, camera");
+        assert_eq!(in_words("take0001-9-mic-2"), "Take 1, backup microphone");
+        assert_eq!(in_words("take0001"), "take0001");
+    }
+
+    #[test]
     fn labels_say_where_each_track_is() {
         assert_eq!(Delivery::Uploading(7).label(), "uploading 7%");
-        assert_eq!(Delivery::Waiting.label(), "waiting to sync");
+        assert_eq!(Delivery::Waiting.label(), "waiting to send");
         assert_eq!(
             track_state_label(TrackState::Receiving { percent: 3 }),
             "receiving 3%"

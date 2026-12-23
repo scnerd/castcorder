@@ -51,6 +51,7 @@ export async function ownSyncChecks() {
   // L leaves mid-take with its upload held, then goes back to the rooms.
   await L.evaluate(() => { window.__castcorderHoldSync = true; });
   await L.click('#leave');
+  await L.click('#leave-recording');
   await waitFor(() => L.isVisible('#left-home'), 'L sees Back to your rooms', 10000);
   await L.click('#left-home');
   await waitFor(async () => (await L.locator('#nav-rooms').count()) === 1, 'L is on the rooms home', 15000);

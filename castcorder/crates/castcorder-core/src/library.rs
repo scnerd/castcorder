@@ -120,6 +120,35 @@ impl TakeTimes {
     }
 }
 
+/// Append `line` (without its newline) to the JSON-lines file `name` in
+/// `dir`, synced to disk if `durable`. A torn tail is dropped first, so the
+/// new line parses.
+pub(crate) fn append_line<S: Storage>(
+    dir: &S,
+    name: &str,
+    mut line: Vec<u8>,
+    durable: bool,
+) -> io::Result<()> {
+    line.push(b'\n');
+    let existed = dir.exists(name)?;
+    let mut f = dir.open(name)?;
+    let len = f.len()?;
+    let mut buf = vec![0u8; len as usize];
+    castcorder_transfer::io::read_exact_at(&mut f, 0, &mut buf)?;
+    let whole = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1) as u64;
+    if whole != len {
+        f.set_len(whole)?;
+    }
+    f.write_at(whole, &line)?;
+    if durable {
+        f.sync()?;
+        if !existed {
+            dir.sync_dir()?;
+        }
+    }
+    Ok(())
+}
+
 /// Parse a take's [`TIMES`] file; parsing stops at a torn or unparsable line.
 pub fn parse_times(buf: &[u8]) -> TakeTimes {
     let mut t = TakeTimes::default();
@@ -282,21 +311,26 @@ pub struct Unfinished {
     pub total: u64,
 }
 
-/// Every media track of the take folder `dir` that its manifest offers and
-/// does not hold verified, with how much of it is on disk: what the host
-/// still expects (2026-12-16: the host's home showed nothing of three
-/// half-received tracks once the call had closed). Reads only; a torn
-/// manifest tail is ignored, not truncated. Logs are left out.
-pub fn unfinished<S: Storage>(dir: &S, cfg: SyncConfig) -> io::Result<Vec<Unfinished>> {
+/// Every entry of the manifest in the take folder `dir` (none without one).
+/// Reads only; a torn manifest tail is ignored, not truncated.
+pub fn read_entries<S: Storage>(dir: &S) -> io::Result<Vec<ManifestEntry>> {
     if !dir.exists(MANIFEST)? {
         return Ok(Vec::new());
     }
     let mut f = dir.open(MANIFEST)?;
     let mut buf = vec![0u8; f.len()? as usize];
     castcorder_transfer::io::read_exact_at(&mut f, 0, &mut buf)?;
-    let (entries, _) = parse_manifest(&buf);
+    Ok(parse_manifest(&buf).0.into_values().collect())
+}
+
+/// Every media track of the take folder `dir` that its manifest offers and
+/// does not hold verified, with how much of it is on disk: what the host
+/// still expects (2026-12-16: the host's home showed nothing of three
+/// half-received tracks once the call had closed). Reads only; a torn
+/// manifest tail is ignored, not truncated. Logs are left out.
+pub fn unfinished<S: Storage>(dir: &S, cfg: SyncConfig) -> io::Result<Vec<Unfinished>> {
     let mut out = Vec::new();
-    for e in entries.into_values() {
+    for e in read_entries(dir)? {
         if e.verified || e.offer.kind == SourceKind::Log {
             continue;
         }
@@ -796,24 +830,9 @@ impl<S: Storage> Library<S> {
         } else {
             TimeMark::Started { host_us }
         };
-        let mut line = serde_json::to_vec(&mark).map_err(io::Error::other)?;
-        line.push(b'\n');
+        let line = serde_json::to_vec(&mark).map_err(io::Error::other)?;
         let t = self.take(take)?;
-        let existed = t.dir.exists(TIMES)?;
-        let mut f = t.dir.open(TIMES)?;
-        // Drop a torn tail first, so the new line parses.
-        let len = f.len()?;
-        let mut buf = vec![0u8; len as usize];
-        castcorder_transfer::io::read_exact_at(&mut f, 0, &mut buf)?;
-        let whole = buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1) as u64;
-        if whole != len {
-            f.set_len(whole)?;
-        }
-        f.write_at(whole, &line)?;
-        f.sync()?;
-        if !existed {
-            t.dir.sync_dir()?;
-        }
+        append_line(&t.dir, TIMES, line, true)?;
         t.times.apply(&mark);
         Ok(())
     }

@@ -5,16 +5,50 @@
 //! like a finished call.
 
 /// One recording's line: where it stands and how much of it is here.
-/// `state` is the host's `receiving`, `queued` or `offline`.
-pub fn label(state: &str, percent: u8) -> String {
+/// `state` is the host's `receiving`, `queued`, `held` or `offline`;
+/// `offered` is false for one whose device dropped out before it could offer
+/// it.
+pub fn label(state: &str, percent: u8, offered: bool) -> String {
     match state {
+        _ if !offered => "nothing sent yet: their device dropped out while recording".into(),
         "receiving" => format!("receiving, {percent}% here"),
         "queued" if percent > 0 => format!("{percent}% here; device connected, next in line"),
         "queued" => "device connected, next in line".into(),
+        "held" if percent > 0 => format!("{percent}% here; goes on when the take stops"),
+        "held" => "arrives once the take stops".into(),
         _ if percent > 0 => {
             format!("{percent}% here; paused until their device is back online")
         }
         _ => "paused until their device is back online".into(),
+    }
+}
+
+/// What to do about recordings waiting for a device that is not connected:
+/// ask their people (`who`). `None` when there is nobody to ask.
+pub fn ask(who: &[&str]) -> Option<String> {
+    (!who.is_empty()).then(|| {
+        format!(
+            "Ask {} to open Castcorder, or the call link in the same browser as before, and keep it open until it says everything is delivered.",
+            crate::dropouts::list(who)
+        )
+    })
+}
+
+/// The message to send them, with the room's call link.
+pub fn message(link: &str) -> String {
+    format!(
+        "Part of your Castcorder recording has not reached me yet. Please open the Castcorder app, or this link in the same browser you used for our call, and keep it open until it says everything is delivered. You do not need to join: {link}"
+    )
+}
+
+/// A call's recordings in its row: how many are still to arrive, or that it
+/// is ready to edit. `None` for a call with no takes, or one still going.
+pub fn call_state(takes: u32, missing: usize, live: bool) -> Option<String> {
+    match (takes, missing) {
+        (0, _) => None,
+        (_, 0) if live => None,
+        (_, 0) => Some("All recordings here".into()),
+        (_, n) => Some(format!("{n} still to arrive")),
     }
 }
 
@@ -24,6 +58,7 @@ pub fn key(state: &str) -> &'static str {
     match state {
         "receiving" => "receiving",
         "queued" => "queued",
+        "held" => "held",
         _ => "offline",
     }
 }
@@ -65,22 +100,50 @@ mod tests {
 
     #[test]
     fn each_recording_says_where_it_stands() {
-        assert_eq!(label("receiving", 42), "receiving, 42% here");
-        assert_eq!(label("queued", 0), "device connected, next in line");
+        assert_eq!(label("receiving", 42, true), "receiving, 42% here");
+        assert_eq!(label("queued", 0, true), "device connected, next in line");
         assert_eq!(
-            label("queued", 14),
+            label("queued", 14, true),
             "14% here; device connected, next in line"
         );
         assert_eq!(
-            label("offline", 0),
+            label("offline", 0, true),
             "paused until their device is back online"
         );
         assert_eq!(
-            label("offline", 13),
+            label("offline", 13, true),
             "13% here; paused until their device is back online"
         );
+        assert_eq!(label("held", 0, true), "arrives once the take stops");
+        assert_eq!(
+            label("held", 14, true),
+            "14% here; goes on when the take stops"
+        );
+        assert_eq!(key("held"), "held");
         assert_eq!(key("receiving"), "receiving");
         assert_eq!(key("something new"), "offline");
+    }
+
+    #[test]
+    fn a_recording_never_offered_says_so_and_what_to_do() {
+        assert_eq!(
+            label("offline", 0, false),
+            "nothing sent yet: their device dropped out while recording"
+        );
+        assert_eq!(ask(&[]), None);
+        assert!(
+            ask(&["Greg", "Rachel"])
+                .unwrap()
+                .starts_with("Ask Greg and Rachel to open Castcorder")
+        );
+        assert!(message("https://x/#c").ends_with("https://x/#c"));
+        assert_eq!(call_state(0, 0, false), None);
+        assert_eq!(call_state(2, 0, true), None);
+        assert_eq!(
+            call_state(2, 0, false).as_deref(),
+            Some("All recordings here")
+        );
+        assert_eq!(call_state(2, 1, true).as_deref(), Some("1 still to arrive"));
     }
 
     #[test]

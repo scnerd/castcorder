@@ -52,6 +52,22 @@ pub(super) fn recorded(take: u32) {
 }
 
 /// The person pressed Leave: say what they left, then leave.
+/// Everyone else whose recordings the host still waits for, as a producer
+/// last heard.
+fn others(ui: Ui) -> Vec<String> {
+    if !ui.role.get_untracked().producer {
+        return Vec::new();
+    }
+    let me = ui.name.get_untracked();
+    ui.takes
+        .get_untracked()
+        .map(|s| crate::syncbanner::others(&s, me.trim()))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|o| o.name)
+        .collect()
+}
+
 pub(super) fn leave(ui: Ui) {
     let started = JOINED_MS.get();
     let minutes = if started > 0.0 {
@@ -66,6 +82,8 @@ pub(super) fn leave(ui: Ui) {
         room,
         minutes,
         takes: TAKES.with(|t| t.borrow().len()),
+        others: others(ui),
+        mid_take: ui.take.with_untracked(|t| t.starts_with("recording")),
     }));
     super::leave(ui);
 }

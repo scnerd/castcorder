@@ -47,16 +47,29 @@ pub fn take_dir(take: TakeId) -> String {
     format!("take{:02}", take.0)
 }
 
-/// One take's tracks. `recording` lists who is recording it now (empty when
-/// the take is not recording); each gets a `Recording` row beside whatever of
-/// theirs is already in the manifest (a segment finished mid-take).
-/// `length_s` is how long the take ran, once it stopped.
+/// What goes on around a take's manifest now.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Now<'a> {
+    /// The pulls in progress.
+    pub receiving: &'a [Receiving],
+    /// The take's aligned tracks, if it has been aligned.
+    pub aligned: Option<&'a BTreeSet<(String, String)>>,
+    /// Who is recording the take now (empty when it is not recording).
+    pub recording: &'a [String],
+    /// The devices with a connection to the host.
+    pub connected: &'a [String],
+    /// Who recorded the take, is not connected and never offered a track.
+    pub missing: &'a [String],
+}
+
+/// One take's tracks. Whoever is recording it gets a `Recording` row beside
+/// whatever of theirs is already in the manifest (a segment finished
+/// mid-take), and whoever is missing an `Offline` one. `length_s` is how long
+/// the take ran, once it stopped.
 pub fn take_tracks(
     take: TakeId,
     entries: &[ManifestEntry],
-    receiving: &[Receiving],
-    aligned: Option<&BTreeSet<(String, String)>>,
-    recording: &[String],
+    now: Now,
     length_s: Option<u32>,
 ) -> TakeTracks {
     let mut tracks: Vec<TrackStatus> = entries
@@ -66,21 +79,26 @@ pub fn take_tracks(
             let o = &e.offer;
             let state = if e.verified {
                 let done = o.kind == SourceKind::Audio
-                    && aligned.is_some_and(|a| a.contains(&(o.device.clone(), o.source.0.clone())));
+                    && now
+                        .aligned
+                        .is_some_and(|a| a.contains(&(o.device.clone(), o.source.0.clone())));
                 if done {
                     TrackState::Aligned
                 } else {
                     TrackState::Verified
                 }
-            } else if let Some(r) = receiving
+            } else if let Some(r) = now
+                .receiving
                 .iter()
                 .find(|r| r.take == take && r.device == o.device && r.name == o.name)
             {
                 TrackState::Receiving {
                     percent: (r.have.min(r.total) * 100 / r.total.max(1)).min(99) as u8,
                 }
-            } else {
+            } else if now.connected.contains(&o.device) {
                 TrackState::Pending
+            } else {
+                TrackState::Offline
             };
             TrackStatus {
                 participant: e.participant.clone(),
@@ -90,12 +108,18 @@ pub fn take_tracks(
             }
         })
         .collect();
-    tracks.extend(recording.iter().map(|who| TrackStatus {
+    let no_file = |who: &String, state| TrackStatus {
         participant: who.clone(),
         file: String::new(),
         kind: SourceKind::Audio,
-        state: TrackState::Recording,
-    }));
+        state,
+    };
+    tracks.extend(
+        now.recording
+            .iter()
+            .map(|w| no_file(w, TrackState::Recording)),
+    );
+    tracks.extend(now.missing.iter().map(|w| no_file(w, TrackState::Offline)));
     tracks.sort_by(|a, b| {
         (&a.participant, a.file.is_empty(), &a.file).cmp(&(
             &b.participant,
@@ -175,6 +199,10 @@ mod tests {
         }
     }
 
+    fn all() -> Vec<String> {
+        ["A", "B", "C"].map(|w| format!("dev-{w}")).into()
+    }
+
     fn states(t: &TakeTracks) -> Vec<(String, TrackState)> {
         t.tracks
             .iter()
@@ -199,7 +227,16 @@ mod tests {
             have: 3,
             total: 4,
         }];
-        let t = take_tracks(TakeId(1), &entries, &receiving, None, &[], None);
+        let t = take_tracks(
+            TakeId(1),
+            &entries,
+            Now {
+                receiving: &receiving,
+                connected: &all(),
+                ..Now::default()
+            },
+            None,
+        );
         assert_eq!(t.dir, "take01");
         assert_eq!(
             states(&t),
@@ -228,9 +265,10 @@ mod tests {
         let t = take_tracks(
             TakeId(1),
             &entries,
-            std::slice::from_ref(&full),
-            None,
-            &[],
+            Now {
+                receiving: std::slice::from_ref(&full),
+                ..Now::default()
+            },
             None,
         );
         assert_eq!(t.tracks[0].state, TrackState::Receiving { percent: 99 });
@@ -238,7 +276,16 @@ mod tests {
             take: TakeId(2),
             ..full
         };
-        let t = take_tracks(TakeId(1), &entries, &[other], None, &[], None);
+        let t = take_tracks(
+            TakeId(1),
+            &entries,
+            Now {
+                receiving: &[other],
+                connected: &all(),
+                ..Now::default()
+            },
+            None,
+        );
         assert_eq!(t.tracks[0].state, TrackState::Pending);
     }
 
@@ -250,7 +297,15 @@ mod tests {
             entry("B", "b-mic", SourceKind::Audio, "wav", true),
         ];
         let aligned: BTreeSet<_> = [("dev-A".to_string(), "mic".to_string())].into();
-        let t = take_tracks(TakeId(1), &entries, &[], Some(&aligned), &[], None);
+        let t = take_tracks(
+            TakeId(1),
+            &entries,
+            Now {
+                aligned: Some(&aligned),
+                ..Now::default()
+            },
+            None,
+        );
         assert_eq!(
             states(&t),
             vec![
@@ -267,9 +322,11 @@ mod tests {
         let t = take_tracks(
             TakeId(1),
             &entries,
-            &[],
-            None,
-            &["B".into(), "A".into()],
+            Now {
+                recording: &["B".into(), "A".into()],
+                connected: &all(),
+                ..Now::default()
+            },
             None,
         );
         assert_eq!(
@@ -278,6 +335,27 @@ mod tests {
                 ("A:".into(), TrackState::Recording),
                 ("B:take01_b-mic.wav".into(), TrackState::Pending),
                 ("B:".into(), TrackState::Recording),
+            ]
+        );
+    }
+
+    #[test]
+    fn whoever_is_not_connected_is_offline_offered_or_not() {
+        let entries = vec![
+            entry("A", "a-mic", SourceKind::Audio, "wav", true),
+            entry("B", "b-mic", SourceKind::Audio, "wav", false),
+        ];
+        let now = Now {
+            connected: &["dev-A".into()],
+            missing: &["Greg".into()],
+            ..Now::default()
+        };
+        assert_eq!(
+            states(&take_tracks(TakeId(1), &entries, now, None)),
+            vec![
+                ("A:take01_a-mic.wav".into(), TrackState::Verified),
+                ("B:take01_b-mic.wav".into(), TrackState::Offline),
+                ("Greg:".into(), TrackState::Offline),
             ]
         );
     }

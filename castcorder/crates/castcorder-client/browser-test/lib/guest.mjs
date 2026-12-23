@@ -11,6 +11,10 @@ const FIREFOX_PREFS = {
   'media.volume_scale': '0.0',
 };
 
+// Wide enough that a producer's People panel opens by itself beside the
+// Transcript panel, as the sections expect.
+const WIDE = { width: 1600, height: 900 };
+
 // `display`: the display name joined with (default `name`); the host's
 // stream ids carry it with only letters and digits kept. `device`: Playwright
 // context options for a phone (user agent, viewport, isMobile, hasTouch;
@@ -26,10 +30,10 @@ export async function openGuest(name, extraArgs, base, setup, display = name, qu
     const tone = name === 'A' ? 1000 : 1500;
     const prefs = { ...FIREFOX_PREFS, 'media.navigator.audio.fake_frequency': tone };
     browser = await firefox.launch({ headless: true, firefoxUserPrefs: prefs });
-    ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+    ctx = await browser.newContext({ viewport: WIDE, ignoreHTTPSErrors: true });
   } else {
     browser = await chromium.launch({ headless: true, args: [...BASE_ARGS, ...extraArgs] });
-    ctx = await browser.newContext({ ...device, permissions: ['microphone', 'camera', 'clipboard-read', 'clipboard-write'], ignoreHTTPSErrors: true });
+    ctx = await browser.newContext({ viewport: WIDE, ...device, permissions: ['microphone', 'camera', 'clipboard-read', 'clipboard-write'], ignoreHTTPSErrors: true });
   }
   browsers.push(browser);
   if (MODE === 'fallback') {

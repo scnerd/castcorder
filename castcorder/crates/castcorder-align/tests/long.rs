@@ -317,6 +317,8 @@ fn aligned_wav_is_rf64_past_the_threshold_and_riff_below_it() {
             rf64_threshold: threshold,
             ..AlignConfig::default()
         };
+        // Afresh: a file that would come out the same is left alone.
+        let _ = std::fs::remove_dir_all(p.join("aligned"));
         let s = align_take(&dir, &cfg).unwrap();
         let file = p.join("aligned").join(&s.tracks[0].aligned);
         let bytes = std::fs::read(&file).unwrap();
