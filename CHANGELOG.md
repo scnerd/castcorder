@@ -178,6 +178,7 @@ moves them under the new version (docs/release.md).
 
 - Quitting (or a crash) right after a take no longer leaves it without lined-up files: the next
   start finishes them, and the host's own microphone track, without anybody opening the call.
+
 - On a fast connection to the host (the same network, or the same computer), recordings sent from
   Firefox during a call speed up as they do from Chrome. They stayed at the slow starting speed.
 
