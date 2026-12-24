@@ -115,7 +115,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: editor/crates/editor-app/models
-          key: whisper-large-v3-turbo-q5_0
+          key: editor-whisper-model-v1
           enableCrossOsArchive: true
 
       - name: Fetch the Whisper model
