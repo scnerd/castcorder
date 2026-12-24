@@ -24,10 +24,13 @@ const { page, ok, shot, project, until, folder, recordings, run } = await open(
   { Ann: ann, Ben: ben },
   false,
 );
+// As a person would, this goes by what is on screen: a key pressed before the next cut shows is
+// meant for the last one, and is dropped.
 const answered = async (n) =>
   until(async () => {
-    const { cuts } = await project();
-    return cuts.filter((c) => c.decision !== "open").length === n;
+    const said = await page.textContent("#tally");
+    const [yes, no] = said.match(/\d+/g).map(Number);
+    return yes + no === n;
   }, `${n} answers`);
 
 await run(async () => {
