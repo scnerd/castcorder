@@ -130,11 +130,20 @@ jobs:
           New-Item -ItemType Junction -Path editor\target -Target C:\t | Out-Null
           "CARGO_TARGET_DIR=C:\t" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The cmake crate sets the release flags itself for MSVC and leaves out the optimization, so
+      # whisper.cpp ran many times slower with no GPU. whisper-rs-sys passes these on to cmake.
+      - name: Optimize whisper.cpp (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          "CMAKE_C_FLAGS_RELEASE=/nologo /MD /O2 /Ob2 /DNDEBUG /utf-8" >> $env:GITHUB_ENV
+          "CMAKE_CXX_FLAGS_RELEASE=/nologo /MD /O2 /Ob2 /DNDEBUG /EHsc /utf-8" >> $env:GITHUB_ENV
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: editor
-          key: editor-installers-${{ matrix.name }}
+          key: editor-installers-v1-${{ matrix.name }}
 
       - name: Install cargo-binstall
         uses: taiki-e/install-action@v2
@@ -181,9 +190,10 @@ jobs:
           $out = & "$dir/podcast-editor.exe" --smoke "$env:RUNNER_TEMP/editor-data" 2>&1 | Out-String
           Write-Host $out
           if ($out -notmatch 'APP_READY') { throw 'the page did not start' }
-          $out = & "$dir/podcast-editor.exe" --smoke-words "$env:RUNNER_TEMP/speech.wav" 2>&1 | Out-String
-          Write-Host $out
+          $took = Measure-Command { $script:out = & "$dir/podcast-editor.exe" --smoke-words "$env:RUNNER_TEMP/speech.wav" 2>&1 | Out-String }
+          Write-Host $out "WORDS_TOOK $($took.TotalSeconds) s"
           if ($out -notmatch 'WORDS_OK .*country') { throw 'the model did not write down the speech' }
+          if ($took.TotalSeconds -gt 180) { throw 'the model is far too slow: was whisper.cpp built without optimization?' }
 
       - name: Try the app from the disk image (macOS)
         if: matrix.name == 'macos'
