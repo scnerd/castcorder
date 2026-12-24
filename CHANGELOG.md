@@ -180,6 +180,10 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- A backup microphone is lined up with the rest of the take. In Chrome and in the app it was placed
+  too early by as long as the call page had been open before the backup was added, which moved every
+  other track of the take as well and kept the backup recording for 5 seconds after the stop.
+
 - In the app, a guest's recordings could be sent twice at once while they were still in the call: by
   the call window and by the app itself. It took twice the upload, and the host could then drop the
   guest's connection. Each recording now goes once.

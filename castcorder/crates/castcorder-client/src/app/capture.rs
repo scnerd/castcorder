@@ -148,6 +148,11 @@ pub(super) async fn capture_mstp_window(
     let readable = get(&processor, "readable");
     let msg = worker_cmd("source");
     set(&msg, "readable", &readable);
+    // What it queued before the worker reads it is stamped with this page's
+    // clock (see `session::HandoverClock`).
+    if let Some(p) = window().performance() {
+        set(&msg, "pageOrigin", p.time_origin());
+    }
     try_source(to, msg, Some(&Array::of1(&readable)), SOURCE_TIMEOUT_MS).await
 }
 
