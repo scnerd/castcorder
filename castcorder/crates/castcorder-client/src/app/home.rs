@@ -407,7 +407,19 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
         spawn_local(async move {
             match home_request("GET", "/rooms", None).await {
                 Ok(t) => match serde_json::from_str::<HomeData>(&t) {
-                    Ok(d) => {
+                    Ok(mut d) => {
+                        d.rooms.sort_by_cached_key(|r| {
+                            let latest = r.calls.iter().map(|c| c.started_ms).max();
+                            let shown = if r.title.is_empty() {
+                                &r.name
+                            } else {
+                                &r.title
+                            };
+                            (
+                                crate::roomorder::rank(r.live, r.default, latest),
+                                shown.to_lowercase(),
+                            )
+                        });
                         if data.get_untracked() != d {
                             data.set(d)
                         }

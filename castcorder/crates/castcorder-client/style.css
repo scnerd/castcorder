@@ -509,7 +509,7 @@ kbd { font: inherit; font-size: 11px; color: var(--muted); border: 1px solid var
 .home-head.joined { margin-top: 8px; }
 .room-title { display: flex; align-items: center; gap: 10px; }
 .room-line { flex: 1 1 auto; }
-.room-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.room-actions { order: 1; margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .btn.icon { width: 40px; padding: 0; justify-content: center; }
 .room-menu { position: relative; }
 .room-menu > summary { list-style: none; cursor: pointer; }
@@ -780,7 +780,7 @@ details.fold > summary > span:first-of-type { margin-right: auto; }
 .chat-toast span { flex: 1; overflow-wrap: anywhere; }
 
 /* Recordings still arriving after everyone left the call (the home's room card). */
-.room-incoming { flex-basis: 100%; margin: 6px 0 2px; }
+.room-incoming { order: 2; flex-basis: 100%; margin: 6px 0 2px; }
 .room-incoming h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .room-incoming ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .incoming-track { display: grid; grid-template-columns: minmax(160px, 280px) minmax(60px, 1fr) minmax(0, 24em) 7.5em; gap: 10px; align-items: center; font-size: 13px; }

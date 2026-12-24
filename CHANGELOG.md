@@ -118,6 +118,9 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- The home page lists the room in use first, then the one recorded last, not in the order of their
+  names. Join stays at the top of a room's card while recordings are still to arrive.
+
 - Guests see "Recording" on every tile during a take, not only on the host's and their own. What is
   wrong with someone's recording is still told only to producers and to them.
 
