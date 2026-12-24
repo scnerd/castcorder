@@ -64,6 +64,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
+use std::sync::{Arc, Weak};
 
 use castcorder_port_disk::{Storage, StorageFile};
 use castcorder_protocol::rpc::MessageChannel;
@@ -455,6 +456,10 @@ pub struct Library<S: Storage> {
     cfg: SyncConfig,
     takes: BTreeMap<u32, Take<S>>,
     members: Option<Members<S::File>>,
+    /// The tracks being received now, by (take, device, name), each while the
+    /// [`Pull`] that receives it lives: one device may offer a track over two
+    /// connections, and two receivers of one file would undo each other.
+    receiving: BTreeMap<(u32, String, String), Weak<()>>,
 }
 
 impl<S: Storage> Library<S> {
@@ -469,7 +474,29 @@ impl<S: Storage> Library<S> {
             cfg,
             takes: BTreeMap::new(),
             members: None,
+            receiving: BTreeMap::new(),
         })
+    }
+
+    /// Whether some connection receives this track now.
+    fn is_receiving(&self, offer: &TrackOffer) -> bool {
+        // Mostly nothing is being received: then nothing is allocated either.
+        !self.receiving.is_empty()
+            && self
+                .receiving
+                .get(&(offer.take.0, offer.device.clone(), offer.name.clone()))
+                .is_some_and(|w| w.strong_count() > 0)
+    }
+
+    /// This track is being received for as long as the answer is kept.
+    fn claim(&mut self, offer: &TrackOffer) -> Arc<()> {
+        self.receiving.retain(|_, w| w.strong_count() > 0);
+        let claim = Arc::new(());
+        self.receiving.insert(
+            (offer.take.0, offer.device.clone(), offer.name.clone()),
+            Arc::downgrade(&claim),
+        );
+        claim
     }
 
     fn members(&mut self) -> io::Result<&mut Members<S::File>> {
@@ -1056,6 +1083,8 @@ struct Pull<F: StorageFile> {
     call: Option<String>,
     entry: ManifestEntry,
     receiver: Receiver<F>,
+    /// Keeps every other connection from receiving it too.
+    _claim: Arc<()>,
     verified_recorded: bool,
     rejected: u64,
     logged_quarter: u64,
@@ -1082,6 +1111,9 @@ pub struct Puller<S: Storage, C: MessageChannel> {
     /// Queued items the host's disk has no room for, and how much was free
     /// when that was seen: tried again once there is more.
     no_room: BTreeMap<QueueKey, u64>,
+    /// Queued items another connection of the device is delivering now: looked
+    /// at afresh on every poll.
+    elsewhere: BTreeSet<QueueKey>,
 }
 
 /// Room a transfer leaves on the host's disk, for everything else that is
@@ -1111,6 +1143,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             broken: false,
             video_allowed: true,
             no_room: BTreeMap::new(),
+            elsewhere: BTreeSet::new(),
         }
     }
 
@@ -1157,6 +1190,40 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
                 .and_then(|l| l.free_space())
                 .is_ok_and(|free| free < before.saturating_add(MORE_ROOM))
         });
+    }
+
+    /// Leave to another connection what it is delivering already. Once that is
+    /// in, it is confirmed here too; if that connection goes, it goes on here.
+    fn look_elsewhere<L: Libraries<S>>(&mut self, libs: &mut L) -> io::Result<()> {
+        let before = std::mem::take(&mut self.elsewhere);
+        for (k, o) in &self.queue {
+            if library_of(libs, k.6.as_deref()).is_ok_and(|l| l.is_receiving(o)) {
+                self.elsewhere.insert(k.clone());
+            }
+        }
+        // What came in over the other one only needs its confirmation: it must
+        // not set aside what is under way here.
+        for k in before.difference(&self.elsewhere) {
+            let Some(o) = self.queue.get(k) else { continue };
+            let Ok(lib) = library_of(libs, k.6.as_deref()) else {
+                continue;
+            };
+            if let Some(e) = lib.entry(o.take, &o.device, &o.name)?
+                && e.verified
+            {
+                self.done.push_back((e.offer.root, e.offer.name.clone()));
+                self.queue.remove(k);
+            }
+        }
+        Ok(())
+    }
+
+    /// The queued item to ask for next, if any may be.
+    fn next(&self) -> Option<&QueueKey> {
+        self.queue
+            .iter()
+            .find(|(k, o)| !self.waits(k, o) && !self.elsewhere.contains(*k))
+            .map(|(k, _)| k)
     }
 
     /// Video tracks waiting only for [`set_video_allowed`](Self::set_video_allowed):
@@ -1237,8 +1304,18 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
     /// The open call's track being received now, if any: its manifest entry,
     /// the transfer units already on disk and the units in the whole track.
     pub fn receiving(&self) -> Option<(&ManifestEntry, u64, u64)> {
-        self.current.as_ref().filter(|c| c.call.is_none()).map(|c| {
+        self.under_way()
+            .filter(|(call, ..)| call.is_none())
+            .map(|(_, e, have, total)| (e, have, total))
+    }
+
+    /// The track being received now whichever call it is of: as
+    /// [`receiving`](Self::receiving), and first the key its call was offered
+    /// under (`None`: the open call's).
+    pub fn under_way(&self) -> Option<(Option<&str>, &ManifestEntry, u64, u64)> {
+        self.current.as_ref().map(|c| {
             (
+                c.call.as_deref(),
                 &c.entry,
                 c.receiver.units_have(),
                 c.receiver.geometry().n_units(),
@@ -1334,12 +1411,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
     }
 
     fn start_next<L: Libraries<S>>(&mut self, libs: &mut L) -> io::Result<()> {
-        while let Some(next) = self
-            .queue
-            .iter()
-            .find(|(k, o)| !self.waits(k, o))
-            .map(|(k, _)| k.clone())
-        {
+        while let Some(next) = self.next().cloned() {
             let Some(offer) = self.queue.remove(&next) else {
                 break;
             };
@@ -1383,7 +1455,9 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
                 info!(call = %lib.call(), device = %entry.offer.device, take = take.0, track = %entry.file,
                     units = total, size = entry.offer.size, "sync start");
             }
+            let claim = lib.claim(&entry.offer);
             self.current = Some(Pull {
+                _claim: claim,
                 key,
                 call,
                 entry,
@@ -1406,6 +1480,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
             return Ok(false);
         }
         self.look_for_room(libs);
+        self.look_elsewhere(libs)?;
         match self.advance(libs, recording) {
             Err(e) if is_full(&e) => {
                 // Something else filled the disk meanwhile. What the journal
@@ -1445,11 +1520,7 @@ impl<S: Storage, C: MessageChannel> Puller<S, C> {
         // call's leftovers to the call just recorded. It keeps what it
         // received and resumes from there once it is back on top.
         if let Some(c) = &self.current
-            && self
-                .queue
-                .iter()
-                .find(|(k, o)| !self.waits(k, o))
-                .is_some_and(|(k, _)| *k < c.key)
+            && self.next().is_some_and(|k| *k < c.key)
         {
             self.park_current(libs)?;
         }

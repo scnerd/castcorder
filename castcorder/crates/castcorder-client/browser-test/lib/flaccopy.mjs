@@ -85,5 +85,34 @@ export async function flacCopyChecks() {
     return names.length === 0 ? names : null;
   }, 'G\x27s store is empty once the original is delivered', 30000).catch(async () => opfsNames(G));
   check(Array.isArray(left) && left.length === 0, 'nothing of the take is left on G: ' + JSON.stringify(left));
+  await slowCopy(P, G, () => join(callDir(LIB, 'flac-copy'), 'take02'));
   console.log('flaccopy: copy ' + statSync(copy()).size + ' bytes, original ' + statSync(original()).size + ' bytes');
+}
+
+/// A long recording on a slow machine takes minutes to copy: its WAV goes
+/// after the 15 s grace all the same (cast-kx49), and the copy being made
+/// when the host has the WAV is dropped, leaving nothing behind. The worker's
+/// 0 ms timers, which only the copy waits on, stand still for the slow machine.
+async function slowCopy(P, G, take) {
+  const inWorkers = (fn) => Promise.all(G.workers().map((w) => w.evaluate(fn).catch(() => null)));
+  await inWorkers(() => {
+    const real = self.setTimeout.bind(self);
+    self.__held = [];
+    self.setTimeout = (f, ms, ...rest) => (self.__held && ms === 0 ? self.__held.push(f) : real(f, ms, ...rest));
+  });
+  await P.click('#record-video');
+  await P.click('#take-start');
+  await new Promise((r) => setTimeout(r, 3000));
+  await P.click('#take-stop');
+  await waitFor(async () => existsSync(join(take(), 'take02_G_mic.wav')), 'the WAV arrives while its copy is still being made', 45000);
+  const held = await inWorkers(() => (self.__held || []).length);
+  check(held.some((n) => n > 0) && !existsSync(join(take(), 'take02_G_mic.flac')), 'the copy was still being made: ' + JSON.stringify(held));
+  await inWorkers(() => {
+    const waiting = self.__held || [];
+    self.__held = null;
+    for (const f of waiting) f();
+  });
+  const left = await waitFor(async () => ((await opfsNames(G)).length === 0 ? [] : null), 'G\x27s store is empty again', 30000)
+    .catch(async () => opfsNames(G));
+  check(left.length === 0, 'the copy nobody needs any more leaves nothing on G: ' + JSON.stringify(left));
 }

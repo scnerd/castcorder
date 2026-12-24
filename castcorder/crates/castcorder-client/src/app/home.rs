@@ -44,6 +44,9 @@ struct HomeIncoming {
     /// `receiving`, `queued` (device connected) or `offline`.
     #[serde(default)]
     state: String,
+    /// An original whose full-quality copy is on the host.
+    #[serde(default)]
+    copy: bool,
 }
 
 /// One room, as `GET /rooms` says.
@@ -334,6 +337,50 @@ pub(super) fn call_name(started_ms: Option<u64>, id: &str) -> String {
         .map_or_else(|| id.to_string(), when)
 }
 
+/// One recording of an earlier call the host still waits for, as the call
+/// view lists it ([`owed_from_earlier`]).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Earlier {
+    /// The call, take and person.
+    pub(super) what: String,
+    /// Where it stands, in words.
+    pub(super) label: String,
+    /// The same, machine-readable (`data-state`).
+    pub(super) key: &'static str,
+}
+
+/// What this host still waits for from every call but `call` of `room` (ids
+/// are dates: two rooms' calls of a day share one), in any room
+/// (cast-avuu): the call view otherwise shows its own call only, just when the
+/// person who owes last week's recording may be in it. Host machine only.
+pub(super) async fn owed_from_earlier(room: &str, call: &str) -> Result<Vec<Earlier>, String> {
+    let text = home_request("GET", "/rooms", None).await?;
+    let data: HomeData = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    for r in &data.rooms {
+        let earlier = |t: &&HomeIncoming| r.name != room || t.call != call;
+        for t in r.incoming.iter().filter(earlier) {
+            let started = r.calls.iter().find(|c| c.id == t.call);
+            rows.push(Earlier {
+                what: format!(
+                    "{}, {}, take {}: {}",
+                    if r.title.is_empty() {
+                        &r.name
+                    } else {
+                        &r.title
+                    },
+                    call_name(started.map(|c| c.started_ms), &t.call),
+                    t.take,
+                    t.participant
+                ),
+                label: crate::incoming::label(&t.state, t.percent, !t.file.is_empty(), t.copy),
+                key: crate::incoming::key(&t.state),
+            });
+        }
+    }
+    Ok(rows)
+}
+
 /// The link guests open for a room: through the rendezvous when there is
 /// one, else the LAN link (with `?room=` but for the default room).
 fn room_link(r: &HomeRoom, lan: &[String]) -> String {
@@ -404,7 +451,19 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
         spawn_local(async move {
             match home_request("GET", "/rooms", None).await {
                 Ok(t) => match serde_json::from_str::<HomeData>(&t) {
-                    Ok(d) => {
+                    Ok(mut d) => {
+                        d.rooms.sort_by_cached_key(|r| {
+                            let latest = r.calls.iter().map(|c| c.started_ms).max();
+                            let shown = if r.title.is_empty() {
+                                &r.name
+                            } else {
+                                &r.title
+                            };
+                            (
+                                crate::roomorder::rank(r.live, r.default, latest),
+                                shown.to_lowercase(),
+                            )
+                        });
                         if data.get_untracked() != d {
                             data.set(d)
                         }
@@ -711,7 +770,8 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                         // or call: obvious on arrival, not only on its room's card.
                         let all: Vec<HomeIncoming> = data.with(|d| d.rooms.iter().flat_map(|r| r.incoming.clone()).collect());
                         let offline = all.iter().filter(|t| crate::incoming::key(&t.state) == "offline").count();
-                        crate::incoming::summary(all.len(), offline).map(|line| view! {
+                        let originals = all.iter().filter(|t| t.copy).count();
+                        crate::incoming::summary(all.len(), offline, originals).map(|line| view! {
                             <div id="still-to-arrive" class="room-card still-to-arrive" role="status" hidden=move || place.get() != Place::Rooms>
                                 <div class="room-head">
                                     <div class="room-title"><h2>{line}</h2></div>
@@ -1072,7 +1132,7 @@ fn room_card(
                             {ask}
                             <ul>
                                 {rows.into_iter().map(|t| {
-                                    let label = crate::incoming::label(&t.state, t.percent, !t.file.is_empty());
+                                    let label = crate::incoming::label(&t.state, t.percent, !t.file.is_empty(), t.copy);
                                     let key = crate::incoming::key(&t.state);
                                     let body = serde_json::json!({ "room": nm.get_value(), "call": t.call.clone(), "take": t.take, "participant": t.participant.clone() });
                                     let stop = (key == "offline").then(|| view! {
@@ -1260,8 +1320,11 @@ fn room_card(
                                     <span class="small call-takes">{takes(c.takes)}</span>
                                     <span class="small muted call-id" title="Its folder in the room's recordings">{c.id.clone()}</span>
                                     {move || {
-                                        let missing = incoming.with(|l| l.iter().filter(|t| t.call == call_id).count());
-                                        crate::incoming::call_state(c.takes, missing, clive).map(|words| view! {
+                                        let (missing, originals) = incoming.with(|l| {
+                                            let here = l.iter().filter(|t| t.call == call_id);
+                                            (here.clone().count(), here.filter(|t| t.copy).count())
+                                        });
+                                        crate::incoming::call_state(c.takes, missing, originals, clive).map(|words| view! {
                                             <span class="chip call-state" class:ok=missing == 0 class:warn={missing > 0}>{words}</span>
                                         })
                                     }}

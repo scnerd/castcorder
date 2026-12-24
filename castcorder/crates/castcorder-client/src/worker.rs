@@ -68,7 +68,7 @@ use web_sys::{
 };
 
 use crate::js::{call, describe, get, num, object, set, string};
-use crate::session::{ClockWatch, LagFloor, TimestampJump, TimestampWatch};
+use crate::session::{ClockWatch, HandoverClock, LagFloor, TimestampJump, TimestampWatch};
 use crate::wav::{
     HEADER_LEN, frame_offset, frames_in_file, header_frames, interleave_le, parse_header, peak,
     wav_header,
@@ -908,10 +908,11 @@ async fn run_reader(
     track: Option<JsValue>,
     id: f64,
     path: &str,
+    clock: HandoverClock,
 ) {
     let mut acked = false;
     let r = match readable {
-        Ok(readable) => read_source(readable, track, id, path, &mut acked).await,
+        Ok(readable) => read_source(readable, track, id, path, clock, &mut acked).await,
         Err(e) => {
             if let Some(t) = track.as_ref() {
                 let _ = call(t, "stop", &[]);
@@ -978,6 +979,7 @@ async fn read_source(
     track: Option<JsValue>,
     id: f64,
     path: &str,
+    mut clock: HandoverClock,
     acked: &mut bool,
 ) -> Result<(), JsValue> {
     let reader = call(&readable, "getReader", &[])?;
@@ -1006,8 +1008,17 @@ async fn read_source(
         let n = num(&ad, "numberOfFrames") as usize;
         let ch = (num(&ad, "numberOfChannels") as usize).max(1);
         let rate = num(&ad, "sampleRate") as u32;
-        let ts = num(&ad, "timestamp");
+        let dur = n as f64 * 1e6 / f64::from(rate.max(1));
         let now = device_now_us();
+        let (ts, afresh) = clock.place(now_ms() * 1000.0, num(&ad, "timestamp"), dur);
+        if afresh {
+            info!(
+                capture_path = path,
+                "audio queued on the page read; its timing starts afresh"
+            );
+            watch = TimestampWatch::new();
+            lag.reset();
+        }
         if let Some(d) = watch.observe(ts, n as u64, rate) {
             timestamp_jump(path, d, ts);
             lag.reset();
@@ -1029,7 +1040,7 @@ async fn read_source(
         }
         // Read late (a busy worker), audio still has its capture time: its
         // timing must not move by the lag, nor its stop's audio.
-        let captured_to = ts + floor + n as f64 * 1e6 / f64::from(rate.max(1));
+        let captured_to = ts + floor + dur;
         consume(&planes, n, rate, ts, false, generation, Some(captured_to));
         if let Some(d) = drain_for(generation)
             && (captured_to >= d.until_us || now >= d.deadline_us)
@@ -1749,7 +1760,17 @@ pub fn main() {
                 }
                 "source" => {
                     let readable = get(&msg, "readable");
-                    run_reader(Ok(readable), None, num(&msg, "id"), "mstp-window").await;
+                    let page = get(&msg, "pageOrigin").as_f64();
+                    let own = scope().performance().map(|p| p.time_origin());
+                    let ahead = own.zip(page).map_or(0.0, |(w, p)| (w - p) * 1000.0);
+                    run_reader(
+                        Ok(readable),
+                        None,
+                        num(&msg, "id"),
+                        "mstp-window",
+                        HandoverClock::new(ahead),
+                    )
+                    .await;
                     Ok(())
                 }
                 "source-track" => {
@@ -1759,6 +1780,7 @@ pub fn main() {
                         Some(get(&msg, "track")),
                         num(&msg, "id"),
                         "mstp-worker",
+                        HandoverClock::new(0.0),
                     )
                     .await;
                     Ok(())

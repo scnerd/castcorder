@@ -1,14 +1,17 @@
 import { ctx } from './ctx.mjs';
 import { waitFor, text, check } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
+import { ownHost } from './ownhost.mjs';
 
-// The lobby (cast-n56.3), on the main host: a name is required (no
+// The lobby (cast-n56.3), on a host of its own (the first join on the host
+// machine names its person, and later lobbies there start with it): a name is required (no
 // GuestXXXX default), the password field stays hidden until the host asks
 // for one (security.mjs), and the microphone and camera test shows the
 // camera and a moving meter, then closes every track and audio context it
 // opened before Join opens the call's own.
 export async function lobbyChecks() {
-  const { HTTP, INPUT_WAV } = ctx;
+  const { INPUT_WAV } = ctx;
+  const { HTTP } = await ownHost('lobby');
   // A steady test signal (the default fake microphone only beeps now and then).
   const L = await openGuest('L', ['--use-file-for-fake-audio-capture=' + INPUT_WAV], HTTP, undefined, '');
   check(!(await L.locator('#join').isEnabled()) && (await L.isVisible('#name-needed'))

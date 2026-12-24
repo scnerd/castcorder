@@ -10,6 +10,14 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- During a call, the host's Recordings panel also lists what earlier calls still owe, in any room, so
+  the host can ask someone who is right there.
+
+- After a call, the host's "You left" page has "Open recordings folder".
+
+- The name you type to join your own first call is kept as your name; the home page no longer asks
+  for it again.
+
 - Opening the call link in a second tab says that this browser is in the call already, before it
   adds you a second time.
 
@@ -113,6 +121,9 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- The home page lists the room in use first, then the one recorded last, not in the order of their
+  names. Join stays at the top of a room's card while recordings are still to arrive.
+
 - Guests see "Recording" on every tile during a take, not only on the host's and their own. What is
   wrong with someone's recording is still told only to producers and to them.
 
@@ -171,6 +182,38 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- On a busy computer, the note that somebody's microphone picks up the others (no headphones) could
+  take minutes or never come: every short hang of the page started the listening over.
+
+- A take could be saved in another room's folder: when a call in one room followed a call in another
+  on the same day while somebody's recording from the first was still arriving.
+
+- A long recording on a slow computer starts on its way to the host 15 seconds after the take, as
+  meant. It waited until its smaller copy was completely made, which can take minutes.
+
+- A backup microphone is lined up with the rest of the take. In Chrome and in the app it was placed
+  too early by as long as the call page had been open before the backup was added, which moved every
+  other track of the take as well and kept the backup recording for 5 seconds after the stop.
+
+- In the app, a guest's recordings could be sent twice at once while they were still in the call: by
+  the call window and by the app itself. It took twice the upload, and the host could then drop the
+  guest's connection. Each recording now goes once.
+
+- In the app, a take's small compressed copy no longer waits until the big original is sent.
+
+- The app no longer reads every recording it still owes from the disk each time it looks for a host
+  that is away, and no longer offers a recording again every five seconds that its host refused.
+
+- A take says who was in the call but not recorded ("Greg not recorded"), for example because their
+  browser could not record. Until now such a take just said "saved".
+
+- The home page says "receiving" with its progress while a guest who reopened the link delivers an
+  older recording; it said "next in line" for the whole transfer. It also counts a recording once,
+  not once for its compressed copy and again for its original.
+
+- A browser guest's recordings are safer until the host has them: the browser is asked not to clear
+  them when its disk runs low.
 
 - A recording that arrived after Castcorder had been restarted, before anybody opened the call again,
   was saved but never lined up with the others, and the "STILL ARRIVING" note kept naming that

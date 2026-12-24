@@ -53,6 +53,7 @@ pub mod pacer;
 pub mod pagelink;
 pub mod pairing;
 pub mod recorders;
+pub mod roomorder;
 pub mod scope;
 pub mod session;
 pub mod signal;

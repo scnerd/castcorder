@@ -942,6 +942,10 @@ pub enum TrackState {
     /// Offered, and the host's disk has no room for it: it waits on its
     /// device until there is (appended).
     NoRoom,
+    /// The person was in the call to the end of the take and their device
+    /// recorded nothing of it: there is no file and none will come
+    /// (appended).
+    NotRecorded,
 }
 
 /// One track of a take, as producers see it.
@@ -1757,6 +1761,9 @@ mod tests {
         assert_eq!(encode(&TrackState::Receiving { percent: 7 }), vec![2, 7]);
         assert_eq!(encode(&TrackState::Verified), vec![3]);
         assert_eq!(encode(&TrackState::Aligned), vec![4]);
+        assert_eq!(encode(&TrackState::Offline), vec![5]);
+        assert_eq!(encode(&TrackState::NoRoom), vec![6]);
+        assert_eq!(encode(&TrackState::NotRecorded), vec![7]);
         assert_eq!(
             encode(&Event::Tracks(TracksState {
                 folder: None,

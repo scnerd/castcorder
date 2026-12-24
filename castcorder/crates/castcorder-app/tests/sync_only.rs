@@ -427,6 +427,19 @@ fn a_guest_that_left_syncs_over_a_sync_only_connection_beside_another_rooms_call
         matches!(answer(&s, &mut s_rpc, id), Response::TrackAccepted { .. }),
         "her own call's track is accepted"
     );
+    // The home says it is arriving, though its call is not the open one (it
+    // read "next in line" until the track was whole).
+    wait("the home shows it arriving", || {
+        s.borrow_mut().step();
+        let (code, body) = request(host.http_addr(), "GET", "/rooms", "");
+        assert_eq!(code, 200, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        v["rooms"].as_array().unwrap().iter().any(|r| {
+            r["incoming"].as_array().unwrap().iter().any(|t| {
+                t["call"] == call.call.as_str() && t["take"] == 1 && t["state"] == "receiving"
+            })
+        })
+    });
     let mut data_end = End {
         guest: s.clone(),
         data: true,
@@ -1036,8 +1049,8 @@ fn the_install_holds_while_a_take_records_and_paces_in_a_call() {
     let id = HostId::parse(host.host_id()).unwrap();
     let scope = format!("link-{}", id.short());
     let disk = SimDisk::new(9);
-    let owe = |name: &str, seed: usize| {
-        let track = data(256 * 1024 + seed);
+    let owe_of = |call: &str, name: &str, size: usize| {
+        let track = data(size);
         let file = format!("{name}.wav");
         let mut f = disk.open(&file).unwrap();
         f.write_at(0, &track).unwrap();
@@ -1059,10 +1072,9 @@ fn the_install_holds_while_a_take_records_and_paces_in_a_call() {
             )
             .unwrap();
         outbox.write(&scope, &offer, 0, &track).unwrap();
-        outbox
-            .finish(&scope, &call.room, &call.call, &offer)
-            .unwrap();
+        outbox.finish(&scope, "show", call, &offer).unwrap();
     };
+    let owe = |name: &str, seed: usize| owe_of(&call.call, name, 256 * 1024 + seed);
     owe("t0", 1);
     let peers = castcorder_host::lan::Peers::default();
     peers.found("h", host.host_id(), vec![lan_addr(&host)]);
@@ -1132,6 +1144,46 @@ fn the_install_holds_while_a_take_records_and_paces_in_a_call() {
         "unpaced is much faster: {fast:?} vs {paced:?}"
     );
     assert!(outbox.list().unwrap().is_empty());
+
+    // An original is under way when its copy is handed over: the copy goes
+    // over the same connection, before the rest of the original (T7).
+    owe("t2-original", 640 * 1024);
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            owe("t2", 3);
+        });
+        service.round(&d, &outbox, &mut route, &dialing, &stop)
+    });
+    assert_eq!(r[0].1.as_ref().map(|r| r.delivered), Ok(2), "{r:?}");
+    let manifest = root.join("a/library/show").join(&call.call);
+    let manifest = std::fs::read_to_string(manifest.join("take01/manifest.jsonl")).unwrap();
+    let verified = |name: &str| {
+        manifest
+            .lines()
+            .position(|l| l.starts_with("{\"Verified\"") && l.contains(&format!("\"{name}\"")))
+            .unwrap_or_else(|| panic!("{name} is not verified: {manifest}"))
+    };
+    assert!(
+        verified("t2") < verified("t2-original"),
+        "the copy came first: {manifest}"
+    );
+
+    // One the host refuses (a call this device was never in) stays, and is
+    // not offered again every round.
+    *side.hold.lock().unwrap() = Hold::default();
+    owe_of("20200101-000000", "t3", 1000);
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert_eq!(r[0].1.as_ref().map(|r| r.refused), Ok(1), "{r:?}");
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert!(r.is_empty(), "it waits before it is offered again: {r:?}");
+    owe("t4", 4);
+    let r = service.round(&d, &outbox, &mut route, &dialing, &stop);
+    assert_eq!(
+        r[0].1.as_ref().map(|r| (r.delivered, r.refused)),
+        Ok((1, 0)),
+        "and holds up nothing else: {r:?}"
+    );
     host.stop();
     let _ = std::fs::remove_dir_all(&root);
 }

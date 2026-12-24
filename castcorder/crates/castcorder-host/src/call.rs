@@ -1780,11 +1780,18 @@ impl<C: Clock + Clone> Call<C> {
             }
             None => (1..=self.last_take).collect(),
         };
+        // Someone who left delivers over a sync-only connection.
+        let open_key = self
+            .call_id
+            .as_ref()
+            .map(|c| format!("{}/{c}", self.room_name));
         let receiving: Vec<crate::tracks::Receiving> = self
             .pullers
             .values()
-            .filter_map(|p| p.receiving())
-            .map(|(e, have, total)| crate::tracks::Receiving {
+            .chain(self.syncers.values().map(|s| &s.puller))
+            .filter_map(|p| p.under_way())
+            .filter(|(key, ..)| key.is_none() || *key == open_key.as_deref())
+            .map(|(_, e, have, total)| crate::tracks::Receiving {
                 take: e.offer.take,
                 device: e.offer.device.clone(),
                 name: e.offer.name.clone(),
@@ -1835,6 +1842,7 @@ impl<C: Clock + Clone> Call<C> {
                 v.into_iter().map(|m| m.name).collect()
             };
             let (finishing, missing) = (names(finishing), names(missing));
+            let not_recorded = expected.not_recorded(&entries);
             let recording: &[String] = if recording_take == Some(take) {
                 &who
             } else {
@@ -1857,6 +1865,7 @@ impl<C: Clock + Clone> Call<C> {
                     missing: &missing,
                     finishing: &finishing,
                     no_room: Some(&live.no_room),
+                    not_recorded: &not_recorded,
                 },
                 length_s,
             ));
@@ -2104,7 +2113,28 @@ impl<C: Clock + Clone> Call<C> {
         self.recorders.take_stopped();
         self.recorders_dirty = true;
         self.publish_recorders();
+        self.note_not_recorded(take);
         Ok((take, host_us))
+    }
+
+    /// A take stopped: note in its folder which guests here recorded nothing of
+    /// it (no microphone, or no room to save it), so that the take says so
+    /// when somebody comes to edit it.
+    fn note_not_recorded(&mut self, take: TakeId) {
+        let here: Vec<(String, String)> = self
+            .names
+            .iter()
+            .filter_map(|(id, name)| Some((self.room.device_of(id.0)?.to_string(), name.clone())))
+            .collect();
+        let Some(dir) = self.take_folder(take) else {
+            return;
+        };
+        let expected = self.expected_of(&dir, take);
+        for (device, name) in here {
+            if let Err(e) = expected.ended(&dir, &device, &name) {
+                warn!(take = take.0, name = %name, error = %e, "not noted that this device recorded nothing");
+            }
+        }
     }
 
     /// Record when a take started or stopped in its folder, for its length

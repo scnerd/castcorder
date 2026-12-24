@@ -31,6 +31,9 @@ pub const RECORDERS: &str = "recorders.jsonl";
 enum Mark {
     /// This device's microphone recorded in the take.
     Recorded { device: String, name: String },
+    /// This device was in the call when the take stopped and never said its
+    /// microphone recorded.
+    NotRecorded { device: String, name: String },
     /// Nobody waits any more for this person's recordings of the take.
     StoppedWaiting { name: String },
 }
@@ -40,6 +43,8 @@ enum Mark {
 pub struct Expected {
     /// Device -> the person's display name.
     devices: BTreeMap<String, String>,
+    /// Device -> the display name of who was there and not recorded.
+    not_recorded: BTreeMap<String, String>,
     /// People nobody waits for any more.
     stopped: BTreeSet<String>,
 }
@@ -74,6 +79,9 @@ impl Expected {
             Mark::Recorded { device, name } => {
                 self.devices.insert(device, name);
             }
+            Mark::NotRecorded { device, name } => {
+                self.not_recorded.insert(device, name);
+            }
             Mark::StoppedWaiting { name } => {
                 self.stopped.insert(name);
             }
@@ -106,6 +114,41 @@ impl Expected {
                 name: name.into(),
             },
         )
+    }
+
+    /// The take stopped with `device`, `name`'s, in the call: note that it
+    /// recorded nothing, unless it said it did.
+    pub fn ended<S: Storage>(&mut self, dir: &S, device: &str, name: &str) -> io::Result<()> {
+        if self.devices.contains_key(device) || self.not_recorded.contains_key(device) {
+            return Ok(());
+        }
+        self.mark(
+            dir,
+            Mark::NotRecorded {
+                device: device.into(),
+                name: name.into(),
+            },
+        )
+    }
+
+    /// Who was in the call as the take stopped and has no recording of it, by
+    /// name: not somebody whose other device recorded, nor anybody with audio
+    /// in the manifest after all.
+    pub fn not_recorded(&self, entries: &[ManifestEntry]) -> Vec<String> {
+        let recorded = |device: &String, name: &String| {
+            self.devices.values().any(|n| n == name)
+                || entries.iter().any(|e| {
+                    e.offer.kind == SourceKind::Audio
+                        && (e.offer.device == *device || e.participant == *name)
+                })
+        };
+        let names: BTreeSet<&String> = self
+            .not_recorded
+            .iter()
+            .filter(|(device, name)| !recorded(device, name))
+            .map(|(_, name)| name)
+            .collect();
+        names.into_iter().cloned().collect()
     }
 
     /// Note that nobody waits any more for `name`'s recordings.
@@ -194,6 +237,29 @@ mod tests {
         let e = Expected::read(&disk).expect("read back");
         assert_eq!(e.missing(&[audio("dev-ann", "Ann")]), []);
         assert!(!e.waits_for("Greg") && e.waits_for("Ann"));
+    }
+
+    #[test]
+    fn somebody_there_to_the_end_without_a_recording_is_not_recorded() {
+        let disk = SimDisk::new(2);
+        let mut e = Expected::default();
+        e.recorded(&disk, "dev-ann", "Ann").expect("ann");
+        for (device, name) in [
+            ("dev-ann", "Ann"),
+            ("dev-greg", "Greg"),
+            ("ann-phone", "Ann"),
+            ("dev-tess", "Tess"),
+        ] {
+            e.ended(&disk, device, name).expect("noted");
+        }
+        let e = Expected::read(&disk).expect("read back");
+        assert_eq!(e.not_recorded(&[]), ["Greg", "Tess"]);
+        assert_eq!(
+            e.not_recorded(&[audio("dev-tess", "Tess")]),
+            ["Greg"],
+            "her track came after all"
+        );
+        assert_eq!(names(&e.missing(&[])), ["Ann"], "nobody waits for Greg's");
     }
 
     #[test]

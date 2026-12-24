@@ -148,6 +148,11 @@ pub(super) async fn capture_mstp_window(
     let readable = get(&processor, "readable");
     let msg = worker_cmd("source");
     set(&msg, "readable", &readable);
+    // What it queued before the worker reads it is stamped with this page's
+    // clock (see `session::HandoverClock`).
+    if let Some(p) = window().performance() {
+        set(&msg, "pageOrigin", p.time_origin());
+    }
     try_source(to, msg, Some(&Array::of1(&readable)), SOURCE_TIMEOUT_MS).await
 }
 
@@ -365,8 +370,29 @@ pub(super) async fn start_capture(ui: Ui, raw: MediaStream, epoch: u32) {
         ));
     } else {
         info!(call = %ctx.call, device = %ctx.device, user_agent = %user_agent, capture_path = chosen, raw_settings = %raw_settings, "recording capture path chosen");
+        keep_storage(&user_agent);
         if !ui.warning.get_untracked().is_empty() {
             ui.warning.set(String::new());
         }
     }
+}
+
+/// Ask the browser to keep this site's storage, where the recordings wait
+/// until the host has them: without that it may clear them by itself when the
+/// disk runs low. Chromium decides silently. Firefox would ask the guest with
+/// a prompt of its own in the middle of joining, so it is not asked there.
+fn keep_storage(user_agent: &str) {
+    if user_agent.contains("Firefox/") {
+        return;
+    }
+    let ask = window().navigator().storage().persist();
+    spawn_local(async move {
+        match ask {
+            Ok(p) => match JsFuture::from(p).await {
+                Ok(kept) => info!(kept = kept.as_bool() == Some(true), "browser storage kept"),
+                Err(e) => warn!(error = %describe(&e), "browser storage not asked to be kept"),
+            },
+            Err(e) => warn!(error = %describe(&e), "browser storage not asked to be kept"),
+        }
+    });
 }

@@ -75,6 +75,16 @@ export async function leaveTakeChecks() {
   await P.waitForSelector('#left-call', { state: 'visible', timeout: 10000 });
   check(await idle(), 'Stop and leave stops the take, then leaves');
 
+  // A first-time host: the files are one click away, and the name typed to
+  // join is the name the home would otherwise still ask for.
+  const opened = P.waitForRequest((r) => r.url().endsWith('/folder/open'), { timeout: 5000 }).catch(() => null);
+  await P.click('#left-folder', { timeout: 3000 }).catch(() => {});
+  const body = (await opened)?.postDataJSON();
+  check(body?.room === 'leavetake' && !!body?.call, 'You left opens this call\x27s recordings folder: ' + JSON.stringify(body));
+  check((await G.locator('#left-folder').count()) === 0, 'a guest is not offered the host\x27s folder');
+  const person = await P.evaluate(() => fetch('/person', { headers: { 'X-Castcorder-Native': '1' } }).then((r) => r.json()));
+  check(person.name === 'Pat', 'the name typed to join is this person\x27s name: ' + person.name);
+
   // The link opened twice in one browser: the second lobby says so before it
   // adds the person again, and stops once the first tab has left.
   const again = await G.context().newPage();

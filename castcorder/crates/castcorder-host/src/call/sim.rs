@@ -179,20 +179,28 @@ impl World {
         self.command(|reply| Command::Live { reply })
     }
 
-    /// A new guest device (key byte `key`) offers to the room, as the
-    /// rendezvous or LAN page passes it on: the guest and the host's answer.
-    fn offer(&mut self, key: u8) -> (Shared, Result<String, String>) {
+    /// A new guest device (key byte `key`) offers to `room`, as the
+    /// rendezvous or LAN page passes it on: the guest and the host's
+    /// answer. A `sync_only` one only delivers recordings.
+    fn offer(&mut self, key: u8, room: &str, sync_only: bool) -> (Shared, Result<String, String>) {
         self.guests += 1;
-        let (guest, offer) = Guest::with_crypto(
-            self.net.bind(ip(self.guests + 1)),
-            self.time.clock(SimClockConfig::default()),
-            castcorder_transport::sim::seeded_crypto(self.seed ^ (u64::from(self.guests) << 56)),
-        );
+        let socket = self.net.bind(ip(self.guests + 1));
+        let clock = self.time.clock(SimClockConfig::default());
+        let (guest, offer) = if sync_only {
+            Guest::sync_only(socket, clock)
+        } else {
+            let seed = self.seed ^ (u64::from(self.guests) << 56);
+            Guest::with_crypto(
+                socket,
+                clock,
+                castcorder_transport::sim::seeded_crypto(seed),
+            )
+        };
         let now_ms = self.clock.wall().as_millis() as u64;
         let proof = identity::sign_offer(&[key; 32], &self.audience, None, now_ms, &offer);
         let audience = self.audience.clone();
         let answer = self.command(|reply| Command::Offer {
-            room: Some(ROOM.into()),
+            room: Some(room.into()),
             name: format!("g{key}"),
             offer_sdp: offer,
             device: String::new(),
@@ -201,7 +209,7 @@ impl World {
             cert: None,
             audience,
             at_host: false,
-            sync_only: false,
+            sync_only,
             call: None,
             reply,
         });
@@ -213,7 +221,12 @@ impl World {
     /// Offer, connect and Join: the guest, its RPC client, and when (in
     /// simulated time) it was told it joined.
     fn join(&mut self, key: u8) -> (Shared, RpcClient<End>, Duration) {
-        let (g, answer) = self.offer(key);
+        self.join_room(key, ROOM)
+    }
+
+    /// [`Self::join`] any `room`.
+    fn join_room(&mut self, key: u8, room: &str) -> (Shared, RpcClient<End>, Duration) {
+        let (g, answer) = self.offer(key, room, false);
         g.borrow_mut().accept_answer(&answer.expect("admitted"));
         self.run_until(Duration::from_secs(15), "connected", |_| {
             g.borrow().connected
@@ -366,4 +379,79 @@ fn a_room_says_whether_wavs_stay_else_the_host_default() {
             .set_room_keep_wav("no-such-room", Some(true))
             .is_err()
     );
+}
+
+/// Two guests are in the call for a take and only the first one's microphone
+/// records: the take says that the other was not recorded, and still does once
+/// its folder is read again (it lists nobody from memory).
+#[test]
+fn a_take_says_who_was_there_and_not_recorded() {
+    use castcorder_protocol::{SourceAck, SourceId, SourceKind, SourceState, TrackState};
+    let mut w = World::new(5);
+    let (_a, mut a_rpc, _) = w.join(1);
+    let (_b, _b_rpc, _) = w.join(2);
+    let (take, _) = w
+        .command(|reply| Command::StartTake { reply })
+        .expect("started");
+    let ack = a_rpc
+        .send(Request::SourceAck(SourceAck {
+            take,
+            source: SourceId("mic".into()),
+            kind: SourceKind::Audio,
+            state: SourceState::Recording,
+        }))
+        .unwrap();
+    w.run_until(Duration::from_secs(15), "the ack is answered", |_| {
+        a_rpc.poll().unwrap();
+        a_rpc.take_response(ack).is_some()
+    });
+    w.command(|reply| Command::StopTake { reply })
+        .expect("stopped");
+    let states = |w: &mut World| -> Vec<(String, TrackState)> {
+        let t = w.call.tracks_state().takes.remove(0).tracks;
+        t.into_iter().map(|t| (t.participant, t.state)).collect()
+    };
+    let want = [
+        ("g1".to_string(), TrackState::Pending),
+        ("g2".to_string(), TrackState::NotRecorded),
+    ];
+    assert_eq!(states(&mut w), want);
+    w.call.expected.clear();
+    assert_eq!(states(&mut w), want, "from the take's folder");
+}
+
+// transfers: T12
+/// Two shows on one day (their calls are both named by the date), and somebody
+/// still delivers a recording in the background as the host goes from one to
+/// the other: each room's take is in that room's folder.
+#[test]
+fn a_take_is_filed_in_its_own_room_while_somebody_still_delivers() {
+    let mut w = World::new(6);
+    let second = w.call.rooms.create_room("Second show").unwrap();
+    let mut open = Room::new(false);
+    open.set_open(true);
+    let room_json = w.call.rooms.room_dir(&second).join("room.json");
+    std::fs::write(room_json, open.to_json()).unwrap();
+    let (first_guest, _rpc, _) = w.join(1);
+    let first_call = w.call.call_id.clone().expect("a call is open");
+    let (delivers, answer) = w.offer(1, ROOM, true);
+    let answer = answer.expect("a device that was in the call may deliver");
+    delivers.borrow_mut().accept_answer(&answer);
+    w.all.retain(|g| !Rc::ptr_eq(g, &first_guest));
+    w.run_until(Duration::from_secs(15), "the first call is over", |w| {
+        !w.call.is_live()
+    });
+    let (_g, _rpc, _) = w.join_room(2, &second);
+    assert_eq!(w.call.call_id.as_deref(), Some(first_call.as_str()));
+    let (take, _) = w
+        .command(|reply| Command::StartTake { reply })
+        .expect("started");
+    w.command(|reply| Command::StopTake { reply })
+        .expect("stopped");
+    let folder = |room: &str| {
+        let call = w.call.rooms.room_dir(room).join(&first_call);
+        call.join(format!("take{:02}", take.0))
+    };
+    assert!(folder(&second).is_dir(), "in the second room's folder");
+    assert!(!folder(ROOM).exists(), "nothing of it in the first room's");
 }

@@ -117,6 +117,7 @@ pub(super) fn pump_rpc(ui: Ui) {
                     e.clock = Default::default();
                     e.next_ping = 0.0;
                     ui.participant.set(participant.0.to_string());
+                    super::person::name_from_join(ui.name.get_untracked());
                     super::chat::joined();
                     match rpc.send(Request::GetTakeStatus) {
                         Ok(id) => e.status_request = Some(id),

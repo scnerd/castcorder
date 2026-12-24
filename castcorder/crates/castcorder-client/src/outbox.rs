@@ -324,11 +324,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         if has_flac_offer || has_original {
             continue;
         }
-        if COPYING.with(|c| c.borrow().contains(&track)) {
-            if copy_grace(&track) {
-                copying = true;
-                prepare_later();
-            }
+        if COPYING.with(|c| c.borrow().contains(&track)) && copy_grace(&track) {
+            copying = true;
+            prepare_later();
             continue;
         }
         // How this track goes: as before, or its FLAC copy first (made now
@@ -358,14 +356,25 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             continue;
         }
         // A file another tab holds (OPFS: one sync handle per file) is
-        // skipped this pass, never an error for the whole outbox.
-        let wav = match open_existing(&dir, n).await {
-            Opened::Open(w) => w,
-            Opened::Missing | Opened::Busy(_) => {
-                h.close();
-                audio_busy = true;
-                info!(track = %track, "track in use elsewhere; not offered this pass");
-                continue;
+        // skipped this pass, never an error for the whole outbox. The copy
+        // being made here has it open: the outbox shares that handle.
+        let shared = held(n);
+        let copier_has_it = shared.is_some();
+        let wav = match shared {
+            Some(w) => w,
+            None => match open_existing(&dir, n).await {
+                Opened::Open(w) => w,
+                Opened::Missing | Opened::Busy(_) => {
+                    h.close();
+                    audio_busy = true;
+                    info!(track = %track, "track in use elsewhere; not offered this pass");
+                    continue;
+                }
+            },
+        };
+        let close_wav = || {
+            if !copier_has_it {
+                wav.close();
             }
         };
         if copy && !sent && !ready {
@@ -374,7 +383,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             start_copy(track.clone());
             if copy_grace(&track) {
                 h.close();
-                wav.close();
+                close_wav();
                 copying = true;
                 prepare_later();
                 continue;
@@ -404,7 +413,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
                 )),
                 Opened::Missing | Opened::Busy(_) => {
                     h.close();
-                    wav.close();
+                    close_wav();
                     audio_busy = true;
                     info!(track = %track, "FLAC copy in use elsewhere; not offered this pass");
                     continue;
@@ -433,7 +442,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
             Opened::Missing => None,
             Opened::Busy(_) => {
                 h.close();
-                wav.close();
+                close_wav();
                 if let Some((_, f)) = &flac {
                     release(&f.file_name());
                 }
@@ -580,7 +589,11 @@ fn start_copy(track: String) {
             }
             Err(e) => {
                 warn!(track = %track, error = %e, "no FLAC copy; the WAV goes as it is");
-                if let Ok(dir) = tracks_dir().await {
+                // Not for a WAV the host got meanwhile: nothing would ever
+                // take the marker away.
+                if let Ok(dir) = tracks_dir().await
+                    && exists(&dir, &format!("{track}.wav")).await
+                {
                     let _ = touch(&dir, &format!("{track}{NO_FLAC}")).await;
                 }
             }
@@ -704,10 +717,18 @@ async fn make_copy(track: &str) -> Result<(), String> {
         Ok(())
     }
     .await;
-    if shared.is_none() {
-        release(&format!("{track}.wav"));
+    // The outbox may have taken the WAV up meanwhile, on this same handle.
+    let original = format!("{track}{}", castcorder_core::sync::ORIGINAL);
+    let sending = OUTBOX.with(|o| o.borrow().as_ref().is_some_and(|o| o.contains(&original)));
+    if shared.is_none() && !sending {
+        release(&wav_name);
     }
     release(&name);
+    let result = if exists(&dir, &wav_name).await {
+        result
+    } else {
+        Err("the WAV was delivered before its copy was made".into())
+    };
     match result {
         Ok(()) => touch(&dir, &format!("{track}{FLAC_OK}")).await.map_err(js),
         Err(e) => {
