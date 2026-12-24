@@ -106,6 +106,30 @@ impl Source {
     }
 }
 
+/// What a file is and how many frames it has, without reading its audio.
+pub fn probe(path: &Path) -> Result<(Format, i64), AudioError> {
+    let flac = (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("flac"));
+    if flac {
+        let reader = claxon::FlacReader::open(path).map_err(|source| AudioError::Flac {
+            path: path.into(),
+            source,
+        })?;
+        let info = reader.streaminfo();
+        if let Some(frames) = info.samples {
+            let format = Format {
+                rate: info.sample_rate,
+                channels: info.channels as u16,
+                bits: info.bits_per_sample as u16,
+                float: false,
+            };
+            return Ok((format, frames as i64));
+        }
+    }
+    // A WAV opens at once, and a FLAC written as a stream does not say how long it is.
+    let source = Source::open(path)?;
+    Ok((source.format(), source.frames()))
+}
+
 pub(crate) fn full_scale(bits: u16) -> f64 {
     2f64.powi(i32::from(bits) - 1)
 }

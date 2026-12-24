@@ -1,6 +1,6 @@
 [package]
 name = "editor-cli"
-description = "Runs the editor's core from a plan file, until there is an app."
+description = "Runs the editor's core from a plan file, without the app."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,7 @@ metal = ["editor-words/metal"]
 editor-audio.workspace = true
 editor-core.workspace = true
 editor-find.workspace = true
+editor-project.workspace = true
 editor-sesx.workspace = true
 editor-words.workspace = true
 serde.workspace = true

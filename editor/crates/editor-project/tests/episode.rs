@@ -1,0 +1,303 @@
+//! An episode from opening it to handing it over, with real files and no Whisper.
+
+use editor_core::{Cut, Decision, Kind, Span};
+use editor_find::Word;
+use editor_project::*;
+use editor_words::PROMPT;
+use std::f64::consts::TAU;
+use std::path::{Path, PathBuf};
+
+const RATE: u32 = 16_000;
+
+fn at(seconds: f64) -> i64 {
+    samples(seconds, RATE)
+}
+
+/// What each sound of a track is, and when.
+type Script<'a> = &'a [(&'a str, f64, f64)];
+
+const ANN: Script = &[
+    ("so", 1.0, 2.0),
+    ("um", 2.6, 3.0),
+    ("yes", 3.6, 5.0),
+    ("um", 12.0, 12.4),
+    ("then", 13.0, 14.0),
+    ("um", 14.6, 15.0),
+    ("well", 15.6, 17.0),
+];
+const BEN: Script = &[("right", 5.5, 6.5), ("no", 10.5, 11.4)];
+
+fn record(path: &Path, seconds: f64, sounds: Script) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut file = hound::WavWriter::create(path, spec).unwrap();
+    for i in 0..at(seconds) {
+        let t = i as f64 / f64::from(RATE);
+        let loud = sounds.iter().any(|(_, from, to)| (*from..*to).contains(&t));
+        let level = if loud { 0.3 } else { 0.0005 };
+        let sample = level * (TAU * 220.0 * t).sin();
+        file.write_sample((sample * 32767.0) as i16).unwrap();
+    }
+    file.finalize().unwrap();
+}
+
+struct Desk {
+    dir: tempfile::TempDir,
+    library: Library,
+}
+
+impl Desk {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::open(&dir.path().join("app")).unwrap();
+        Self { dir, library }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Records a track, and writes down its words as Whisper would.
+    fn speaker(&self, name: &str, sounds: Script) -> PathBuf {
+        let path = self.path(name);
+        record(&path, 20.0, sounds);
+        let word = |(text, from, to): &(&str, f64, f64)| Word {
+            text: (*text).into(),
+            at: Span::new(at(*from), at(*to)),
+            confidence: 0.9,
+        };
+        let words: Vec<Word> = sounds.iter().map(word).collect();
+        self.library.keep_words(&path, PROMPT, &words).unwrap();
+        path
+    }
+
+    fn files(&self) -> Input {
+        let files = [("Ann.wav", ANN), ("Ben.wav", BEN)];
+        let mut files: Vec<LooseFile> = (files.into_iter())
+            .map(|(name, sounds)| LooseFile {
+                path: self.speaker(name, sounds),
+                at: 0.0,
+            })
+            .collect();
+        let music = self.path("Theme music.wav");
+        record(&music, 1.5, &[("la", 0.0, 1.5)]);
+        files.push(LooseFile {
+            path: music,
+            at: 6.6,
+        });
+        Input::Files(files)
+    }
+
+    fn open(&self, input: Input) -> (Project, Audio) {
+        let mut project = {
+            let opened = episode(&input, guess_kind).unwrap();
+            let show = self.library.show("Bread").unwrap();
+            Project::new("One".into(), input, &opened, &show)
+        };
+        let audio = self.listen(&project);
+        let found = audio.find(&project.style);
+        project.propose(found, audio.episode().length()).unwrap();
+        (project, audio)
+    }
+
+    fn listen(&self, project: &Project) -> Audio {
+        let opened = episode(&project.input, |name| project.kind(name)).unwrap();
+        listen(opened, &project.style, &self.library, None, |_, _| ()).unwrap()
+    }
+}
+
+fn ids(project: &Project) -> Vec<editor_core::SuggestionId> {
+    let all = project.review().unwrap().suggestions();
+    all.iter().map(|s| s.id()).collect()
+}
+
+#[test]
+fn loose_files_become_edited_tracks() {
+    let desk = Desk::new();
+    let (mut project, mut audio) = desk.open(desk.files());
+    assert_eq!(project.kind("Theme music"), TrackKind::Music);
+    let review = project.review().unwrap();
+    let ums = review.suggestions().iter().map(|s| s.proposal());
+    let ums: Vec<_> = ums.filter(|p| p.kind == Kind::Um).collect();
+    assert_eq!(ums.len(), 3, "{ums:?}");
+    // The long pause has music under it, so it is left, and the reason is kept.
+    assert!(project.left.iter().any(|l| l.kind == Kind::Pause));
+
+    // What is played is the recording.
+    let heard = audio.play(0, 1.5, 2.5).unwrap();
+    let loudest = |from: usize, to: usize| heard[from..to].iter().fold(0f32, |m, s| m.max(s.abs()));
+    assert_eq!(heard.len(), at(1.0) as usize);
+    assert!(loudest(0, 7900) > 0.25 && loudest(8100, 16000) < 0.01);
+
+    let all = ids(&project);
+    project
+        .answer(&all[..1], Decision::Accepted, false)
+        .unwrap();
+    project
+        .answer(&all[1..2], Decision::Rejected, false)
+        .unwrap();
+    let review = project.review_mut().unwrap();
+    review.mark(all[1], Some("listen again".into())).unwrap();
+    let to = handoff::suggested(&project);
+    assert_eq!(to, desk.path("One - tightened"));
+    let done = handoff::hand_over(&project, &mut audio, &to).unwrap();
+    assert_eq!(done.cuts, 1);
+    let length = |name: &str| {
+        let file = hound::WavReader::open(to.join(name)).unwrap();
+        f64::from(file.duration()) / f64::from(RATE)
+    };
+    assert!((length("Ann - edited.wav") - (20.0 - done.shorter)).abs() < 0.001);
+    let labels = std::fs::read_to_string(to.join("Markers (Audacity labels).txt")).unwrap();
+    assert!(labels.contains("\tUm (Ann) cut: gap 1.6 s to "), "{labels}");
+    assert!(
+        labels.contains("\tlisten again - Cut rejected\n"),
+        "{labels}"
+    );
+    // Another one goes somewhere else, and what is there is never written over (I3).
+    assert_eq!(handoff::suggested(&project), desk.path("One - tightened 2"));
+    assert!(handoff::hand_over(&project, &mut audio, &to).is_err());
+}
+
+#[test]
+fn answers_are_there_again_after_closing() {
+    let desk = Desk::new();
+    let input = desk.files();
+    let (mut project, _) = desk.open(input.clone());
+    let all = ids(&project);
+    project
+        .answer(&all[..1], Decision::Accepted, false)
+        .unwrap();
+    let own = project.review().unwrap().get(all[1]).unwrap().cut();
+    let dragged = Cut {
+        cut_in: own.cut_in + 160,
+        ..own
+    };
+    project.adjust(all[1], dragged).unwrap();
+    desk.library.keep_project(&project).unwrap();
+
+    let id = Library::id_of(&input);
+    let mut again = desk.library.project(&id).unwrap().unwrap();
+    assert_eq!(again, project);
+    let recent = desk.library.recent().unwrap();
+    assert_eq!(
+        (recent.len(), recent[0].answered, recent[0].there),
+        (1, 1, true)
+    );
+
+    // Other settings find other cuts, but what was touched stays (D4).
+    again.style.joins.pause = 0.4;
+    let audio = desk.listen(&again);
+    let found = audio.find(&again.style);
+    again.propose(found, audio.episode().length()).unwrap();
+    let review = again.review().unwrap();
+    assert_eq!(review.get(all[0]).unwrap().decision(), Decision::Accepted);
+    assert_eq!(review.get(all[1]).unwrap().cut(), dragged);
+    desk.library.forget_project(&id).unwrap();
+    assert_eq!(desk.library.project(&id).unwrap(), None);
+    assert!(desk.path("Ann.wav").exists());
+}
+
+#[test]
+fn a_show_remembers_what_an_episode_taught() {
+    let desk = Desk::new();
+    let (mut project, _) = desk.open(desk.files());
+    let all = ids(&project);
+    let proposal = project.review().unwrap().get(all[0]).unwrap().proposal();
+    let proposal = proposal.clone();
+    let first = project.taste().score(&proposal);
+    for id in &all {
+        project.answer(&[*id], Decision::Rejected, false).unwrap();
+    }
+    assert!(project.taste().score(&proposal) < first);
+    // Changing one's mind counts once, as the last answer.
+    project
+        .answer(&all[..1], Decision::Accepted, false)
+        .unwrap();
+    assert_eq!(project.taste().answers, all.len());
+    // Nothing is learned from what was not heard.
+    project
+        .answer(&all[1..2], Decision::Accepted, true)
+        .unwrap();
+    assert_eq!(project.taste().answers, all.len() - 1);
+
+    let mut show = desk.library.show("Bread").unwrap();
+    project.style.joins.pause = 0.5;
+    project.teach(&mut show);
+    desk.library.keep_show(&show).unwrap();
+    let show = desk.library.show("bread ").unwrap();
+    assert_eq!(show.style.joins.pause, 0.5);
+    assert_eq!(show.tracks["Theme music"], TrackKind::Music);
+    assert!(show.taste.carried_over().score(&proposal) < first);
+}
+
+#[test]
+fn a_session_becomes_a_cut_copy() {
+    let desk = Desk::new();
+    desk.speaker("ann.wav", ANN);
+    // Ann's file is on a track that plays it in two clips, a second later than it was recorded.
+    let clip = |id: i32, from: f64, to: f64| {
+        format!(
+            r#"<audioClip id="{id}" fileID="0" startPoint="{}" endPoint="{}" sourceInPoint="{}"
+              sourceOutPoint="{}" zOrder="{id}" crossFadeHeadClipID="-1" crossFadeTailClipID="-1">
+              <fadeIn startPoint="0" endPoint="0" shape="1" type="log"/>
+              <fadeOut startPoint="{length}" endPoint="{length}" shape="1" type="log"/></audioClip>"#,
+            at(from + 1.0),
+            at(to + 1.0),
+            at(from),
+            at(to),
+            length = at(to - from)
+        )
+    };
+    let text = format!(
+        r#"<sesx><session sampleRate="{RATE}" duration="{}"><tracks>
+        <audioTrack id="1"><trackParameters><name>Ann</name></trackParameters>{}{}</audioTrack>
+        <audioTrack id="2"><trackParameters><name>Empty</name></trackParameters></audioTrack>
+        </tracks></session><files><file id="0" absolutePath="E:\gone\ann.wav" relativePath="ann.wav"/></files></sesx>"#,
+        at(21.0),
+        clip(0, 0.0, 5.0),
+        clip(1, 11.5, 20.0)
+    );
+    let path = desk.path("show.sesx");
+    std::fs::write(&path, &text).unwrap();
+    let (mut project, mut audio) = desk.open(Input::Session(path.clone()));
+    assert_eq!(
+        project.tracks.len(),
+        1,
+        "a track with nothing on it is left out"
+    );
+    // The words are where the clips play them.
+    let words = audio.words(Span::new(0, at(21.0)));
+    let first_um = words.iter().find(|(_, w)| w.text == "um").unwrap();
+    assert_eq!(first_um.1.at.start, at(3.6));
+
+    let all = ids(&project);
+    project.answer(&all, Decision::Accepted, true).unwrap();
+    let to = handoff::suggested(&project);
+    assert_eq!(to, desk.path("show - tightened.sesx"));
+    let done = handoff::hand_over(&project, &mut audio, &to).unwrap();
+    assert_eq!(done.cuts, all.len());
+    let cut = std::fs::read_to_string(&to).unwrap();
+    assert!(cut.contains(r#"relativePath="ann - show - tightened.wav""#));
+    assert!(desk.path("ann - show - tightened.wav").exists());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn numbers_that_make_no_sense_are_refused() {
+    let mut style = ShowStyle::default();
+    style.check().unwrap();
+    style.joins.max_fade = 0.01;
+    assert!(
+        style
+            .check()
+            .unwrap_err()
+            .to_string()
+            .contains("Longest fade")
+    );
+    style.joins.max_fade = f64::NAN;
+    assert!(style.check().is_err());
+}

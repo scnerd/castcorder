@@ -1,0 +1,550 @@
+use crate::read;
+use editor_core::{Cut, Decision, Review, Span, SuggestionId};
+use editor_project::{
+    Audio, Input, Library, LooseFile, Preferences, Project, ProjectTrack, Result, ShowStyle, Stage,
+    episode, guess_kind, handoff, listen, samples,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Everything the window shows, and the work behind it.
+///
+/// Calls answer at once. Listening takes minutes, so it runs on a thread of its own and the page
+/// asks how far it is.
+#[derive(Clone)]
+pub struct Studio(Arc<Shared>);
+
+struct Shared {
+    library: Library,
+    model: Option<PathBuf>,
+    desk: Mutex<Desk>,
+    /// Apart from the desk, so playing a cut never waits for an answer to be saved.
+    audio: Mutex<Option<Audio>>,
+    job: Mutex<Job>,
+}
+
+#[derive(Default)]
+struct Desk {
+    project: Option<Project>,
+    /// The review before each change, the last one at the end.
+    past: Vec<Project>,
+    handoff: Option<Value>,
+}
+
+/// Work that is going on, or what became of it.
+#[derive(Default, Clone)]
+struct Job {
+    /// Counts jobs, so one that was left behind cannot speak for its successor.
+    number: u64,
+    running: bool,
+    stage: String,
+    done: f32,
+    error: Option<String>,
+}
+
+/// How many changes can be undone.
+const UNDO: usize = 200;
+
+fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A panic elsewhere leaves nothing half-changed that saving would make worse.
+    of.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<SuggestionId>,
+    decision: Decision,
+    #[serde(default)]
+    unheard: bool,
+}
+
+#[derive(Deserialize)]
+struct Edges {
+    id: SuggestionId,
+    cut_out: f64,
+    cut_in: f64,
+    fade: f64,
+}
+
+#[derive(Deserialize)]
+struct Note {
+    id: SuggestionId,
+    marker: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    name: String,
+    style: ShowStyle,
+    tracks: Vec<ProjectTrack>,
+}
+
+#[derive(Deserialize)]
+struct Stretch {
+    from: f64,
+    to: f64,
+}
+
+#[derive(Deserialize)]
+struct Play {
+    track: usize,
+    from: f64,
+    to: f64,
+}
+
+impl Studio {
+    /// Keeps everything in `folder`, and listens with the Whisper model at `model`.
+    pub fn open(folder: &Path, model: Option<PathBuf>) -> Result<Self> {
+        Ok(Self(Arc::new(Shared {
+            library: Library::open(folder)?,
+            model,
+            desk: Mutex::default(),
+            audio: Mutex::default(),
+            job: Mutex::default(),
+        })))
+    }
+
+    fn library(&self) -> &Library {
+        &self.0.library
+    }
+
+    fn desk(&self) -> MutexGuard<'_, Desk> {
+        lock(&self.0.desk)
+    }
+
+    /// Does one thing the page asks for, and says what the page should show now.
+    pub(crate) fn call(&self, call: &str, input: Value) -> Result<Value> {
+        match call {
+            "state" => self.state(),
+            "job" => Ok(self.job()),
+            "open" => self.open_paths(read(input)?),
+            "reopen" => self.reopen(&read::<String>(input)?),
+            "forget" => {
+                self.library().forget_project(&read::<String>(input)?)?;
+                self.state()
+            }
+            "close" => {
+                self.close();
+                self.state()
+            }
+            "show" => self.choose_show(&read::<String>(input)?),
+            "setup" => self.set_up(read(input)?),
+            "answer" => {
+                let answer: Ids = read(input)?;
+                self.change(|p| p.answer(&answer.ids, answer.decision, answer.unheard))
+            }
+            "adjust" => {
+                let edges: Edges = read(input)?;
+                self.change(|p| {
+                    let cut = Cut {
+                        cut_out: samples(edges.cut_out, p.rate),
+                        cut_in: samples(edges.cut_in, p.rate),
+                        fade: samples(edges.fade, p.rate),
+                    };
+                    p.adjust(edges.id, cut)
+                })
+            }
+            "mark" => {
+                let note: Note = read(input)?;
+                self.change(|p| Ok(p.review_mut()?.mark(note.id, note.marker)?))
+            }
+            "undo" => self.undo(),
+            "around" => self.around(read(input)?),
+            "overview" => self.overview(read(input)?),
+            "preferences" => {
+                let preferences: Preferences = read(input)?;
+                self.library().keep_preferences(&preferences)?;
+                Ok(json!(preferences))
+            }
+            "hand_over" => self.hand_over(read(input)?),
+            _ => Err(format!("there is no call {call:?}").into()),
+        }
+    }
+
+    fn state(&self) -> Result<Value> {
+        let desk = self.desk();
+        let project = desk.project.as_ref();
+        let mut state = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "preferences": self.library().preferences(),
+            "job": self.job(),
+            "undo": desk.past.len(),
+            "handoff": desk.handoff,
+            "project": project.map(describe).transpose()?,
+        });
+        if project.is_none_or(|p| p.review.is_none()) {
+            let shows = self.library().shows()?;
+            state["shows"] = json!(shows.iter().map(|s| &s.name).collect::<Vec<_>>());
+            state["recent"] = json!(self.library().recent()?);
+        }
+        Ok(state)
+    }
+
+    fn job(&self) -> Value {
+        let job = lock(&self.0.job);
+        json!({
+            "running": job.running,
+            "stage": job.stage,
+            "done": job.done,
+            "error": job.error,
+        })
+    }
+
+    fn close(&self) {
+        *self.desk() = Desk::default();
+        let mut job = lock(&self.0.job);
+        *job = Job {
+            number: job.number + 1,
+            ..Job::default()
+        };
+        drop(job);
+        // Playing may hold it for a moment. The unpacked recordings go with it.
+        *lock(&self.0.audio) = None;
+    }
+
+    /// Opens a session or loose recordings. One that was opened before goes on where it was.
+    fn open_paths(&self, paths: Vec<PathBuf>) -> Result<Value> {
+        let is = |path: &Path, kind: &str| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(kind))
+        };
+        let mut files = Vec::new();
+        let mut session = None;
+        for path in paths {
+            if is(&path, "sesx") {
+                session = Some(path);
+            } else if path.is_dir() {
+                let inside = std::fs::read_dir(&path)?;
+                let inside: std::io::Result<Vec<_>> = inside.map(|e| Ok(e?.path())).collect();
+                files.extend((inside?.into_iter()).filter(|p| is(p, "wav") || is(p, "flac")));
+            } else {
+                files.push(path);
+            }
+        }
+        let input = match session {
+            Some(_) if !files.is_empty() => {
+                return Err("open either a session or loose recordings, not both".into());
+            }
+            Some(path) => Input::Session(path),
+            None if files.is_empty() => return Err("no recordings were found there".into()),
+            None => {
+                files.sort();
+                Input::Files(
+                    (files.into_iter())
+                        .map(|path| LooseFile { path, at: 0.0 })
+                        .collect(),
+                )
+            }
+        };
+        if let Some(known) = self.library().project(&Library::id_of(&input))? {
+            return self.take_up(known);
+        }
+        let opened = episode(&input, guess_kind)?;
+        if opened.reels.is_empty() {
+            return Err("there is no audio in it".into());
+        }
+        // The show of the last project is the best guess.
+        let last = self.library().recent()?.into_iter().next();
+        let show = last.map_or("My show".into(), |r| r.show);
+        let show = self.library().show(&show)?;
+        let project = Project::new(name_of(&input), input, &opened, &show);
+        self.close();
+        self.desk().project = Some(project);
+        self.state()
+    }
+
+    fn reopen(&self, id: &str) -> Result<Value> {
+        let project = self.library().project(id)?.ok_or("no such project")?;
+        self.take_up(project)
+    }
+
+    fn take_up(&self, project: Project) -> Result<Value> {
+        self.close();
+        let listened = project.review.is_some();
+        self.desk().project = Some(project);
+        if listened {
+            self.start_listening(false)?;
+        }
+        self.state()
+    }
+
+    /// Moves an episode that is being set up to another show.
+    fn choose_show(&self, name: &str) -> Result<Value> {
+        if name.trim().is_empty() {
+            return Err("the show needs a name".into());
+        }
+        let show = self.library().show(name)?;
+        let mut desk = self.desk();
+        let project = desk.project.as_mut().ok_or("nothing is open")?;
+        project.belongs_to(&show);
+        drop(desk);
+        self.state()
+    }
+
+    /// Takes the settings and looks for cuts, listening first if that is still to be done.
+    fn set_up(&self, setup: Setup) -> Result<Value> {
+        setup.style.check()?;
+        if lock(&self.0.job).running {
+            return Err("it is still listening".into());
+        }
+        let mut desk = self.desk();
+        let project = desk.project.as_mut().ok_or("nothing is open")?;
+        let same = project.tracks == setup.tracks
+            && project.style.hearing == setup.style.hearing
+            && project.style.prompt == setup.style.prompt;
+        project.name = setup.name.trim().into();
+        project.style = setup.style;
+        project.tracks = setup.tracks;
+        self.library().keep_project(project)?;
+        // The show remembers its style as soon as it is chosen, for the next episode.
+        let mut show = self.library().show(&project.show)?;
+        show.style = project.style.clone();
+        for track in &project.tracks {
+            show.tracks.insert(track.name.clone(), track.kind);
+        }
+        self.library().keep_show(&show)?;
+        let audio = lock(&self.0.audio);
+        if let (true, Some(audio)) = (same, audio.as_ref()) {
+            let before = project.clone();
+            project.propose(audio.find(&project.style), audio.episode().length())?;
+            self.library().keep_project(project)?;
+            desk.past.push(before);
+            desk.handoff = None;
+            drop((audio, desk));
+        } else {
+            drop((audio, desk));
+            self.start_listening(true)?;
+        }
+        self.state()
+    }
+
+    /// Opens the recordings and listens to them on a thread of its own.
+    fn start_listening(&self, find: bool) -> Result<()> {
+        let project = self.desk().project.clone().ok_or("nothing is open")?;
+        let number = {
+            let mut job = lock(&self.0.job);
+            *job = Job {
+                number: job.number + 1,
+                running: true,
+                stage: "Opening the recordings".into(),
+                ..Job::default()
+            };
+            job.number
+        };
+        let studio = self.clone();
+        std::thread::spawn(move || {
+            // Whatever goes wrong in there, the person must not be left waiting.
+            let work = AssertUnwindSafe(|| studio.work(project, find, number));
+            let result = catch_unwind(work)
+                .unwrap_or_else(|_| Err("listening to these recordings went wrong".into()));
+            let mut job = lock(&studio.0.job);
+            if job.number == number {
+                job.running = false;
+                job.error = result.err().map(|e| e.to_string());
+            }
+        });
+        Ok(())
+    }
+
+    fn work(&self, project: Project, find: bool, number: u64) -> Result<()> {
+        let opened = episode(&project.input, |name| project.kind(name))?;
+        let model = self.0.model.as_deref();
+        let heard = listen(
+            opened,
+            &project.style,
+            self.library(),
+            model,
+            |stage, done| {
+                let mut job = lock(&self.0.job);
+                if job.number == number {
+                    job.stage = match stage {
+                        Stage::Opening => "Opening the recordings".into(),
+                        Stage::Listening(file) => format!("Listening to {file}"),
+                        Stage::Measuring(track) => format!("Measuring {track}"),
+                    };
+                    job.done = done;
+                }
+            },
+        )?;
+        let mut desk = self.desk();
+        if lock(&self.0.job).number != number {
+            return Ok(());
+        }
+        let now = desk.project.as_mut().ok_or("nothing is open")?;
+        if find {
+            now.propose(heard.find(&now.style), heard.episode().length())?;
+            self.library().keep_project(now)?;
+        }
+        *lock(&self.0.audio) = Some(heard);
+        Ok(())
+    }
+
+    /// Changes the project, saves it, and makes the change something that can be undone.
+    fn change(&self, change: impl FnOnce(&mut Project) -> Result<()>) -> Result<Value> {
+        let mut desk = self.desk();
+        let project = desk.project.as_mut().ok_or("nothing is open")?;
+        let before = project.clone();
+        if let Err(error) = change(project).and_then(|()| self.library().keep_project(project)) {
+            *project = before;
+            return Err(error);
+        }
+        desk.handoff = None;
+        desk.past.push(before);
+        if desk.past.len() > UNDO {
+            desk.past.remove(0);
+        }
+        drop(desk);
+        self.state()
+    }
+
+    fn undo(&self) -> Result<Value> {
+        let mut desk = self.desk();
+        if let Some(before) = desk.past.pop() {
+            self.library().keep_project(&before)?;
+            desk.project = Some(before);
+            desk.handoff = None;
+        }
+        drop(desk);
+        self.state()
+    }
+
+    /// What is said and breathed in a stretch.
+    fn around(&self, stretch: Stretch) -> Result<Value> {
+        let audio = lock(&self.0.audio);
+        let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
+        let rate = audio.episode().rate;
+        let span = Span::new(samples(stretch.from, rate), samples(stretch.to, rate));
+        let seconds = |samples: i64| samples as f64 / f64::from(rate);
+        let words = audio.words(span);
+        let words = words.iter().map(|(track, word)| {
+            json!([
+                track,
+                word.text,
+                seconds(word.at.start),
+                seconds(word.at.end)
+            ])
+        });
+        let breaths = audio.breaths(span);
+        let breaths = (breaths.iter()).map(|(t, b)| json!([t, seconds(b.start), seconds(b.end)]));
+        Ok(json!({
+            "words": words.collect::<Vec<_>>(),
+            "breaths": breaths.collect::<Vec<_>>(),
+        }))
+    }
+
+    fn overview(&self, steps: usize) -> Result<Value> {
+        let audio = lock(&self.0.audio);
+        let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
+        Ok(json!(audio.overview(steps.clamp(1, 10_000))))
+    }
+
+    /// One track's samples.
+    pub(crate) fn audio(&self, input: Value) -> Result<Vec<f32>> {
+        let play: Play = read(input)?;
+        let mut audio = lock(&self.0.audio);
+        let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+        audio.play(play.track, play.from, play.to)
+    }
+
+    fn hand_over(&self, to: PathBuf) -> Result<Value> {
+        let project = self.desk().project.clone().ok_or("nothing is open")?;
+        // Whoever holds both locks takes the desk first, so this one lets go before it does.
+        let done = {
+            let mut audio = lock(&self.0.audio);
+            let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+            handoff::hand_over(&project, audio, &to)?
+        };
+        let mut show = self.library().show(&project.show)?;
+        project.teach(&mut show);
+        self.library().keep_show(&show)?;
+        let mut desk = self.desk();
+        if let Some(project) = desk.project.as_mut() {
+            project.handed_over = Some(done.path.clone());
+            self.library().keep_project(project)?;
+        }
+        desk.handoff = Some(json!(done));
+        drop(desk);
+        self.state()
+    }
+}
+
+fn name_of(input: &Input) -> String {
+    let stem = |path: &Path| {
+        let stem = path.file_stem().unwrap_or_default();
+        stem.to_string_lossy().into_owned()
+    };
+    match input {
+        Input::Session(path) => stem(path),
+        // Loose recordings of one call lie in a folder named after it.
+        Input::Files(files) => {
+            let folder = files.first().and_then(|f| f.path.parent());
+            let name = folder.map(|f| f.file_name().unwrap_or_default().to_string_lossy());
+            name.map_or("Episode".into(), |n| n.into_owned())
+        }
+    }
+}
+
+/// A project as the page shows it, in seconds.
+fn describe(project: &Project) -> Result<Value> {
+    let review = project.review.as_ref();
+    let cuts = review.map(|review| cuts(project, review)).transpose()?;
+    let files = match &project.input {
+        Input::Session(path) => vec![path],
+        Input::Files(files) => files.iter().map(|f| &f.path).collect(),
+    };
+    let left = project.left.iter().filter(|l| l.speaker.is_some());
+    Ok(json!({
+        "id": project.id,
+        "name": project.name,
+        "session": matches!(project.input, Input::Session(_)),
+        "files": files,
+        "show": project.show,
+        "style": project.style,
+        "tracks": project.tracks,
+        "rate": project.rate,
+        "left": left.count(),
+        "learned": project.taste().answers,
+        "handed_over": project.handed_over,
+        "suggested": handoff::suggested(project),
+        "length": review.map(|r| r.length() as f64 / f64::from(project.rate)),
+        "cuts": cuts,
+        "offer": project.offer(),
+    }))
+}
+
+fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
+    let seconds = |samples: i64| samples as f64 / f64::from(project.rate);
+    let edges = |cut: Cut| {
+        json!({
+            "cut_out": seconds(cut.cut_out),
+            "cut_in": seconds(cut.cut_in),
+            "fade": seconds(cut.fade),
+        })
+    };
+    let taste = project.taste();
+    let answers = project.answers();
+    let described = review.suggestions().iter().map(|s| {
+        let p = s.proposal();
+        let answer = answers.iter().find(|a| a.id == s.id());
+        let score = answer.map_or_else(|| taste.score(p), |a| a.score);
+        Ok(json!({
+            "id": s.id(),
+            "cut": edges(s.cut()),
+            "was": edges(p.cut),
+            "kind": p.kind,
+            "who": p.speaker,
+            "also": p.also,
+            "gap": [seconds(p.gap.start), seconds(p.gap.end)],
+            "takes_sound": p.takes_sound,
+            "unsure": p.is_unsure(),
+            "score": score,
+            "decision": s.decision(),
+            "unheard": answer.is_some_and(|a| a.unheard),
+            "marker": s.marker(),
+        }))
+    });
+    described.collect()
+}

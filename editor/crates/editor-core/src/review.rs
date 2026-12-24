@@ -50,6 +50,16 @@ pub struct Proposal {
     pub cleanliness: f32,
 }
 
+/// The most a cut can be sure of that takes out a sound which may have been a word (Q3).
+pub const DOUBTFUL: f32 = 0.5;
+
+impl Proposal {
+    /// Whether the transcript may be wrong that this is an um (Q3).
+    pub fn is_unsure(&self) -> bool {
+        self.kind == Kind::Um && !self.takes_sound && self.confidence <= DOUBTFUL
+    }
+}
+
 /// A proposal plus everything the person has done to it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
@@ -159,6 +169,11 @@ impl Review {
         }
         self.suggestions.sort_by_key(|s| (s.cut.cut_out, s.id));
         Ok(())
+    }
+
+    /// The episode's length before any cut.
+    pub fn length(&self) -> i64 {
+        self.length
     }
 
     /// Suggestions in episode order.

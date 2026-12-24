@@ -63,6 +63,25 @@ impl Levels {
         Span::new(0, self.db.len() as i64 * self.step)
     }
 
+    /// How loud it is over `length` samples, drawn in `steps` steps: 0 for silence, 1 for the
+    /// loudest of this track.
+    pub fn peaks(&self, length: i64, steps: usize) -> Vec<f32> {
+        let gain = |db: f64| 10f64.powf(db / 20.0);
+        let top = gain(self.db.iter().copied().fold(SILENCE, f64::max)).max(1e-4);
+        let at = |i: usize| {
+            let step = (length as f64 * i as f64 / steps as f64) as i64 / self.step;
+            step.clamp(0, self.db.len() as i64) as usize
+        };
+        let loudest = |i: usize| {
+            self.db[at(i)..at(i + 1).max(at(i) + 1).min(self.db.len())]
+                .iter()
+                .copied()
+        };
+        (0..steps)
+            .map(|i| (gain(loudest(i).fold(SILENCE, f64::max)) / top) as f32)
+            .collect()
+    }
+
     /// Everything that stands out from the background: speech, breaths and bumps.
     pub fn sounds(&self, hearing: &Hearing) -> Vec<Span> {
         match self.typical([self.everything()].into_iter(), 0.1) {

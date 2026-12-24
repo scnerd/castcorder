@@ -20,6 +20,14 @@ tasks:
     cmds:
       - cargo test --workspace --locked
 
+  page:
+    desc: Drives the app's page and what is behind it in Chromium, a whole fast pass with sound
+    cmds:
+      - cargo build --locked -p editor-ui --example serve
+      - npm install --no-audit --no-fund --prefix crates/editor-ui/page-test
+      - npx --prefix crates/editor-ui/page-test playwright install chromium
+      - node crates/editor-ui/page-test/pass.mjs
+
   check:
     desc: Everything that must pass before editor work is done
     cmds:

@@ -6,7 +6,7 @@ mod source;
 
 pub use marked::copy_with_markers;
 pub use render::{Placed, Track, render};
-pub use source::{Format, Source};
+pub use source::{Format, Source, probe};
 
 use editor_core::{CutError, TimelineError};
 use std::path::PathBuf;

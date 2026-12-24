@@ -74,3 +74,20 @@ jobs:
 
       - name: Format, clippy and tests
         run: task editor:check
+
+      - name: Install Node
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install browser system libraries
+        if: runner.os == 'Linux'
+        working-directory: editor/crates/editor-ui/page-test
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install-deps chromium
+
+      - name: A whole fast pass in the browser
+        if: runner.os == 'Linux'
+        run: task editor:page

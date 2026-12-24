@@ -1,7 +1,7 @@
 //! Made-up tracks: tones for voice, soft noise for breath, softer noise for the room.
 
-use editor_core::{CutList, JoinStyle, Kind, PauseCurve, Proposal, Span};
-use editor_find::{DOUBTFUL, Found, Hearing, Levels, Reason, Room, Speaker, Word, is_um};
+use editor_core::{CutList, DOUBTFUL, JoinStyle, Kind, PauseCurve, Proposal, Span};
+use editor_find::{Found, Hearing, Levels, Reason, Room, Speaker, Word, is_um};
 
 const RATE: u32 = 16_000;
 

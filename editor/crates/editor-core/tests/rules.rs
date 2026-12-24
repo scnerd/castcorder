@@ -564,3 +564,75 @@ fn j4_an_edge_fades_in_silence_and_not_in_a_breath() {
     let shorter = [(0, 400), (440, 5000)];
     assert_eq!(edge(&shorter), (500, 250), "too short to be of use");
 }
+
+fn scored(cleanliness: f32, who: &str) -> Proposal {
+    Proposal {
+        cleanliness,
+        speaker: Some(who.into()),
+        ..proposal(cut(1000, 1500, 0))
+    }
+}
+
+#[test]
+fn f3_answers_change_what_is_expected() {
+    let mut taste = Taste::default();
+    let (clean, messy) = (scored(0.8, "Ann"), scored(0.4, "Ann"));
+    assert!(taste.score(&clean) > 0.8 && taste.score(&messy) < 0.2);
+    let doubtful = Proposal {
+        takes_sound: true,
+        ..clean.clone()
+    };
+    assert!(taste.score(&doubtful) < taste.score(&clean));
+
+    // Someone who accepts even messy ones is soon expected to.
+    for _ in 0..10 {
+        taste.learn(&messy, true);
+    }
+    assert!(taste.score(&messy) > 0.6);
+    // Most of that is about Ann, some of it about anyone.
+    let other = taste.score(&scored(0.4, "Ben"));
+    assert!(other > 0.2 && other < taste.score(&messy));
+    // The next episode starts from a part of it, and ten answers can turn it round.
+    let mut next = taste.carried_over();
+    assert!(next.score(&messy) < taste.score(&messy) && next.score(&messy) > 0.2);
+    for _ in 0..10 {
+        next.learn(&messy, false);
+    }
+    assert!(next.score(&messy) < 0.3);
+}
+
+#[test]
+fn f3_an_offer_goes_only_as_far_as_the_answers() {
+    let (review, ids) = review(&[cut(1000, 1500, 0), cut(3000, 3500, 0), cut(5000, 5500, 0)]);
+    assert_eq!(review.suggestions().len(), 3);
+    let open: Vec<_> = ids.iter().copied().zip([0.95, 0.7, 0.2]).collect();
+    let heard = |answers: &[(f64, bool)]| -> Vec<Heard> {
+        (answers.iter())
+            .map(|(score, accepted)| Heard {
+                score: *score,
+                accepted: *accepted,
+            })
+            .collect()
+    };
+    let yes = [(0.9, true), (0.8, true), (0.85, true), (0.92, true)];
+    assert_eq!(
+        offer(Kind::Um, &heard(&yes), &open),
+        None,
+        "four are too few"
+    );
+    let more = [&yes[..], &[(0.8, true)]].concat();
+    let made = offer(Kind::Um, &heard(&more), &open).unwrap();
+    assert_eq!(
+        (made.decision, made.ids, made.answers),
+        (Decision::Accepted, vec![ids[0]], 5)
+    );
+    // One rejection above the rest ends it.
+    let no = [&more[..], &[(0.93, false)]].concat();
+    assert_eq!(offer(Kind::Um, &heard(&no), &open), None);
+    let low = [(0.3, false); 5];
+    let made = offer(Kind::Um, &heard(&low), &open).unwrap();
+    assert_eq!(
+        (made.decision, made.ids),
+        (Decision::Rejected, vec![ids[2]])
+    );
+}

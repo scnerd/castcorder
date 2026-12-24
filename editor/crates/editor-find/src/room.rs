@@ -36,6 +36,22 @@ impl Room {
         }
     }
 
+    /// Everyone who was listened to.
+    pub fn speakers(&self) -> &[Speaker] {
+        &self.speakers
+    }
+
+    /// Audible breaths, by speaker, in time order.
+    pub fn breaths(&self) -> Vec<Vec<Span>> {
+        let sorted = |mut spans: Vec<Span>| {
+            spans.sort_by_key(|s| s.start);
+            spans
+        };
+        (self.heard.iter())
+            .map(|h| sorted(h.breaths.clone()))
+            .collect()
+    }
+
     /// Every stretch between two things said, whoever says them (Q2).
     pub(crate) fn gaps(&self) -> impl Iterator<Item = Span> {
         let pairs = self.content.windows(2);

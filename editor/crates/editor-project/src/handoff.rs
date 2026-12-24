@@ -1,0 +1,276 @@
+//! Writing the edit out for an audio editor, always as new files (I3).
+
+use crate::{
+    Audio, Input, Project, ProjectError, Result, TrackKind, cut_mark, episode, explain_cut,
+    left_mark,
+};
+use editor_audio::{Placed, Source, Track, copy_with_markers, render};
+use editor_core::{ClipKind, CutList, Decision, Recording, Suggestion};
+use editor_sesx::{Mark, Session, mark_file, write_beside};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+
+/// What was written.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Handoff {
+    /// The new session, or the folder of edited tracks.
+    pub path: PathBuf,
+    /// How many cuts were made.
+    pub cuts: usize,
+    /// How much shorter the episode is, in seconds.
+    pub shorter: f64,
+    /// How many markers it has.
+    pub markers: usize,
+}
+
+/// Where a handoff would go if the person does not say: a new session beside the old one, or a
+/// new folder beside the first file. Never something that is already there.
+pub fn suggested(project: &Project) -> PathBuf {
+    let (beside, end) = match &project.input {
+        Input::Session(path) => (path.clone(), ".sesx"),
+        Input::Files(files) => {
+            let first = files.first().map(|f| f.path.clone()).unwrap_or_default();
+            (first.with_file_name(&project.name), "")
+        }
+    };
+    let name = beside.file_stem().unwrap_or_default().to_string_lossy();
+    let name = if end.is_empty() {
+        project.name.as_str().into()
+    } else {
+        name
+    };
+    let numbered = |n: usize| match n {
+        1 => format!("{name} - tightened{end}"),
+        n => format!("{name} - tightened {n}{end}"),
+    };
+    let mut names = (1..).map(|n| beside.with_file_name(numbered(n)));
+    names
+        .find(|p| !p.exists())
+        .expect("there is always another number")
+}
+
+/// The markers for everything decided, as moments of the uncut recording.
+pub fn marks(project: &Project, cuts: &CutList) -> Result<Vec<Mark>> {
+    let review = project.review()?;
+    let rate = project.rate;
+    let seconds = |samples: i64| samples as f64 / f64::from(rate);
+    let mut marks = Vec::new();
+    for suggestion in review.suggestions() {
+        let made = suggestion.decision() == Decision::Accepted;
+        let own = suggestion.marker().filter(|text| !text.is_empty());
+        if !(made && project.style.mark_cuts || suggestion.marker().is_some()) {
+            continue;
+        }
+        let track = suggestion.proposal().speaker.clone();
+        let (before, after) = review.gap(suggestion.id())?;
+        let what = explain(suggestion, (seconds(before), seconds(after)));
+        if made {
+            let name = own.map_or(what.clone(), |own| format!("{own} - {what}"));
+            marks.push(cut_mark(suggestion.cut(), cuts, rate, track, name));
+        } else {
+            let not = match suggestion.decision() {
+                Decision::Rejected => "Cut rejected",
+                _ => "Cut not decided",
+            };
+            marks.push(Mark {
+                at: cuts_free(suggestion.cut().cut_out, cuts),
+                or: None,
+                track,
+                name: own.map_or(not.into(), |own| format!("{own} - {not}")),
+            });
+        }
+    }
+    if project.style.mark_left {
+        marks.extend(project.left.iter().filter_map(|left| left_mark(left, cuts)));
+    }
+    Ok(marks)
+}
+
+/// A moment that is kept: itself, or the end of the cut that takes it out.
+fn cuts_free(at: i64, cuts: &CutList) -> i64 {
+    let cut = (cuts.as_slice().iter()).find(|c| (c.cut_out..c.cut_in).contains(&at));
+    cut.map_or(at, |c| c.reach().end)
+}
+
+/// What a suggestion's marker says if it is cut.
+pub fn explain(suggestion: &Suggestion, gap: (f64, f64)) -> String {
+    let proposal = suggestion.proposal();
+    let who: Vec<&str> = (proposal.speaker.iter().chain(&proposal.also))
+        .map(String::as_str)
+        .collect();
+    explain_cut(
+        proposal.kind,
+        &who,
+        gap,
+        proposal.takes_sound,
+        proposal.confidence,
+    )
+}
+
+/// Writes the accepted cuts out. `to` is the new session, or for loose files the new folder.
+pub fn hand_over(project: &Project, audio: &mut Audio, to: &Path) -> Result<Handoff> {
+    let cuts = project.review()?.cuts()?;
+    let marks = marks(project, &cuts)?;
+    let count = marks.len();
+    match &project.input {
+        Input::Session(original) => session(project, audio, original, to, &cuts, marks)?,
+        Input::Files(_) => files(project, to, &cuts, &marks)?,
+    }
+    Ok(Handoff {
+        path: to.into(),
+        cuts: cuts.as_slice().len(),
+        shorter: cuts.removed() as f64 / f64::from(project.rate),
+        markers: count,
+    })
+}
+
+fn session(
+    project: &Project,
+    audio: &mut Audio,
+    original: &Path,
+    to: &Path,
+    cuts: &CutList,
+    mut marks: Vec<Mark>,
+) -> Result<()> {
+    let text =
+        std::fs::read_to_string(original).map_err(ProjectError::about(original.display()))?;
+    let mut session = Session::parse(&text, |n| project.kind(n) == TrackKind::Music)?;
+    let sliced = (session.tracks().iter()).filter(|t| project.kind(&t.name) != TrackKind::Music);
+    // Where each file the session names was found when it was opened.
+    let mut found = HashMap::new();
+    let opened = episode(&project.input, |name| project.kind(name))?;
+    let all = session.tracks().iter().filter(|t| !t.clips.is_empty());
+    for (track, reel) in all.zip(&opened.reels) {
+        for (clip, (_, path)) in track.clips.iter().zip(&reel.clips) {
+            found.insert(clip.file.clone(), path.clone());
+        }
+    }
+    if project.style.soften_edges {
+        let mut recordings: HashMap<String, Recording> = HashMap::new();
+        for clip in sliced.flat_map(|t| &t.clips) {
+            if !recordings.contains_key(&clip.file) {
+                let path = found.get(&clip.file).ok_or("a clip has no file")?;
+                let heard = audio.recording(path, &project.style.hearing)?;
+                recordings.insert(clip.file.clone(), heard);
+            }
+        }
+        session.soften(&project.style.edges, cuts, &recordings);
+    }
+    if project.style.markers_in_files {
+        let placed = session.place(marks);
+        marks = placed.elsewhere;
+        session.play_copies(copies(&placed.in_files, |f| found[f].clone(), to)?);
+    }
+    let markers: Vec<(i64, &str)> = (marks.iter())
+        .map(|mark| (cuts.map(mark.at), mark.name.as_str()))
+        .collect();
+    write_beside(original, to, &session.cut(cuts, &markers)?)?;
+    Ok(())
+}
+
+/// Copies each recording to lie beside the new session, with its markers where Audition keeps them:
+/// for a FLAC, in an `.xmp` file beside it. The recordings themselves are only read (I5).
+///
+/// `files` has the markers by the name the session gives each file, and `find` says where that is.
+pub fn copies(
+    files: &BTreeMap<String, Vec<(i64, String)>>,
+    find: impl Fn(&str) -> PathBuf,
+    session: &Path,
+) -> Result<HashMap<String, PathBuf>> {
+    let folder = std::path::absolute(session)?;
+    let folder = folder.parent().ok_or("the new session has no folder")?;
+    let stem = |path: &Path| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    // Everything is checked before anything is written.
+    let mut planned = Vec::new();
+    let mut taken = HashSet::new();
+    for (file, markers) in files {
+        let from = find(file);
+        let kind = from
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let name = format!("{} - {}.{kind}", stem(&from), stem(session));
+        let to = folder.join(&name);
+        if !taken.insert(name.to_lowercase()) {
+            return Err(format!("two recordings would both be copied to {name}").into());
+        }
+        for path in [session.to_owned(), to.clone(), to.with_extension("xmp")] {
+            if path.exists() {
+                return Err(format!("{} already exists", path.display()).into());
+            }
+        }
+        planned.push((file, from, to, markers));
+    }
+    let mut copies = HashMap::new();
+    for (file, from, to, markers) in planned {
+        let markers: Vec<(i64, &str)> = markers.iter().map(|(at, n)| (*at, n.as_str())).collect();
+        if to
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
+        {
+            let beside = from.with_extension("xmp");
+            let known = beside.exists().then(|| std::fs::read_to_string(&beside));
+            let known = known.transpose()?;
+            let rate = editor_audio::probe(&from)?.0.rate;
+            let xmp = mark_file(known.as_deref(), rate, &markers)?;
+            std::fs::copy(&from, &to)?;
+            std::fs::write(to.with_extension("xmp"), xmp)?;
+        } else {
+            copy_with_markers(&from, &to, &markers)?;
+        }
+        copies.insert(file.clone(), to);
+    }
+    Ok(copies)
+}
+
+fn files(project: &Project, to: &Path, cuts: &CutList, marks: &[Mark]) -> Result<()> {
+    if to.exists() {
+        return Err(format!("{} already exists", to.display()).into());
+    }
+    let opened = episode(&project.input, |name| project.kind(name))?;
+    let tracks: Vec<Track> = (opened.reels.iter())
+        .map(|reel| Track {
+            name: reel.name.clone(),
+            kind: match reel.kind {
+                TrackKind::Music => ClipKind::Music,
+                TrackKind::Speech | TrackKind::Other => ClipKind::Speech,
+            },
+            files: (reel.clips.iter())
+                .map(|(clip, path)| Placed {
+                    path: path.clone(),
+                    at: clip.at.start,
+                })
+                .collect(),
+        })
+        .collect();
+    std::fs::create_dir_all(to).map_err(ProjectError::about(to.display()))?;
+    render(&tracks, cuts, to)?;
+    if !marks.is_empty() {
+        // Audacity reads this as a label track, and it is plain enough to read by eye.
+        let mut marks: Vec<(i64, &str)> = (marks.iter())
+            .map(|m| (cuts.map(m.at), m.name.as_str()))
+            .collect();
+        marks.sort();
+        let mut labels = String::new();
+        for (at, name) in marks {
+            let at = at as f64 / f64::from(project.rate);
+            let name = name.replace(['\t', '\n', '\r'], " ");
+            writeln!(labels, "{at:.6}\t{at:.6}\t{name}").expect("a string takes any text");
+        }
+        let path = to.join("Markers (Audacity labels).txt");
+        std::fs::write(&path, labels).map_err(ProjectError::about(path.display()))?;
+    }
+    Ok(())
+}
+
+/// Reads how a file sounds for [`Session::soften`], where nothing is open yet.
+pub fn recording(path: &Path, hearing: &editor_find::Hearing) -> Result<Recording> {
+    crate::hearing::recording(&mut Source::open(path)?, hearing)
+}

@@ -20,7 +20,9 @@ missing_docs = "warn"
 editor-core = { path = "crates/editor-core" }
 editor-audio = { path = "crates/editor-audio" }
 editor-find = { path = "crates/editor-find" }
+editor-project = { path = "crates/editor-project" }
 editor-sesx = { path = "crates/editor-sesx" }
+editor-ui = { path = "crates/editor-ui" }
 editor-words = { path = "crates/editor-words" }
 castcorder-transcribe = { path = "../castcorder/crates/castcorder-transcribe" }
 claxon = "0.4"
@@ -28,7 +30,7 @@ hound = "3.5"
 proptest = "1"
 roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
 thiserror = "2"
 uuid = { version = "1", features = ["v5"] }

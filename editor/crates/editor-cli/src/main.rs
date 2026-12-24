@@ -1,4 +1,4 @@
-//! Runs the editor's core from a plan file, until there is an app.
+//! Runs the editor's parts from a plan file, without the app.
 //!
 //! `editor-cli tracks PLAN.json FOLDER` cuts loose files and writes one edited track per input.
 //!
@@ -56,15 +56,15 @@
 //! and one made some other way will do too. Whisper keeps ums because its `prompt` has some; give
 //! your own next to `model` if it suits the show better.
 
-use editor_audio::{Placed, Source, Track, copy_with_markers, render};
-use editor_core::{
-    ClipKind, Cut, CutList, EdgeStyle, JoinStyle, Kind, PauseCurve, Recording, Span,
-};
-use editor_find::{DOUBTFUL, Hearing, Levels, Reason, Room, Speaker, Word};
-use editor_sesx::{Mark, Session, mark_file, write_beside};
+use editor_audio::{Placed, Source, Track, render};
+use editor_core::{ClipKind, Cut, CutList, EdgeStyle, JoinStyle, Kind, PauseCurve, Span};
+use editor_find::{Hearing, Levels, Reason, Room, Speaker, Word};
+use editor_project::handoff::{copies, recording};
+use editor_project::{Left, cut_mark, explain_cut, left_mark, samples};
+use editor_sesx::{Mark, Session, write_beside};
 use editor_words::{Listener, PROMPT};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -124,11 +124,7 @@ impl Plan {
             .cuts
             .iter()
             .chain(found.proposed.iter().map(|p| &p.cut));
-        Ok(CutList::new(cuts.map(|cut| Cut {
-            cut_out: samples(cut.cut_out, rate),
-            cut_in: samples(cut.cut_in, rate),
-            fade: samples(cut.fade, rate),
-        }))?)
+        Ok(CutList::new(cuts.map(|cut| cut.in_samples(rate)))?)
     }
 
     fn found(&self, base: &Path) -> Result<Report, Box<dyn Error>> {
@@ -141,10 +137,6 @@ impl Plan {
     /// The plan's own markers, then the ones that say what `find` did, by the time and the track
     /// they are about.
     fn marks(&self, found: &Report, cuts: &CutList, rate: u32) -> Vec<Mark> {
-        let inside = |at: i64| {
-            let mut cuts = cuts.as_slice().iter();
-            cuts.any(|c| (c.cut_out..c.cut_in).contains(&at))
-        };
         let own = self.markers.iter().map(|m| Mark {
             at: samples(m.at, rate),
             or: None,
@@ -153,29 +145,20 @@ impl Plan {
         });
         let made = found.proposed.iter().filter(|_| self.mark_cuts);
         let made = made.map(|p| {
-            let half = samples(p.cut.fade, rate) / 2 + 1;
-            let last = samples(p.cut.cut_out, rate) - half;
-            let earlier = last - i64::from(rate) / 2;
-            Mark {
-                // Audition writes the name to the right of the marker and draws the later clip on
-                // top, so a marker before the join would have its name covered.
-                at: samples(p.cut.cut_in, rate) + half,
-                or: Some(if inside(earlier) { last } else { earlier }),
-                track: p.speaker.clone(),
-                name: p.explain(),
-            }
+            let cut = p.cut.in_samples(rate);
+            cut_mark(cut, cuts, rate, p.speaker.clone(), p.explain())
         });
-        let left = found.dropped.iter().filter(|d| {
-            self.mark_left && d.kind == Kind::Um && !matches!(d.reason, Reason::NotHeard)
+        let left = found.dropped.iter().filter(|_| self.mark_left);
+        let left = left.filter_map(|d| {
+            let left = Left {
+                kind: d.kind,
+                speaker: d.speaker.clone(),
+                at: samples(d.start, rate),
+                end: samples(d.end, rate),
+                reason: d.reason,
+            };
+            left_mark(&left, cuts)
         });
-        let left = left.map(|d| Mark {
-            at: samples(d.start, rate),
-            or: None,
-            track: d.speaker.clone(),
-            name: d.explain(),
-        });
-        // Inside a cut there is nothing to put a marker on.
-        let left = left.filter(|mark| !inside(mark.at));
         own.chain(made).chain(left).collect()
     }
 }
@@ -221,22 +204,6 @@ struct Dropped {
     reason: Reason,
 }
 
-impl Dropped {
-    fn explain(&self) -> String {
-        let why = match self.reason {
-            Reason::NotHeard => "no sound there",
-            Reason::JoinedToWord => "runs into a word",
-            Reason::LastSound => "nothing said after it",
-            Reason::SomeoneElse => "someone else is talking",
-            Reason::NoRoom => "no room for a fade",
-            Reason::Breath => "a breath is in the way",
-            Reason::Collides => "too close to another cut",
-            Reason::Music => "music under it",
-        };
-        format!("{} left: {why}", name(self.kind, self.speaker.as_deref()))
-    }
-}
-
 #[derive(Deserialize, Serialize)]
 struct Proposed {
     kind: Kind,
@@ -260,29 +227,9 @@ impl Proposed {
         let who: Vec<&str> = (self.speaker.iter().chain(&self.also))
             .map(String::as_str)
             .collect();
-        let who = who.join(", ");
-        let check = if self.takes_sound {
-            " (check: takes out a sound)"
-        } else if self.kind == Kind::Um && self.confidence <= DOUBTFUL {
-            " (check: may not be an um)"
-        } else {
-            ""
-        };
-        format!(
-            "{} cut: gap {:.1} s to {:.1} s{check}",
-            name(self.kind, (!who.is_empty()).then_some(&who)),
-            self.gap_before,
-            self.gap_after
-        )
+        let gap = (self.gap_before, self.gap_after);
+        explain_cut(self.kind, &who, gap, self.takes_sound, self.confidence)
     }
-}
-
-fn name(kind: Kind, speaker: Option<&str>) -> String {
-    let what = match kind {
-        Kind::Um => "Um",
-        Kind::Pause => "Pause",
-    };
-    speaker.map_or(what.into(), |who| format!("{what} ({who})"))
 }
 
 #[derive(Deserialize, Default)]
@@ -307,6 +254,16 @@ struct PlanCut {
     cut_out: f64,
     cut_in: f64,
     fade: f64,
+}
+
+impl PlanCut {
+    fn in_samples(&self, rate: u32) -> Cut {
+        Cut {
+            cut_out: samples(self.cut_out, rate),
+            cut_in: samples(self.cut_in, rate),
+            fade: samples(self.fade, rate),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -335,27 +292,12 @@ fn main() -> ExitCode {
 /// How much of a file is read at a time.
 const BLOCK: i64 = 1 << 16;
 
-fn samples(seconds: f64, rate: u32) -> i64 {
-    (seconds * f64::from(rate)).round() as i64
-}
-
 fn report(cuts: &CutList, rate: u32) {
     println!(
         "{} cuts, {:.1} seconds removed",
         cuts.as_slice().len(),
         cuts.removed() as f64 / f64::from(rate)
     );
-}
-
-/// What the ends of clips need to know of an audio file.
-fn recording(path: &Path, hearing: &Hearing) -> Result<Recording, Box<dyn Error>> {
-    let mut source = Source::open(path)?;
-    let mut levels = Levels::new(source.format().rate);
-    hear(&mut source, &mut levels)?;
-    Ok(Recording {
-        length: source.frames(),
-        sounds: levels.sounds(hearing),
-    })
 }
 
 /// Reads a whole file's loudness.
@@ -583,7 +525,7 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
     if plan.markers_in_files {
         let placed = session.place(marks);
         marks = placed.elsewhere;
-        session.play_copies(copies(&placed.in_files, new)?);
+        session.play_copies(copies(&placed.in_files, |file| file.into(), new)?);
     }
     let markers: Vec<(i64, &str)> = marks
         .iter()
@@ -593,64 +535,6 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
     println!("{}", new.display());
     report(&cuts, session.rate());
     Ok(())
-}
-
-/// Copies each recording to lie beside the new session, with its markers where Audition keeps them:
-/// for a FLAC, in an `.xmp` file beside it. The recordings themselves are only read (I5).
-fn copies(
-    files: &BTreeMap<String, Vec<(i64, String)>>,
-    session: &Path,
-) -> Result<HashMap<String, PathBuf>, Box<dyn Error>> {
-    let folder = std::path::absolute(session)?;
-    let folder = folder.parent().ok_or("the new session has no folder")?;
-    let stem = |path: &Path| {
-        path.file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    };
-    // Everything is checked before anything is written.
-    let mut planned = Vec::new();
-    let mut taken = HashSet::new();
-    for (file, markers) in files {
-        let from = PathBuf::from(file);
-        let kind = from
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let name = format!("{} - {}.{kind}", stem(&from), stem(session));
-        let to = folder.join(&name);
-        if !taken.insert(name.to_lowercase()) {
-            return Err(format!("two recordings would both be copied to {name}").into());
-        }
-        for path in [session.to_owned(), to.clone(), to.with_extension("xmp")] {
-            if path.exists() {
-                return Err(format!("{} already exists", path.display()).into());
-            }
-        }
-        planned.push((file, from, to, markers));
-    }
-    let mut copies = HashMap::new();
-    for (file, from, to, markers) in planned {
-        let markers: Vec<(i64, &str)> = markers.iter().map(|(at, n)| (*at, n.as_str())).collect();
-        if to
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
-        {
-            let beside = from.with_extension("xmp");
-            let known = beside.exists().then(|| std::fs::read_to_string(&beside));
-            let known = known.transpose()?;
-            let rate = Source::open(&from)?.format().rate;
-            let xmp = mark_file(known.as_deref(), rate, &markers)?;
-            std::fs::copy(&from, &to)?;
-            std::fs::write(to.with_extension("xmp"), xmp)?;
-        } else {
-            copy_with_markers(&from, &to, &markers)?;
-        }
-        copies.insert(file.clone(), to);
-    }
-    Ok(copies)
 }
 
 fn tracks(plan: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {

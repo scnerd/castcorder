@@ -1,10 +1,9 @@
 use crate::room::Room;
 use crate::ums::cleanliness;
 use crate::{Dropped, Found, Reason};
-use editor_core::{Cut, JoinStyle, Kind, Pause, PauseCurve, Proposal, Span, propose_pause};
-
-/// The most a cut can be sure of that takes out a sound which may have been a word (Q3).
-pub const DOUBTFUL: f32 = 0.5;
+use editor_core::{
+    Cut, DOUBTFUL, JoinStyle, Kind, Pause, PauseCurve, Proposal, Span, propose_pause,
+};
 
 impl Room {
     /// Looks for ums and then for long pauses, and lets the two work together (Q1): where cutting

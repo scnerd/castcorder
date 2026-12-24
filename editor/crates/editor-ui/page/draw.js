@@ -1,0 +1,319 @@
+// Pictures of the tracks: clips as a multitrack editor shows them, with the cut on top.
+
+const HEAD = 20; // height of a clip's title bar
+
+const probe = document.createElement("i");
+probe.hidden = true;
+document.documentElement.append(probe);
+let colours = {};
+export function readColours() {
+  const names = ["cut", "ink", "soft", "line", "well", "on"];
+  for (let i = 0; i < 6; i++) names.push(`t${i}`, `t${i}body`, `t${i}wave`);
+  for (const name of names) {
+    probe.style.color = `var(--${name})`;
+    colours[name] = getComputedStyle(probe).color;
+  }
+}
+
+export const clock = (t) => {
+  const s = Math.max(0, t);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor(s / 60) % 60;
+  const rest = (s % 60).toFixed(1).padStart(4, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${rest}` : `${m}:${rest}`;
+};
+
+function canvas(cv, h) {
+  const w = cv.clientWidth;
+  const d = devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * d) || cv.height !== Math.round(h * d)) {
+    cv.width = Math.round(w * d);
+    cv.height = Math.round(h * d);
+    cv.style.height = `${h}px`;
+  }
+  const g = cv.getContext("2d");
+  g.setTransform(d, 0, 0, d, 0, 0);
+  g.clearRect(0, 0, w, h);
+  return [g, w];
+}
+
+const font = (g, px, weight = 500) =>
+  (g.font = `${weight} ${px}px Inter, "Segoe UI", system-ui, sans-serif`);
+
+function shape(g, data, x0, x1, mid, half, colour) {
+  const n = data.length;
+  const w = x1 - x0;
+  g.fillStyle = colour;
+  for (let x = 0; x < w; x++) {
+    const from = Math.floor((x / w) * n);
+    const to = Math.max(from + 1, Math.floor(((x + 1) / w) * n));
+    const step = Math.max(1, Math.floor((to - from) / 60));
+    let top = 0;
+    for (let k = from; k < to; k += step) top = Math.max(top, Math.abs(data[k] || 0));
+    const y = Math.max(0.6, Math.min(1, Math.sqrt(top)) * half);
+    g.fillRect(x0 + x, mid - y, 1, y * 2);
+  }
+}
+
+// Where things sit in a lane: ruler, tape, then a row for each track.
+export function layout(main, view) {
+  const { tracks, tape } = view;
+  const wide = innerWidth >= 700;
+  const many = tracks.length > 2;
+  const top = (main ? 24 : 8) + (tape ? 30 : 0);
+  let y = top;
+  const rows = tracks.map((track) => {
+    const tall = !many || view.about.includes(track.index);
+    const h = main ? (tall ? (many ? 104 : 122) : 62) : tall ? (many ? 72 : 80) : 50;
+    const row = { y, h: wide ? h : Math.round(h * 0.75), track };
+    y += row.h + 6;
+    return row;
+  });
+  return { top, rows, all: y + 4 };
+}
+
+const across = (view, w) => (t) => ((t - view.from) / (view.to - view.from)) * w;
+
+function clip(g, track, x0, x1, y, h, name) {
+  const c = `t${track.colour}`;
+  g.save();
+  g.beginPath();
+  g.roundRect(x0, y, x1 - x0, h, 5);
+  g.clip();
+  g.fillStyle = colours[`${c}body`];
+  g.fillRect(x0, y, x1 - x0, h);
+  g.fillStyle = colours[c];
+  g.fillRect(x0, y, x1 - x0, HEAD);
+  if (name) {
+    font(g, 13);
+    g.fillStyle = colours.on;
+    g.fillText(name, Math.max(x0, 0) + 8, y + 14.5);
+  }
+}
+
+function curve(g, a, b, y, h, falling) {
+  g.beginPath();
+  for (let k = 0; k <= 24; k++) {
+    const q = k / 24;
+    const v = falling ? Math.cos((q * Math.PI) / 2) : Math.sin((q * Math.PI) / 2);
+    g[k ? "lineTo" : "moveTo"](a + (b - a) * q, y + h - v * h);
+  }
+  g.stroke();
+}
+
+// The tape measure: from what is said before to what is said after.
+function measure(g, w, x0, x1, y, seconds, floor) {
+  const label = `${seconds.toFixed(2)} s`;
+  font(g, 14, 600);
+  const wide = g.measureText(label).width;
+  const mid = (x0 + x1) / 2;
+  const fits = x1 - x0 > wide + 26;
+  g.strokeStyle = g.fillStyle = colours.ink;
+  g.lineWidth = 1.5;
+  g.beginPath();
+  for (const x of [x0, x1]) {
+    g.moveTo(x, y - 9);
+    g.lineTo(x, y + 9);
+  }
+  g.moveTo(x0, y);
+  g.lineTo(fits ? mid - wide / 2 - 7 : x1, y);
+  if (fits) {
+    g.moveTo(mid + wide / 2 + 7, y);
+    g.lineTo(x1, y);
+  }
+  g.stroke();
+  g.fillText(label, fits ? mid - wide / 2 : Math.min(x1 + 8, w - wide - 4), y + 5);
+  g.save();
+  g.globalAlpha = 0.55;
+  g.lineWidth = 1;
+  g.setLineDash([3, 4]);
+  g.beginPath();
+  for (const x of [x0, x1]) {
+    g.moveTo(x, y + 9);
+    g.lineTo(x, floor);
+  }
+  g.stroke();
+  g.restore();
+}
+
+function needle(g, x, h) {
+  g.fillStyle = colours.ink;
+  g.fillRect(x - 0.75, 0, 1.5, h);
+  g.beginPath();
+  g.moveTo(x - 6, 0);
+  g.lineTo(x + 6, 0);
+  g.lineTo(x, 9);
+  g.fill();
+}
+
+// `view`: from, to, tracks [{index, name, colour}], about, tape, cut {cut_out, cut_in, fade}, gap,
+// left (the gap once cut), breaths, take(track, from, to), edited(track, from, to), playing, head
+export function drawBefore(cv, view) {
+  const { cut, tape } = view;
+  const L = layout(true, view);
+  const [g, w] = canvas(cv, L.all);
+  const x = across(view, w);
+  const half = cut.fade / 2;
+  const [out, back] = [x(cut.cut_out), x(cut.cut_in)];
+  const step = [0.5, 1, 2, 5, 10].find((s) => (w / (view.to - view.from)) * s > 70) || 20;
+  font(g, 13);
+  g.fillStyle = colours.soft;
+  for (let t = Math.ceil(view.from / step) * step; t < view.to; t += step) {
+    g.fillRect(x(t), 14, 1, 8);
+    if (x(t) < w - 50) g.fillText(clock(t).replace(/\.0$/, ""), x(t) + 4, 16);
+  }
+  for (const { y, h, track } of L.rows) {
+    const [body, bh] = [y + HEAD, h - HEAD];
+    clip(g, track, -8, w + 8, y, h, track.name);
+    for (const [who, a, b] of view.breaths) {
+      if (who !== track.index || b < view.from || a > view.to) continue;
+      font(g, 13);
+      g.fillStyle = colours.soft;
+      g.fillText("breath", Math.max(3, x(a)), y + h - 7);
+    }
+    const data = view.take(track.index, view.from, view.to);
+    shape(g, data, 0, w, body + bh / 2, bh / 2 - 4, colours[`t${track.colour}wave`]);
+    // What goes is dimmed, as a trimmed clip is.
+    g.globalAlpha = 0.62;
+    g.fillStyle = colours.well;
+    g.fillRect(out, y, back - out, h);
+    g.restore();
+    g.globalAlpha = 1;
+    g.strokeStyle = colours.cut;
+    g.lineWidth = 2;
+    curve(g, x(cut.cut_out - half), x(cut.cut_out + half), body + 2, bh - 4, true);
+    curve(g, x(cut.cut_in - half), x(cut.cut_in + half), body + 2, bh - 4, false);
+  }
+  const floor = L.all - 10;
+  const first = L.rows[0];
+  const grip = first.y + HEAD + (first.h - HEAD) / 2;
+  for (const [edge, end] of [
+    [out, x(cut.cut_out - half)],
+    [back, x(cut.cut_in + half)],
+  ]) {
+    g.fillStyle = colours.cut;
+    g.fillRect(edge - 1, L.top, 2, floor - L.top);
+    g.beginPath();
+    g.roundRect(edge - 8, grip - 18, 16, 36, 4);
+    g.fill();
+    g.fillStyle = colours.on;
+    for (const k of [-2.5, 1.5]) g.fillRect(edge + k, grip - 7, 1.5, 14);
+    // The fade handle is a square on the clip's top edge.
+    g.fillStyle = colours.cut;
+    g.beginPath();
+    g.roundRect(end - 7, L.top + HEAD / 2 - 7, 14, 14, 3);
+    g.fill();
+  }
+  font(g, 13, 600);
+  const label = `fade ${cut.fade.toFixed(2)} s`;
+  const wide = g.measureText(label).width;
+  if (back - out > wide + 22) {
+    g.fillStyle = colours.cut;
+    g.fillText(label, (out + back) / 2 - wide / 2, L.top + HEAD + 15);
+  } else {
+    g.fillStyle = colours.on;
+    g.fillText(label, Math.min(w - wide - 4, x(cut.cut_in + half) + 13), L.top + 14.5);
+  }
+  if (tape) {
+    const [a, b] = view.gap;
+    measure(g, w, x(a), x(b), L.top - 16, b - a, floor);
+  }
+  if (view.playing === "before") needle(g, x(view.head), L.all);
+}
+
+// As cut: two clips that overlap for the length of the fade.
+export function drawAfter(cv, view) {
+  const { cut, tape } = view;
+  const L = layout(false, view);
+  const [g, w] = canvas(cv, L.all);
+  const x = across(view, w);
+  const half = cut.fade / 2;
+  const [a, b] = [x(cut.cut_out - half), x(cut.cut_out + half)];
+  const end = view.to - (cut.cut_in - cut.cut_out);
+  for (const { y, h, track } of L.rows) {
+    const [body, bh] = [y + HEAD, h - HEAD];
+    clip(g, track, -8, b, y, h, track.name);
+    g.restore();
+    clip(g, track, a, x(end), y, h, "");
+    g.restore();
+    g.globalAlpha = 0.3;
+    g.fillStyle = colours[`t${track.colour}`];
+    g.fillRect(a, body, b - a, bh);
+    g.globalAlpha = 1;
+    const data = view.edited(track.index, view.from, end);
+    shape(g, data, 0, x(end), body + bh / 2, bh / 2 - 4, colours[`t${track.colour}wave`]);
+    g.strokeStyle = colours.cut;
+    g.lineWidth = 2;
+    curve(g, a, b, body + 2, bh - 4, true);
+    curve(g, a, b, body + 2, bh - 4, false);
+  }
+  if (tape) {
+    const from = x(Math.min(view.gap[0], cut.cut_out));
+    measure(g, w, from, from + x(view.from + view.left), L.top - 16, view.left, L.all - 10);
+  }
+  if (view.playing === "after") needle(g, x(view.head), L.all);
+}
+
+// The whole episode, with a mark for each cut.
+export function drawOver(cv, { peaks, tracks, length, cuts, at }) {
+  const shown = tracks.filter((t) => peaks[t.index]);
+  const each = shown.length > 3 ? 14 : 20;
+  const foot = 16;
+  const h = shown.length * (each + 3) + 3 + foot;
+  const [g, w] = canvas(cv, h);
+  shown.forEach((track, i) => {
+    const y = 3 + i * (each + 3);
+    g.fillStyle = colours[`t${track.colour}body`];
+    g.beginPath();
+    g.roundRect(0, y, w, each, 3);
+    g.fill();
+    const mid = y + each / 2;
+    shape(g, peaks[track.index], 0, w, mid, each / 2 - 1, colours[`t${track.colour}wave`]);
+  });
+  const x = (t) => (t / length) * w;
+  const y = h - foot;
+  for (const pass of [false, true]) {
+    for (const c of cuts) {
+      const now = c.id === at;
+      if (now !== pass) continue;
+      const px = x(c.cut.cut_out);
+      g.globalAlpha = c.decision === "open" || now ? 1 : 0.6;
+      g.fillStyle = now ? colours.cut : c.decision === "open" ? colours.soft : colours.ink;
+      if (now) g.fillRect(px - 1, 0, 2, h);
+      if (c.decision === "rejected" && !now) g.fillRect(px - 1, y + 9, 2, 4);
+      else g.fillRect(px - (now ? 2 : 1), y + 2, now ? 4 : 2, 11);
+      if (c.marker !== null) {
+        g.fillStyle = colours.cut;
+        g.beginPath();
+        g.moveTo(px - 4, y - 6);
+        g.lineTo(px + 4, y - 6);
+        g.lineTo(px, y + 1);
+        g.fill();
+      }
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+// What the pointer is over: an edge, a fade handle, or nothing.
+export function grab(cv, view, px, py) {
+  const w = cv.clientWidth;
+  const x = across(view, w);
+  const L = layout(true, view);
+  const { cut } = view;
+  const half = cut.fade / 2;
+  const near = (list, reach) => {
+    const [name, d] = list.map(([n, t]) => [n, Math.abs(x(t) - px)]).sort((a, b) => a[1] - b[1])[0];
+    return d <= reach ? name : null;
+  };
+  const fades = [
+    ["fade_out", cut.cut_out - half],
+    ["fade_in", cut.cut_in + half],
+  ];
+  const edges = [
+    ["cut_out", cut.cut_out],
+    ["cut_in", cut.cut_in],
+  ];
+  if (py >= L.top - 6 && py < L.top + HEAD + 2) return near(fades, 14) || near(edges, 10);
+  return py >= L.top ? near(edges, 14) : null;
+}
