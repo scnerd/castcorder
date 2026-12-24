@@ -202,3 +202,15 @@ fn l3_what_is_taken_up_again_after_an_interruption_goes_once() {
     );
     assert!(found[0].confidence > 0.6);
 }
+
+#[test]
+fn l3_a_remark_in_the_middle_of_talk_takes_only_its_sentence_along() {
+    let long = "and then you fold the dough once more and leave it";
+    let mut lines: Vec<_> = (0..5).map(|i| (f64::from(i) * 3.1, long)).collect();
+    lines.push((15.6, "Wait. Can we edit that out? Thanks."));
+    lines.push((40.0, "So, folding."));
+    let found = find(&[speaker("ann", &lines)], &Phrases::default(), 60);
+    let talk: Vec<_> = found.iter().filter(|p| p.kind == PartKind::Talk).collect();
+    assert_eq!(talk.len(), 1);
+    assert!(talk[0].said.start >= 15_000, "{talk:?}");
+}

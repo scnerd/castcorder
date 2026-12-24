@@ -104,6 +104,8 @@ const CUES: &[&str] = &[
     "in post",
     "start that sentence",
     "say that sentence again",
+    "good place to pause",
+    "filling time",
     "lost my place",
     "lost my spot",
     "you're on mute",
@@ -125,6 +127,14 @@ const HINTS: &[&str] = &[
     "let me start",
     "say that again",
     "one more time",
+    "let me review",
+    "not going to say that",
+    "have we skipped",
+    "did we skip",
+    "did i skip",
+    "skipping something",
+    "where is it",
+    "pause it",
     "pause here",
     "pause there",
     "pause for a",
@@ -183,18 +193,21 @@ fn tokens(speakers: &[Speaker], rate: u32) -> Vec<Token> {
             if text.is_empty() || is_um(&word.text) {
                 continue;
             }
-            let pause = last.map_or(i64::MAX, |(end, _)| word.at.start - end);
+            // Whisper lets a word go on into the silence after it, and that would hide the pause.
+            let longest = 6 * i64::from(rate) / 5;
+            let at = Span::new(word.at.start, word.at.end.min(word.at.start + longest));
+            let pause = last.map_or(i64::MAX, |(end, _)| at.start - end);
             let ended = last.is_none_or(|(_, ended)| ended);
             let ends = word.text.trim_end().ends_with(['.', '?', '!']);
             all.push(Token {
                 text,
-                at: word.at,
+                at,
                 who,
                 starts: ended || pause > i64::from(rate) / 4,
                 ends,
                 pause,
             });
-            last = Some((word.at.end, ends));
+            last = Some((at.end, ends));
         }
     }
     all.sort_by_key(|t| t.at.start);
@@ -373,7 +386,7 @@ fn said_again(own: &[&Token], i: usize, j: usize) -> Option<f32> {
 
 /// Something that is said again right after, in the same words.
 fn retakes(speakers: usize, tokens: &[Token], rate: u32) -> Vec<FoundPart> {
-    const SAME: usize = 4;
+    const SAME: usize = 5;
     let mut found = Vec::new();
     for who in 0..speakers {
         let own: Vec<&Token> = tokens.iter().filter(|t| t.who == who).collect();
@@ -430,19 +443,16 @@ fn talk(tokens: &[Token], rate: u32) -> Vec<FoundPart> {
         let sure = CUES.iter().find(starts).map(|cue| (i, *cue, 2));
         hits.extend(sure.or_else(|| HINTS.iter().find(starts).map(|cue| (i, *cue, 1))));
     }
+    // "Hold on, hold on" is one remark.
+    let start = |hit: &(usize, &str, usize)| tokens[hit.0].at.start;
+    hits.dedup_by(|b, a| a.1 == b.1 && start(b) - start(a) < 3 * rate);
     // Remarks near each other are about the same thing.
     let near = |a: &(usize, &str, usize), b: &(usize, &str, usize)| {
-        tokens[b.0].at.start - tokens[a.0].at.start < 25 * rate
+        tokens[b.0].at.start - tokens[a.0].at.start < 45 * rate
     };
     let mut found: Vec<FoundPart> = Vec::new();
     for group in hits.chunk_by(near) {
-        let mut cues: Vec<_> = group
-            .iter()
-            .map(|(_, cue, weight)| (*cue, *weight))
-            .collect();
-        cues.sort_unstable();
-        cues.dedup();
-        let weight: usize = cues.iter().map(|(_, weight)| weight).sum();
+        let weight: usize = group.iter().map(|(_, _, weight)| weight).sum();
         if weight < 2 {
             continue;
         }
@@ -453,19 +463,10 @@ fn talk(tokens: &[Token], rate: u32) -> Vec<FoundPart> {
             said = taken_up;
             confidence += 0.3;
         } else {
-            let close = |t: &Token, to: usize| (t.at.start - tokens[to].at.start).abs() < 45 * rate;
-            for token in tokens[..first].iter().rev().take_while(|t| close(t, first)) {
-                if said.start - token.at.end > 3 * rate / 2 {
-                    break;
-                }
-                said.start = said.start.min(token.at.start);
-            }
-            for token in tokens[first + 1..].iter().take_while(|t| close(t, last)) {
-                if token.at.start - said.end > 3 * rate / 2 {
-                    break;
-                }
-                said.end = said.end.max(token.at.end);
-            }
+            said = Span::new(
+                back_to(tokens, first, rate).min(said.start),
+                on_to(tokens, last, rate).max(said.end),
+            );
         }
         if (found.last()).is_some_and(|p| p.said.overlaps(said)) {
             continue;
@@ -482,6 +483,41 @@ fn talk(tokens: &[Token], rate: u32) -> Vec<FoundPart> {
         });
     }
     found
+}
+
+/// Where the talk around token `first` starts: after the last pause, if there was one lately, or
+/// else with the sentence.
+fn back_to(tokens: &[Token], first: usize, rate: i64) -> i64 {
+    let mut start = tokens[first].at.start;
+    for token in tokens[..first].iter().rev() {
+        if start - token.at.end > 3 * rate / 2 {
+            return start;
+        }
+        if tokens[first].at.start - token.at.start > 12 * rate {
+            break;
+        }
+        start = start.min(token.at.start);
+    }
+    let own = tokens[..=first].iter().rev();
+    let mut own = own.filter(|t| t.who == tokens[first].who);
+    own.find(|t| t.starts).map_or(start, |t| t.at.start)
+}
+
+/// Where the talk around token `last` ends: at the next pause, if there is one soon, or else with
+/// the sentence.
+fn on_to(tokens: &[Token], last: usize, rate: i64) -> i64 {
+    let mut end = tokens[last].at.end;
+    for token in &tokens[last + 1..] {
+        if token.at.start - end > 3 * rate / 2 {
+            return end;
+        }
+        if token.at.start - tokens[last].at.start > 20 * rate {
+            let mut own = tokens[last..].iter().filter(|t| t.who == tokens[last].who);
+            return own.find(|t| t.ends).map_or(end, |t| t.at.end);
+        }
+        end = end.max(token.at.end);
+    }
+    end
 }
 
 /// Where somebody goes on after an interruption with words they said just before it: from the
