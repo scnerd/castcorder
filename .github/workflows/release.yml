@@ -321,11 +321,22 @@ jobs:
           New-Item -ItemType Junction -Path castcorder\target -Target C:\t | Out-Null
           "CARGO_TARGET_DIR=C:\t" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      # The cmake crate sets the release flags itself for MSVC and leaves out the
+      # optimization, so whisper.cpp ran many times slower on a PC with no GPU.
+      # cmake builds that pass CMAKE_* on (whisper-rs-sys does) take these instead.
+      - name: Optimize whisper.cpp (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          "CMAKE_C_FLAGS_RELEASE=/nologo /MD /O2 /Ob2 /DNDEBUG /utf-8" >> $env:GITHUB_ENV
+          "CMAKE_CXX_FLAGS_RELEASE=/nologo /MD /O2 /Ob2 /DNDEBUG /EHsc /utf-8" >> $env:GITHUB_ENV
+
+      # v1: caches from before that hold whisper.cpp built without optimization.
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: castcorder
-          key: installers-${{ matrix.name }}
+          key: installers-v1-${{ matrix.name }}
 
       # Prebuilt binaries: trunk downloads the pinned wasm-bindgen itself (Trunk.toml).
       - name: Install trunk and cargo-binstall
@@ -404,9 +415,11 @@ jobs:
           if ($outside) { throw "plugins loaded from outside the install: $outside" }
           # The runner has no GPU: the installed exe starts with its own Vulkan
           # loader, finds no device and loads the CPU model.
-          $whisper = & "$dir/castcorder-app.exe" --smoke-whisper 2>&1 | Out-String
-          Write-Host $whisper
+          $took = Measure-Command { $script:whisper = & "$dir/castcorder-app.exe" --smoke-whisper 2>&1 | Out-String }
+          Write-Host $whisper "WHISPER_TOOK $($took.TotalSeconds) s"
           if ($whisper -notmatch 'WHISPER_OK ggml-base') { throw 'transcription did not fall back to the CPU model' }
+          # It took 250 s while whisper.cpp was built without optimization.
+          if ($took.TotalSeconds -gt 120) { throw 'transcription is far too slow on the CPU: was whisper.cpp optimized?' }
           $out = & "$dir/castcorder-app.exe" --smoke 2>&1 | Out-String
           Write-Host $out
           if ($out -notmatch 'APP_READY') { throw 'smoke run did not reach APP_READY' }
