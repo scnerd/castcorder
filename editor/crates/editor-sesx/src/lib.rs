@@ -72,8 +72,8 @@ pub struct SessionTrack {
 pub struct Mark {
     /// When, in the uncut recording. It should be a moment that is kept.
     pub at: i64,
-    /// Another moment that will do, if that track plays nothing at the first.
-    pub or: Option<i64>,
+    /// Other moments that will do, the best first, if that track plays nothing at `at`.
+    pub or: Vec<i64>,
     /// Whose track it is about, by the track's name.
     pub track: Option<String>,
     /// What to say.
@@ -203,7 +203,7 @@ impl Session {
                     .map(|c| (c.clone(), at))
             };
             let own = |t: &&SessionTrack| Some(&t.name) == mark.track.as_ref();
-            let times = || [Some(mark.at), mark.or].into_iter().flatten();
+            let times = || std::iter::once(mark.at).chain(mark.or.iter().copied());
             let on = (self.tracks.iter().filter(own))
                 .chain(&self.tracks)
                 .find_map(|t| times().find_map(|at| playing(t, at)));

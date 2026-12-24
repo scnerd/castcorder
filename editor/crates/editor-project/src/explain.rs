@@ -73,12 +73,17 @@ fn inside(cuts: &CutList, at: i64) -> bool {
 pub fn cut_mark(cut: Cut, cuts: &CutList, rate: u32, track: Option<String>, name: String) -> Mark {
     let half = cut.tail() + 1;
     let last = cut.cut_out - half;
-    let earlier = last - i64::from(rate) / 2;
+    // The farther ahead, the more of the name is readable before the join.
+    let ahead = |seconds: f64| last - (seconds * f64::from(rate)) as i64;
     Mark {
         // Audition writes the name to the right of the marker and draws the later clip on top, so
         // a marker before the join would have its name covered.
         at: cut.cut_in + half,
-        or: Some(if inside(cuts, earlier) { last } else { earlier }),
+        or: [2.5, 0.5, 0.0]
+            .map(ahead)
+            .into_iter()
+            .filter(|at| !inside(cuts, *at))
+            .collect(),
         track,
         name,
     }
@@ -90,7 +95,7 @@ pub fn left_mark(left: &Left, cuts: &CutList) -> Option<Mark> {
     let there = left.kind == Kind::Um && left.reason != Reason::NotHeard;
     (there && !inside(cuts, left.at)).then(|| Mark {
         at: left.at,
-        or: None,
+        or: Vec::new(),
         track: left.speaker.clone(),
         name: explain_left(left.kind, left.speaker.as_deref(), left.reason),
     })

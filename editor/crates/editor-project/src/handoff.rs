@@ -83,7 +83,7 @@ pub fn marks(project: &Project, cuts: &CutList) -> Result<Vec<Mark>> {
             };
             marks.push(Mark {
                 at: cuts_free(suggestion.cut().cut_out, cuts),
-                or: None,
+                or: Vec::new(),
                 track,
                 name: own.map_or(not.into(), |own| format!("{own} - {not}")),
             });

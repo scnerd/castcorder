@@ -139,7 +139,7 @@ impl Plan {
     fn marks(&self, found: &Report, cuts: &CutList, rate: u32) -> Vec<Mark> {
         let own = self.markers.iter().map(|m| Mark {
             at: samples(m.at, rate),
-            or: None,
+            or: Vec::new(),
             track: None,
             name: m.name.clone(),
         });
