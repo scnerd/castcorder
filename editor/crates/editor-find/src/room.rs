@@ -70,8 +70,10 @@ impl Room {
             best.filter(|gap| away(gap) <= near)
                 .unwrap_or(Span::new(at, at))
         };
-        let first = self.content.first().map_or(0, |c| c.start);
-        let last = self.content.last().map_or(length, |c| c.end);
+        // Noises before the first word and after the last one are no reason to stop short.
+        let words = || self.speakers.iter().flat_map(|s| &s.words);
+        let first = words().map(|w| w.at.start).min().unwrap_or(0);
+        let last = words().map(|w| w.at.end).max().unwrap_or(length);
         let half = samples(style.pause / 2.0);
         let from_start = said.start <= first + near;
         let to_end = said.end >= last - near;
