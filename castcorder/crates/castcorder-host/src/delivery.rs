@@ -409,6 +409,7 @@ pub struct Dialing<'a> {
 /// sync-only connection, its offer carried by `exchange`, while
 /// `keep_going` answers (with the pace to send at, if any). Confirmed items
 /// leave `outbox`.
+#[allow(clippy::too_many_arguments)]
 pub fn deliver<S: Storage>(
     signer: &Signer,
     link: &CallLink,
