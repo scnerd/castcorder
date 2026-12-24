@@ -37,6 +37,10 @@ const LOOKS_GONE: u32 = 6;
 /// pause for this many steps in the window.
 const TALKING_DB: f64 = -40.0;
 const ENOUGH: usize = 40;
+/// A hole of up to this many steps is bridged: a busy page is late by some
+/// tenths of a second now and then, and starting over each time would need
+/// [`WINDOW`] steps without one, which a slow computer may never see.
+const HOLE: u64 = 10;
 /// Everything quieter than this is the same silence (dBFS).
 const FLOOR_DB: f64 = -65.0;
 
@@ -87,15 +91,20 @@ impl Spill {
                 *r = r.max(recorded);
                 None
             }
-            Some((at, p, r)) if n == *at + 1 => {
-                let done = (*p, *r);
+            Some((at, p, r)) if n > *at && n - *at <= HOLE => {
+                let (done, missed) = ((*p, *r), n - *at);
                 self.now = Some((n, played, recorded));
-                self.steps.push_back(done);
-                if self.steps.len() > WINDOW {
-                    self.steps.pop_front();
+                let mut told = None;
+                // The last levels stand for what the hole took.
+                for _ in 0..missed {
+                    self.steps.push_back(done);
+                    if self.steps.len() > WINDOW {
+                        self.steps.pop_front();
+                    }
+                    self.since_look += 1;
+                    told = self.look().or(told);
                 }
-                self.since_look += 1;
-                self.look()
+                told
             }
             // The first, or the page was asleep: the curves have a hole.
             _ => {
@@ -316,6 +325,29 @@ mod tests {
         let them = talk(99, 5 * MINUTE);
         let ahead: Vec<f64> = them[8..].iter().map(|x| x * 0.3).collect();
         assert_eq!(found(&them, &ahead), None);
+    }
+
+    /// Walkthrough, 2026-12-24: a page that hung for 0.4 s every 12 s never
+    /// got its 20 s together, and nobody was told.
+    #[test]
+    fn a_page_that_is_late_now_and_then_still_finds_it() {
+        for seed in 1..=40 {
+            let them = talk(seed * 7919, 2 * MINUTE);
+            let me = talk(seed * 1_299_709 + 5, 2 * MINUTE);
+            let mic = through_the_air(&them, 3, 0.15, 0.002);
+            let told = |mic: &[f64]| {
+                let mut s = Spill::default();
+                for (i, (p, r)) in them.iter().zip(mic).enumerate() {
+                    let t = 1e9 + i as f64 * TICK_MS;
+                    if i % 240 >= 8 && s.played(*p, t).or(s.recorded(*r, t + 20.0)) == Some(true) {
+                        return true;
+                    }
+                }
+                false
+            };
+            assert!(told(&mic), "seed {seed}");
+            assert!(!told(&me), "seed {seed}, with headphones");
+        }
     }
 
     #[test]
