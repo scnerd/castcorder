@@ -468,6 +468,21 @@ fn l4_a_part_with_no_pause_around_it_is_still_faded() {
 }
 
 #[test]
+fn l1_a_lone_full_stop_is_nothing_said() {
+    let ann = [
+        (".", 1.0, 1.5),
+        ("chatter", 3.0, 4.0),
+        ("welcome", 6.0, 7.0),
+    ];
+    let room = listen(&[speaker("Ann", 0.5, 10.0, &ann)]);
+    let cut = room.take_out(Span::new(at(3.0), at(4.0)), &STYLE, at(10.0));
+    assert_eq!(
+        cut.cut_out, 0,
+        "nobody speaks before it, so it starts at the very start"
+    );
+}
+
+#[test]
 fn q1_ums_too_close_for_a_cut_each_go_together() {
     // One long pause with an um from each, and breaths that leave no room for two cuts.
     let ann = [

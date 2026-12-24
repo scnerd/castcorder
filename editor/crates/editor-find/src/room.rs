@@ -13,7 +13,11 @@ pub struct Room {
 
 impl Room {
     /// Tells voice, breath and quiet apart on every track.
-    pub fn listen(speakers: Vec<Speaker>, hearing: &Hearing, rate: u32) -> Self {
+    pub fn listen(mut speakers: Vec<Speaker>, hearing: &Hearing, rate: u32) -> Self {
+        // Whisper writes a lone "." for some noises. That is a sound, and nothing said.
+        for speaker in &mut speakers {
+            (speaker.words).retain(|w| w.text.contains(char::is_alphanumeric));
+        }
         let heard: Vec<Heard> = speakers
             .iter()
             .map(|speaker| Heard::listen(speaker, hearing, rate))
