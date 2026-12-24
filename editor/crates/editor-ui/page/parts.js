@@ -1,5 +1,5 @@
 // Longer parts that may not belong in the episode, shown as what is said in them (L1 to L4).
-import { ask, attempt, button, change, el, state } from "/app.js";
+import { ask, attempt, button, change, el, show, state } from "/app.js";
 import { clock } from "/draw.js";
 
 const CHUNK = 40; // seconds of sound asked for at a time
@@ -123,6 +123,8 @@ const WHY = {
   talk: (why) => `Someone says "${why}"`,
 };
 
+const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1).replace(/\.$/, "");
+
 async function move(part, from, to) {
   quiet();
   if (await change("part", { part, from, to })) await render();
@@ -198,7 +200,7 @@ async function unfold(part) {
 }
 
 async function card(part) {
-  const why = part.why ? WHY[part.kind](part.why) : "You pointed this out";
+  const why = part.quoted ? WHY[part.kind](part.why) : sentence(part.why) || "You pointed this out";
   const choose = (choice) => async () => {
     quiet();
     if (!(await change("choose", [part.id, part.choice === choice ? "open" : choice]))) return;
@@ -248,6 +250,47 @@ function pointOut(kind, text) {
   });
 }
 
+// The person's own language model can read the words for more. Nothing is sent before they ask.
+function helper() {
+  const { helper } = state.preferences;
+  const field = (name, text, type = "text") => [
+    el("label", { for: `helper-${name}` }, text),
+    el("input", { id: `helper-${name}`, type, value: helper[name], autocomplete: "off", spellcheck: false }),
+  ];
+  const look = async (e) => {
+    e.preventDefault();
+    quiet();
+    const wanted = {};
+    for (const name of ["url", "model", "key"])
+      wanted[name] = root.querySelector(`#helper-${name}`).value.trim();
+    const kept = await attempt(() => ask("preferences", { ...state.preferences, helper: wanted }));
+    if (!kept) return;
+    if (await change("ask_helper")) show("parts");
+  };
+  return el(
+    "details",
+    { class: "helper" },
+    el("summary", {}, "Have a language model look for more"),
+    el(
+      "p",
+      { class: "soft" },
+      "Sends the words, not the sound, to the model you name here. It starts out as Ollama on this computer, so the words stay here. Any server with an OpenAI-style API works.",
+    ),
+    el(
+      "form",
+      { onsubmit: look },
+      el(
+        "div",
+        { class: "fields" },
+        ...field("url", "Address"),
+        ...field("model", "Model"),
+        ...field("key", "Key, if it needs one", "password"),
+      ),
+      el("div", { class: "row" }, el("button", { type: "submit", class: "b" }, "Look for more")),
+    ),
+  );
+}
+
 let drawn = 0;
 async function render() {
   const mine = ++drawn;
@@ -264,6 +307,7 @@ async function render() {
         : "Nothing was found that sounds like chatter around the show, a retake or production talk.",
     ),
     el("ul", { class: "parts" }, ...cards),
+    helper(),
     el(
       "div",
       { class: "row" },

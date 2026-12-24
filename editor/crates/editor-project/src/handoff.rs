@@ -146,6 +146,7 @@ fn explain_part(part: &Part, rate: u32) -> String {
         PartKind::After => "chatter after the show",
         PartKind::Retake => "an earlier take",
         PartKind::Talk => "production talk",
+        PartKind::Outtake => "an outtake",
     };
     format!("Cut {what}, {}:{:02}", seconds / 60, seconds % 60)
 }

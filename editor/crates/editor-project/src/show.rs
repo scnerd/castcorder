@@ -1,4 +1,4 @@
-use crate::TrackKind;
+use crate::{Helper, TrackKind};
 use editor_core::{EdgeStyle, JoinStyle, PauseCurve, Taste};
 use editor_find::{Hearing, Phrases};
 use serde::{Deserialize, Serialize};
@@ -122,6 +122,8 @@ pub struct Preferences {
     pub play_after_drag: bool,
     /// Measure the gap out on the waveforms.
     pub tape: bool,
+    /// The language model that may be asked about longer parts.
+    pub helper: Helper,
     /// Offer to answer clear cases unheard.
     pub offers: bool,
     /// `system`, `dark` or `light`.
@@ -136,6 +138,7 @@ impl Default for Preferences {
             play_before: true,
             play_after_drag: true,
             tape: true,
+            helper: Helper::default(),
             offers: true,
             theme: "system".into(),
         }

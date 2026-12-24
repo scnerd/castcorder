@@ -3,6 +3,7 @@
 // node parts.mjs [SCREENSHOT_FOLDER]
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { open } from "./app.mjs";
 
@@ -38,7 +39,7 @@ await app.run(async () => {
   await page.getByRole("button", { name: "Cut ends here" }).click();
   await until(async () => (await project()).parts[0].said[1] < 5, "the edge to move");
   await page.getByRole("button", { name: "Much", exact: true }).waitFor();
-  assert.equal(await page.locator(".word.gone").count(), 6);
+  await until(async () => (await page.locator(".word.gone").count()) === 6, "the words to follow");
   await page.getByRole("button", { name: "thank", exact: true }).click();
   await page.getByRole("button", { name: "Cut ends here" }).click();
   await until(async () => (await project()).parts[0].said[1] > 5, "the edge to move back");
@@ -79,3 +80,51 @@ await app.run(async () => {
   assert.ok(existsSync(join(out, "Outtakes", "Ben.wav")));
   ok("the edit leaves them out, and the outtake is written by itself");
 });
+
+// A stand-in for the person's own language model, which speaks the same protocol. What a real one
+// finds is not tested here.
+const asked = [];
+const model = createServer((request, response) => {
+  let body = "";
+  request.on("data", (part) => (body += part));
+  request.on("end", () => {
+    body = JSON.parse(body);
+    if ("reasoning_effort" in body) {
+      response.writeHead(400).end('{"error":{"message":"unknown field"}}');
+      return;
+    }
+    asked.push({ body, path: request.url, key: request.headers.authorization });
+    const line = body.messages[1].content.split("\n").find((l) => l.includes("sneezed"));
+    const n = +line.split(" ")[0];
+    const parts = [{ first: n, last: n, kind: "outtake", why: "Ann sneezes into the flour" }];
+    const content = `Here you go:\n${JSON.stringify({ parts })}`;
+    response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+  });
+});
+await new Promise((done) => model.listen(0, "127.0.0.1", done));
+const helped = await open("Bread 14", 40, {
+  Ann: [...speak(2, "Flour goes in first."), ...speak(12, "Oh no I sneezed in it."), ...speak(25, "Then the water.")],
+});
+await helped.run(async () => {
+  const { page, ok, shot, project, until } = helped;
+  await page.click("#longer");
+  await page.getByText("Have a language model look for more").click();
+  await page.fill("#helper-url", "http://127.0.0.1:1/v1");
+  await page.getByRole("button", { name: "Look for more" }).click();
+  await page.locator("#say", { hasText: "cannot be reached" }).waitFor();
+  ok("a model that is not there is explained");
+  await page.getByText("Have a language model look for more").click();
+  await page.fill("#helper-url", `http://127.0.0.1:${model.address().port}/v1/`);
+  await page.fill("#helper-model", "mine");
+  await page.fill("#helper-key", "secret");
+  await page.getByRole("button", { name: "Look for more" }).click();
+  await page.getByText("Ann sneezes into the flour").waitFor();
+  await shot("helper");
+  assert.deepEqual(asked.map((a) => [a.body.model, a.path, a.key]), [["mine", "/v1/chat/completions", "Bearer secret"]]);
+  const [part] = (await project()).parts;
+  assert.equal(part.kind, "outtake");
+  assert.ok(part.cut_out > 3 && part.cut_out < 12 && part.cut_in > 14 && part.cut_in < 25);
+  ok("what a language model finds is shown like the rest");
+  await until(async () => (await project()).parts.length === 1, "one part");
+});
+model.close();

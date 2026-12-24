@@ -14,6 +14,8 @@ pub enum PartKind {
     Retake,
     /// Talk about making the recording.
     Talk,
+    /// A funny mishap.
+    Outtake,
 }
 
 /// A part found in the transcript.
@@ -23,8 +25,10 @@ pub struct FoundPart {
     pub kind: PartKind,
     /// From the first word that would go to the end of the last.
     pub said: Span,
-    /// The words that gave it away.
+    /// What gave it away.
     pub why: String,
+    /// Whether that is what was said, and not a description of it.
+    pub quoted: bool,
     /// How sure it is, 0 to 1.
     pub confidence: f32,
 }
@@ -244,6 +248,7 @@ fn before(tokens: &[Token], known: &Phrases, length: i64, rate: u32) -> Option<F
         kind: PartKind::Before,
         said: Span::new(tokens[0].at.start, last.min(tokens[at].at.start)),
         why,
+        quoted: true,
         confidence,
     })
 }
@@ -284,6 +289,7 @@ fn after(tokens: &[Token], known: &Phrases, length: i64, rate: u32) -> Option<Fo
         kind: PartKind::After,
         said: Span::new(first.at.start, last),
         why,
+        quoted: true,
         confidence,
     })
 }
@@ -326,6 +332,7 @@ fn retakes(speakers: usize, tokens: &[Token], rate: u32) -> Vec<FoundPart> {
                 kind: PartKind::Retake,
                 said,
                 why: joined(&own[j..(j + same.min(8))]),
+                quoted: true,
                 confidence: confidence.min(0.95),
             });
             i = j;
@@ -366,6 +373,7 @@ fn talk(tokens: &[Token], rate: u32) -> Vec<FoundPart> {
             kind: PartKind::Talk,
             said,
             why: (*cue).into(),
+            quoted: true,
             confidence: 0.35,
         });
     }

@@ -8,6 +8,7 @@ mod explain;
 mod habits;
 pub mod handoff;
 mod hearing;
+mod helper;
 mod library;
 mod parts;
 mod project;
@@ -17,12 +18,13 @@ pub use episode::{Episode, Input, LooseFile, Reel, TrackKind, episode, guess_kin
 pub use explain::{Left, cut_mark, explain_cut, explain_left, left_mark};
 pub use habits::{Habit, Setting};
 pub use hearing::{Audio, Stage, listen};
+pub use helper::{Helper, Transcript};
 pub use library::{Library, Recent};
 pub use parts::{Choice, Part};
 pub use project::{Answer, Project, ProjectTrack};
 pub use show::{Preferences, Show, ShowStyle};
 
-pub use editor_find::{PartKind, Phrases};
+pub use editor_find::{FoundPart, PartKind, Phrases};
 use thiserror::Error;
 
 /// Why something could not be done, in words for the person.

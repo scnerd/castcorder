@@ -36,8 +36,10 @@ pub struct Part {
     pub said: Span,
     /// The cut that takes it out, with its edges in the quiet around it.
     pub cut: Cut,
-    /// The words that gave it away. Empty if the person pointed it out.
+    /// What gave it away. Empty if the person pointed it out.
     pub why: String,
+    /// Whether that is what was said, and not a description of it.
+    pub quoted: bool,
     /// How sure the app is, 0 to 1.
     pub confidence: f32,
     /// What the person says.
@@ -54,6 +56,7 @@ impl Part {
             PartKind::After => "After the show",
             PartKind::Retake => "Said again right after",
             PartKind::Talk => "Production talk",
+            PartKind::Outtake => "Maybe an outtake",
         }
     }
 }
@@ -67,6 +70,11 @@ impl Project {
     /// Takes what was found, leaving every part the person has touched as it is (D4).
     pub fn propose_parts(&mut self, found: Vec<(FoundPart, Cut)>) {
         self.parts.retain(|p| p.moved || p.choice != Choice::Open);
+        self.add_parts(found);
+    }
+
+    /// Adds parts that someone else found, where there is none yet.
+    pub fn add_parts(&mut self, found: Vec<(FoundPart, Cut)>) {
         for (part, cut) in found {
             if !(self.parts.iter()).any(|p| p.cut.reach().overlaps(cut.reach())) {
                 self.add_part(part, cut, false);
@@ -83,6 +91,7 @@ impl Project {
             said: found.said,
             cut,
             why: found.why,
+            quoted: found.quoted,
             confidence: found.confidence,
             choice: Choice::Open,
             moved,
@@ -100,6 +109,7 @@ impl Project {
             kind,
             said,
             why: String::new(),
+            quoted: false,
             confidence: 1.0,
         };
         self.add_part(found, cut, true);

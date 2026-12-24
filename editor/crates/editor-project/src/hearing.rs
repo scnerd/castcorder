@@ -237,6 +237,10 @@ impl Audio {
         &self.episode
     }
 
+    pub(crate) fn speakers(&self) -> &[Speaker] {
+        self.room.speakers()
+    }
+
     /// Looks for everything the show wants cut.
     pub fn find(&self, style: &ShowStyle) -> Found {
         let music = self.episode.music();

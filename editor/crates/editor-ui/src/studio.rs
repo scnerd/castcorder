@@ -1,8 +1,8 @@
 use crate::read;
 use editor_core::{Cut, Decision, Review, Span, SuggestionId};
 use editor_project::{
-    Audio, Choice, Input, Library, LooseFile, Part, PartKind, Preferences, Project, ProjectTrack,
-    Result, Setting, ShowStyle, Stage, episode, guess_kind, handoff, listen, samples,
+    Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Project,
+    ProjectTrack, Result, Setting, ShowStyle, Stage, episode, guess_kind, handoff, listen, samples,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -171,6 +171,14 @@ impl Studio {
                 self.change(|p| p.choose(id, choice))
             }
             "part" => self.part(read(input)?),
+            "ask_helper" => {
+                self.ask_helper()?;
+                self.state()
+            }
+            "stop" => {
+                self.stop();
+                self.state()
+            }
             "adopt" => self.adopt(read(input)?),
             "undo" => self.undo(),
             "around" => self.around(read(input)?),
@@ -207,6 +215,7 @@ impl Studio {
     fn job(&self) -> Value {
         let job = lock(&self.0.job);
         json!({
+            "number": job.number,
             "running": job.running,
             "stage": job.stage,
             "done": job.done,
@@ -214,14 +223,18 @@ impl Studio {
         })
     }
 
-    fn close(&self) {
-        *self.desk() = Desk::default();
+    /// Forgets the job that is running. Whatever it still finds is thrown away.
+    fn stop(&self) {
         let mut job = lock(&self.0.job);
         *job = Job {
             number: job.number + 1,
             ..Job::default()
         };
-        drop(job);
+    }
+
+    fn close(&self) {
+        *self.desk() = Desk::default();
+        self.stop();
         // Playing may hold it for a moment. The unpacked recordings go with it.
         *lock(&self.0.audio) = None;
     }
@@ -346,12 +359,21 @@ impl Studio {
     /// Opens the recordings and listens to them on a thread of its own.
     fn start_listening(&self, find: bool) -> Result<()> {
         let project = self.desk().project.clone().ok_or("nothing is open")?;
+        self.start("Opening the recordings".into(), move |studio, number| {
+            studio.work(project, find, number)
+        });
+        Ok(())
+    }
+
+    /// Does something that takes long on a thread of its own. `work` gets the job's number, and
+    /// must leave everything alone once the job has another.
+    fn start(&self, stage: String, work: impl FnOnce(&Self, u64) -> Result<()> + Send + 'static) {
         let number = {
             let mut job = lock(&self.0.job);
             *job = Job {
                 number: job.number + 1,
                 running: true,
-                stage: "Opening the recordings".into(),
+                stage,
                 ..Job::default()
             };
             job.number
@@ -359,16 +381,14 @@ impl Studio {
         let studio = self.clone();
         std::thread::spawn(move || {
             // Whatever goes wrong in there, the person must not be left waiting.
-            let work = AssertUnwindSafe(|| studio.work(project, find, number));
-            let result = catch_unwind(work)
-                .unwrap_or_else(|_| Err("listening to these recordings went wrong".into()));
+            let result = catch_unwind(AssertUnwindSafe(|| work(&studio, number)))
+                .unwrap_or_else(|_| Err("something went wrong with these recordings".into()));
             let mut job = lock(&studio.0.job);
             if job.number == number {
                 job.running = false;
                 job.error = result.err().map(|e| e.to_string());
             }
         });
-        Ok(())
     }
 
     fn work(&self, project: Project, find: bool, number: u64) -> Result<()> {
@@ -422,6 +442,44 @@ impl Studio {
         }
         drop(desk);
         self.state()
+    }
+
+    /// Has the person's language model look for longer parts, on a thread of its own.
+    fn ask_helper(&self) -> Result<()> {
+        let helper = self.library().preferences().helper;
+        let transcript = {
+            let audio = lock(&self.0.audio);
+            let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
+            audio.transcript()
+        };
+        let stage = format!("Asking {}", helper.model);
+        self.start(stage, move |studio, number| {
+            let found = helper.read(&transcript, |done| {
+                let mut job = lock(&studio.0.job);
+                if job.number == number {
+                    job.done = done;
+                }
+                job.number == number
+            })?;
+            let mut desk = studio.desk();
+            if lock(&studio.0.job).number != number {
+                return Ok(());
+            }
+            let audio = lock(&studio.0.audio);
+            let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
+            let project = desk.project.as_mut().ok_or("nothing is open")?;
+            let before = project.clone();
+            let style = project.style.clone();
+            let cut = |part: FoundPart| {
+                let cut = audio.take_out(part.said, &style);
+                (part, cut)
+            };
+            project.add_parts(found.into_iter().map(cut).collect());
+            studio.library().keep_project(project)?;
+            desk.past.push(before);
+            Ok(())
+        });
+        Ok(())
     }
 
     /// Moves a part's edges to what the person pointed at, or makes one where nothing was found.
@@ -590,6 +648,7 @@ fn describe_part(part: &Part, rate: u32) -> Value {
         "cut_in": seconds(part.cut.cut_in),
         "fade": seconds(part.cut.fade),
         "why": part.why,
+        "quoted": part.quoted,
         "confidence": part.confidence,
         "choice": part.choice,
     })

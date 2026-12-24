@@ -334,7 +334,7 @@ export const settings = setup;
 // ---- waiting
 
 let waiting;
-function wait() {
+function wait(after) {
   const stage = el("p", { id: "stage-name" });
   const bar = el("progress", { max: 1, value: 0, "aria-labelledby": "stage-name" });
   app.replaceChildren(
@@ -344,7 +344,7 @@ function wait() {
       el("h1", {}, state.project.name),
       stage,
       bar,
-      el(
+      state.project.cuts ? null : el(
         "p",
         { class: "soft" },
         "Listening to a new recording can take many minutes. What was written down is kept, so it only happens once.",
@@ -352,6 +352,12 @@ function wait() {
       el(
         "div",
         { class: "row" },
+        after === "parts"
+          ? button("Stop", async () => {
+              clearTimeout(waiting);
+              if (await change("stop")) show("parts");
+            })
+          : null,
         button("Open something else", async () => {
           clearTimeout(waiting);
           if (await change("close")) show();
@@ -366,7 +372,7 @@ function wait() {
       stage.textContent = `${job.stage}, ${Math.round(job.done * 100)}%`;
       bar.value = job.done;
     } else if (job) {
-      if (await change("state")) show();
+      if (await change("state")) show(after);
       return;
     }
     waiting = setTimeout(look, 400);
@@ -376,6 +382,7 @@ function wait() {
 
 // ---- which of them
 
+let told = 0; // the last job whose failure was shown
 export function show(first) {
   pass.stop();
   parts.stop();
@@ -384,10 +391,10 @@ export function show(first) {
   readColours();
   document.title = project ? `${project.name} - Podcast editor` : "Podcast editor";
   if (!project) return home();
-  if (job.running) return wait();
-  if (job.error) {
+  if (job.running) return wait(first);
+  if (job.error && told !== job.number) {
+    told = job.number;
     say(job.error);
-    return setup();
   }
   if (!project.cuts) return setup();
   // Longer parts come first, because the small cuts in them need no answer once they are gone.
