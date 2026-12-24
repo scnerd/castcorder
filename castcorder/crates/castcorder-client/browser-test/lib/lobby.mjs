@@ -1,5 +1,5 @@
 import { ctx } from './ctx.mjs';
-import { waitFor, text, check } from './helpers.mjs';
+import { waitFor, text, check, sleep } from './helpers.mjs';
 import { openGuest } from './guest.mjs';
 import { ownHost } from './ownhost.mjs';
 
@@ -95,4 +95,55 @@ export async function lobbyChecks() {
   await waitFor(async () => (await L.locator('#nav-rooms').count()) === 1,
     'You left returns to the rooms by itself after a while', 40000);
   await L.close();
+}
+
+// A browser engine without WebRTC (the app's own windows on Linux): the lobby
+// says that calls open in the browser and links there, instead of a Join that
+// says "Reconnecting..." for ever. Stand-ins: the page loses RTCPeerConnection,
+// and gets the app's bridge and a host with native capture (this one is built
+// without it), whose join is sent the name typed here.
+export async function noCallsChecks() {
+  const { HTTP, link: callLink } = await ownHost('nocalls', { rendezvous: true });
+  const open = (name, inApp, joins) => openGuest(name, [], HTTP, async (c) => {
+    await c.addInitScript((app) => {
+      delete window.RTCPeerConnection;
+      if (app) window.__TAURI_INTERNALS__ = { invoke: () => Promise.resolve(null) };
+    }, inApp);
+    await c.route('**/native*', (r) => r.fulfill({ json: { available: true, joined: null, devices: [], error: null, muted: false, backups: [] } }));
+    await c.route('**/native/join', (r) => {
+      joins.push(r.request().postDataJSON());
+      return r.fulfill({ json: { available: true, joined: 'default input', devices: [], error: null, muted: false, backups: [] } });
+    });
+  }, '');
+  const joins = [];
+  const A = await open('A', true, joins);
+  await A.waitForSelector('#open-in-browser');
+  const link = await A.evaluate(() => {
+    const a = document.querySelector('#open-in-browser');
+    return { same: a.href === location.href, target: a.target };
+  });
+  check(link.same && link.target === '_blank' && !(await A.isVisible('#join')) && !(await A.isVisible('#test-devices')),
+    'no WebRTC in the app: the lobby opens the call in the browser and offers no Join: ' + JSON.stringify(link));
+  await A.fill('#name', 'Ann Lee');
+  const before = await text(A, '.lobby-status');
+  await A.press('#name', 'Enter');
+  await sleep(500);
+  const after = await text(A, '.lobby-status');
+  check(after === before, 'no WebRTC: Enter in the name field starts no call: ' + after);
+  await A.click('#native-join');
+  await waitFor(async () => joins.length > 0, 'the native join is sent');
+  check(joins[0].name === 'Ann Lee', "the host's own microphone joins under the typed name: " + JSON.stringify(joins[0]));
+
+  // The call window, on somebody else's call link: the browser gets the whole link.
+  const W = await open('W', true, []);
+  await W.goto(callLink);
+  await W.waitForSelector('#open-in-browser');
+  const theirs = await W.evaluate(() => document.querySelector('#open-in-browser').href);
+  check(theirs === callLink,
+    "no WebRTC in the app's call window: the call link opens in the browser: " + theirs + ' for ' + callLink);
+
+  const B = await open('B', false, []);
+  await B.waitForSelector('#no-calls');
+  check(/Chrome, Edge or Firefox/.test(await text(B, '#no-calls')) && !(await B.isVisible('#join')),
+    'no WebRTC in a browser: the lobby says which browsers can');
 }

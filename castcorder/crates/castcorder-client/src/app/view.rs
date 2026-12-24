@@ -142,7 +142,7 @@ pub(super) fn Icon(name: &'static str, #[prop(optional)] small: bool) -> impl In
 /// The link to this call that can be shared: the rendezvous link when there is
 /// one, else the LAN https link (the host machine's page is told it by
 /// `GET /role`; a producer on a LAN page is on it).
-fn call_link(ui: Ui) -> String {
+pub(super) fn call_link(ui: Ui) -> String {
     if let Some(link) = ui.room.get().and_then(|r| r.link) {
         return link;
     }
@@ -444,9 +444,10 @@ fn Lobby(ui: Ui) -> impl IntoView {
         })
     };
     let on_join = move |_| start_join();
+    let calls = nocalls::supported();
     let named = move || !clean_name(&ui.name.get()).is_empty();
     let join_on_enter = move |ev: web_sys::KeyboardEvent| {
-        if ev.key() == "Enter" && untrack(|| named() && !ui.joined.get()) {
+        if calls && ev.key() == "Enter" && untrack(|| named() && !ui.joined.get()) {
             start_join();
         }
     };
@@ -524,7 +525,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
             <div class="brand"><Mark/> "Castcorder"</div>
             <Show when=move || gone.summary.get().is_none() fallback=move || view! { <LeftPage ui=ui on_join=on_join sync_text=sync_text/> }>
             <div class="lobby-main">
-                <div class="lobby-preview">
+                <div class="lobby-preview" hidden=!calls>
                     <div class="preview-box">
                         <video id="lobby-video" autoplay=true playsinline=true prop:muted=true hidden=move || !video_shown()></video>
                         <div class="tile-avatar" hidden=video_shown>
@@ -585,7 +586,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                             <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. You can join now: you get in by yourself once they are."</span>
                         </Show>
                     </div>
-                    <div class="field">
+                    {(!calls).then(|| view! { <nocalls::NoCalls ui=ui/> })}
+                    // Still asked for where the host's own microphone can join.
+                    <div class="field" hidden=!calls && !home::is_local_page()>
                         <label for="name">"Your name"</label>
                         <input id="name" maxlength="32" placeholder="How others will see you" autocomplete="name" prop:value=move || ui.name.get()
                             on:input=move |ev| ui.name.set(event_target_value(&ev)) on:keydown=join_on_enter />
@@ -596,7 +599,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
                             on:input=move |ev| ui.password.set(event_target_value(&ev)) on:keydown=join_on_enter />
                     </div>
                     <LinkBar ui=ui id="call-link-lobby"/>
-                    <div class="notice" role="note">
+                    <div class="notice" role="note" hidden=!calls>
                         <span class="info" aria-hidden="true">"i"</span>
                         // One notice, not two: Join stays on a phone's screen.
                         <span><b>"Wear headphones, or everyone else ends up in your recording too."</b>
@@ -608,8 +611,8 @@ fn Lobby(ui: Ui) -> impl IntoView {
                             <span>{phone_notice}</span>
                         </div>
                     })}
-                    <button id="join" class="btn primary big" disabled=move || ui.joined.get() || !named() on:click=on_join>"Join call"</button>
-                    <span class="small muted" id="name-needed" hidden=named>"Type your name to join."</span>
+                    <button id="join" class="btn primary big" hidden=!calls disabled=move || ui.joined.get() || !named() on:click=on_join>"Join call"</button>
+                    <span class="small muted" id="name-needed" hidden=move || !calls || named()>"Type your name to join."</span>
                     <div id="join-note" class="lobby-error" role="alert" hidden=move || ui.join_note.get().is_empty()>
                         <span>{note}</span>
                         <button id="join-retry" class="btn" hidden=move || !ui.join_retry.get() || !named() on:click=on_join>"Try again"</button></div>
@@ -617,8 +620,8 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     <span class="lobby-status" id="sync-state" hidden=move || sync_text().is_empty()>{sync_text}</span>
                     <span class="lobby-error" hidden=move || ui.errors.get().is_empty() || !ui.join_note.get().is_empty()>{last_error}</span>
                     // Below Join: it can appear after the lobby is drawn.
-                    <devices::LobbyAllowNames ui=ui/>
-                    <details class="advanced">
+                    {calls.then(|| view! { <devices::LobbyAllowNames ui=ui/> })}
+                    <details class="advanced" hidden=!calls>
                         <summary>"Connection settings"</summary>
                         <div class="field">
                             <label for="signal">"Host address"</label>
@@ -628,7 +631,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     </details>
                     // In a call it is in the Devices dialog (one copy of its ids).
                     <Show when=move || !ui.joined.get()>
-                        <native::NativeMic room=ui.room_name.get_untracked()/>
+                        <native::NativeMic room=ui.room_name.get_untracked() name=ui.name/>
                     </Show>
                 </div>
             </div>

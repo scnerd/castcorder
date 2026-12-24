@@ -230,7 +230,10 @@ struct Backup {
 
 /// The recorder's take state.
 struct Rec {
+    /// The display name.
     name: String,
+    /// Its file-name part, as a guest's tracks have it.
+    slug: String,
     /// The source id: `mic`, or a backup's `mic-N`.
     source: String,
     /// The main microphone (else a backup): tells the call where its track
@@ -258,6 +261,7 @@ impl Rec {
     fn new(cfg: &Config, source: &str, main: bool, commands: mpsc::Sender<Command>) -> Self {
         Rec {
             name: cfg.name.clone(),
+            slug: castcorder_core::names::file_slug(&cfg.name, 32, "host"),
             source: source.to_string(),
             main,
             backups: vec![],
@@ -506,9 +510,9 @@ impl Rec {
             let file = (1..)
                 .map(|n| {
                     let who = if n == 1 {
-                        self.name.clone()
+                        self.slug.clone()
                     } else {
-                        format!("{}-{n}", self.name)
+                        format!("{}-{n}", self.slug)
                     };
                     format!("take{:02}_{who}_{src}.wav", take.0)
                 })

@@ -100,7 +100,12 @@ async fn native_request(
 pub(super) fn NativeMic(
     /// The room to join (empty: the live room, else the default room).
     room: String,
+    /// The lobby's name field: the name to join as. None in a call, where
+    /// this page's own tile has that name already.
+    #[prop(optional)]
+    name: Option<RwSignal<String>>,
 ) -> impl IntoView {
+    let typed = name;
     let state = RwSignal::new(NativeView::default());
     let device = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
@@ -128,11 +133,19 @@ pub(super) fn NativeMic(
             let r = if join {
                 let name = device.get_untracked();
                 let room = room.get_value();
+                let who = typed
+                    .map(|n| castcorder_core::names::display_name(&n.get_untracked()))
+                    .filter(|n| !n.is_empty());
                 let body = serde_json::json!({
                     "device": (!name.is_empty()).then_some(name),
                     "room": (!room.is_empty()).then_some(room),
+                    "name": who,
                 });
-                native_request("POST", "/native/join", Some(body.to_string())).await
+                let r = native_request("POST", "/native/join", Some(body.to_string())).await;
+                if let (Ok(_), Some(who)) = (&r, who) {
+                    person::name_from_join(who);
+                }
+                r
             } else {
                 native_request("POST", "/native/leave", None).await
             };

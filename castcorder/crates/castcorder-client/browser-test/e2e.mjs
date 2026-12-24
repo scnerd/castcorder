@@ -125,7 +125,7 @@ import { markChecks } from './lib/marks.mjs';
 import { silentMicChecks } from './lib/silentmic.mjs';
 import { storageFullChecks } from './lib/storagefull.mjs';
 import { formsChecks } from './lib/forms.mjs';
-import { lobbyChecks } from './lib/lobby.mjs';
+import { lobbyChecks, noCallsChecks } from './lib/lobby.mjs';
 import { takeInfoChecks } from './lib/takeinfo.mjs';
 import { transcriptChecks } from './lib/transcript.mjs';
 import { chatChecks } from './lib/chat.mjs';
@@ -429,6 +429,7 @@ try {
   if (FULL && want('storagefull')) await section(storageFullChecks);
   if (FULL && want('forms')) await section(formsChecks);
   if (MODE !== 'fallback' && want('lobby')) await section(lobbyChecks);
+  if (MODE === 'chromium' && want('nocalls')) await section(noCallsChecks);
   // Every mode: in fallback the backups take the AudioWorklet path too.
   if (want('devices')) await section(devicesChecks);
   if (MODE !== 'fallback' && want('homelink')) await section(homeLinkChecks);

@@ -1264,6 +1264,15 @@ impl<C: Clock + Clone> Call<C> {
         };
         let response = match self.room.apply(id.0, action, salt) {
             Err(message) => return not_allowed(message),
+            // Kept with the room, but nothing here can carry it out.
+            Ok(Effect::Changed)
+                if *action == RoomAction::SetTranscribe(true) && self.transcripts.is_none() =>
+            {
+                Response::Error {
+                    kind: ErrorKind::InvalidState,
+                    message: "this host has no speech model, so it can't transcribe".into(),
+                }
+            }
             Ok(Effect::Changed) => Response::Done,
             Ok(Effect::Remove(conns)) => {
                 self.remove.extend(conns.into_iter().map(GuestId));

@@ -455,3 +455,24 @@ fn a_take_is_filed_in_its_own_room_while_somebody_still_delivers() {
     assert!(folder(&second).is_dir(), "in the second room's folder");
     assert!(!folder(ROOM).exists(), "nothing of it in the first room's");
 }
+
+/// A producer who resumes the transcript on a host with no speech model is
+/// told why nothing happens (the page said "Transcript paused" and "Resume"
+/// did nothing).
+#[test]
+fn resuming_the_transcript_without_a_speech_model_says_why() {
+    let mut w = World::new(7);
+    let host_page = castcorder_transport::GuestId(99);
+    w.call.room.accepted(host_page.0, "host-page", true);
+    w.call.room.join(host_page.0, "host-page").unwrap();
+    let mut ask = |on| {
+        let action = castcorder_protocol::RoomAction::SetTranscribe(on);
+        w.call.room_action(host_page, &action)
+    };
+    assert_eq!(ask(false), Response::Done);
+    let r = ask(true);
+    assert!(
+        matches!(&r, Response::Error { message, .. } if message.contains("no speech model")),
+        "{r:?}"
+    );
+}
