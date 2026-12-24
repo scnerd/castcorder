@@ -337,16 +337,29 @@ fn read_whole<F: StorageFile>(f: &mut F, buf: &mut [u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether take `take`'s folder holds a host microphone WAV no manifest item
+/// claims, which [`recover_takes`] would adopt. Reads only.
+pub fn has_unclaimed<S: Storage>(dir: &S, take: u32) -> io::Result<bool> {
+    let wavs = dir.list()?;
+    let mut wavs = wavs.iter().filter(|f| is_host_mic_wav(f, take)).peekable();
+    if wavs.peek().is_none() {
+        return Ok(false);
+    }
+    let claimed = castcorder_core::library::read_entries(dir)?;
+    Ok(wavs.any(|w| !claimed.iter().any(|e| e.file == *w)))
+}
+
 /// On host startup: for each take in `takes`, find host microphone WAVs no
 /// manifest item claims (left unfinalised by Ctrl+C or a crash, or never
 /// recorded), repair them with `recover()`, finish their timing file, record
-/// their manifest items under `device`, and convert to FLAC (and apply the
-/// WAV policy). Every recovery is logged.
+/// their manifest items under `device`, and hand each track's folder and WAVs
+/// to `convert` (which may take minutes, so not here). Every recovery is
+/// logged.
 pub fn recover_takes<S: Storage + Clone>(
     lib: &mut Library<S>,
     takes: &[u32],
     device: &str,
-    keep_wav: bool,
+    convert: &mut dyn FnMut(&S, &[String]),
 ) -> Vec<Recovered> {
     let mut out = Vec::new();
     for &n in takes {
@@ -381,7 +394,7 @@ pub fn recover_takes<S: Storage + Clone>(
                 .cloned()
                 .collect();
             i += group.len();
-            if let Some(r) = recover_track(lib, &dir, take, device, keep_wav, &base, &group) {
+            if let Some(r) = recover_track(lib, &dir, take, device, convert, &base, &group) {
                 out.push(r);
             }
         }
@@ -394,7 +407,7 @@ fn recover_track<S: Storage + Clone>(
     dir: &S,
     take: TakeId,
     device: &str,
-    keep_wav: bool,
+    convert: &mut dyn FnMut(&S, &[String]),
     base: &str,
     group: &[String],
 ) -> Option<Recovered> {
@@ -444,19 +457,29 @@ fn recover_track<S: Storage + Clone>(
         error!(take = take.0, track = %base, error = %e, "recovered host track not recorded in the manifest");
         return None;
     }
-    let verified = convert_verified(dir, group);
-    if !keep_wav {
-        delete_wavs(dir, &verified);
-    }
+    convert(dir, group);
     Some(Recovered {
         take,
         wavs: group.to_vec(),
     })
 }
 
+/// Convert a recovered track's WAVs to FLAC and apply the WAV policy.
+pub fn convert_recovered<S: Storage>(dir: &S, wavs: &[String], keep_wav: bool) {
+    let verified = convert_verified(dir, wavs);
+    if !keep_wav {
+        delete_wavs(dir, &verified);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Convert each recovered track there and then.
+    fn now(keep_wav: bool) -> impl FnMut(&FsStorage, &[String]) {
+        move |dir, wavs| convert_recovered(dir, wavs, keep_wav)
+    }
     use castcorder_core::library::Library;
     use castcorder_core::sync::SyncConfig;
     use castcorder_port_capture::{AudioFormat, SampleFormat};
@@ -626,7 +649,7 @@ mod tests {
             let len = f.len().unwrap();
             f.write_at(len, b"{\"type\":\"ref\",\"fra").unwrap();
         }
-        let got = recover_takes(&mut lib, &[1], DEVICE, true);
+        let got = recover_takes(&mut lib, &[1], DEVICE, &mut now(true));
         assert_eq!(
             got,
             vec![Recovered {
@@ -660,7 +683,7 @@ mod tests {
             "{lines:?}"
         );
         // A second startup finds nothing to do.
-        assert!(recover_takes(&mut lib, &[1], DEVICE, true).is_empty());
+        assert!(recover_takes(&mut lib, &[1], DEVICE, &mut now(true)).is_empty());
         let _ = std::fs::remove_dir_all(root.root());
     }
 
@@ -711,7 +734,7 @@ mod tests {
             &["take01_host_mic-2.wav", "take01_host_mic-2-seg2.wav"],
             None,
         );
-        let got = recover_takes(&mut lib, &[1], DEVICE, true);
+        let got = recover_takes(&mut lib, &[1], DEVICE, &mut now(true));
         assert_eq!(
             got,
             vec![
@@ -905,7 +928,7 @@ mod tests {
             &["take01_host_mic.wav"],
             None,
         );
-        let got = recover_takes(&mut lib, &[1], DEVICE, false);
+        let got = recover_takes(&mut lib, &[1], DEVICE, &mut now(false));
         assert_eq!(got.len(), 1);
         assert!(dir.exists("take01_host_mic.flac").unwrap());
         assert!(
@@ -948,7 +971,10 @@ mod tests {
                 &["take01_host_mic.wav"],
                 None,
             );
-            assert_eq!(recover_takes(&mut lib, &[1], DEVICE, false).len(), 1);
+            assert_eq!(
+                recover_takes(&mut lib, &[1], DEVICE, &mut now(false)).len(),
+                1
+            );
             assert_eq!(
                 dir.exists("take01_host_mic.flac").unwrap(),
                 flac,

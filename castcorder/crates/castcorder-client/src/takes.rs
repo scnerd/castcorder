@@ -18,6 +18,8 @@ pub enum Saved {
     Offline,
     /// Finished and not all on the host, whose disk has no room for it.
     NoRoom,
+    /// Nothing was recorded, and nothing will come.
+    NotRecorded,
     /// Every track is on the host, verified.
     Saved,
 }
@@ -31,6 +33,7 @@ impl Saved {
             Saved::Sending(_) => "sending",
             Saved::Offline => "offline",
             Saved::NoRoom => "no-room",
+            Saved::NotRecorded => "not-recorded",
             Saved::Saved => "saved",
         }
     }
@@ -43,6 +46,7 @@ impl Saved {
             Saved::Sending(p) => format!("sending {p}%"),
             Saved::Offline => "device offline".into(),
             Saved::NoRoom => "no room on the host's disk".into(),
+            Saved::NotRecorded => "not recorded".into(),
             Saved::Saved => "saved".into(),
         }
     }
@@ -50,7 +54,11 @@ impl Saved {
     /// How far along, 0 to 100 (for a bar).
     pub fn percent(self) -> u8 {
         match self {
-            Saved::Recording | Saved::Waiting | Saved::Offline | Saved::NoRoom => 0,
+            Saved::Recording
+            | Saved::Waiting
+            | Saved::Offline
+            | Saved::NoRoom
+            | Saved::NotRecorded => 0,
             Saved::Sending(p) => p,
             Saved::Saved => 100,
         }
@@ -60,7 +68,10 @@ impl Saved {
 fn track_percent(s: TrackState) -> Option<u8> {
     match s {
         TrackState::Recording => None,
-        TrackState::Pending | TrackState::Offline | TrackState::NoRoom => Some(0),
+        TrackState::Pending
+        | TrackState::Offline
+        | TrackState::NoRoom
+        | TrackState::NotRecorded => Some(0),
         TrackState::Receiving { percent } => Some(percent.min(99)),
         TrackState::Verified | TrackState::Aligned => Some(100),
     }
@@ -70,7 +81,8 @@ fn track_percent(s: TrackState) -> Option<u8> {
 /// room while the host's disk has none for one of them,
 /// offline while any waits for a device that is not connected, saved once
 /// every one is here, otherwise sending (the mean of how far each is)
-/// or waiting while none has started. No tracks yet counts as waiting.
+/// or waiting while none has started. No tracks yet counts as waiting. Who was
+/// not recorded holds nothing up, and is all there is to say with nobody else.
 pub fn state_of<'a>(states: impl IntoIterator<Item = &'a TrackState>) -> Saved {
     let mut n = 0u32;
     let mut sum = 0u32;
@@ -78,7 +90,12 @@ pub fn state_of<'a>(states: impl IntoIterator<Item = &'a TrackState>) -> Saved {
     let mut started = false;
     let mut offline = false;
     let mut no_room = false;
+    let mut not_recorded = false;
     for s in states {
+        if *s == TrackState::NotRecorded {
+            not_recorded = true;
+            continue;
+        }
         let Some(p) = track_percent(*s) else {
             return Saved::Recording;
         };
@@ -87,9 +104,12 @@ pub fn state_of<'a>(states: impl IntoIterator<Item = &'a TrackState>) -> Saved {
         n += 1;
         sum += u32::from(p);
         done &= p == 100;
-        started |= p > 0;
+        // Its first piece may take a while on a slow link: it is on its way.
+        started |= p > 0 || matches!(s, TrackState::Receiving { .. });
     }
-    if n == 0 {
+    if n == 0 && not_recorded {
+        Saved::NotRecorded
+    } else if n == 0 {
         Saved::Waiting
     } else if no_room {
         Saved::NoRoom
@@ -195,6 +215,18 @@ pub fn line(t: &TakeTracks) -> String {
         }
         s => s.label(),
     };
+    let mut without: Vec<&str> = t
+        .tracks
+        .iter()
+        .filter(|tr| tr.state == TrackState::NotRecorded)
+        .map(|tr| tr.participant.as_str())
+        .collect();
+    without.dedup();
+    let words = match state {
+        Saved::Recording | Saved::NotRecorded => words,
+        _ if without.is_empty() => words,
+        _ => format!("{words}, {} not recorded", crate::dropouts::list(&without)),
+    };
     match t.length_s {
         Some(s) if state != Saved::Recording => {
             format!("Take {} \u{b7} {} \u{b7} {}", t.take.0, clock(s), words)
@@ -269,11 +301,38 @@ mod tests {
             state_of(&[Receiving { percent: 40 }, Pending]),
             Saved::Sending(20)
         );
+        // On its way, though its first piece is not whole yet.
+        assert_eq!(
+            state_of(&[Receiving { percent: 0 }, Pending]),
+            Saved::Sending(0)
+        );
         // Never 100 until every track is verified.
         assert_eq!(
             state_of(&[Receiving { percent: 99 }, Verified]),
             Saved::Sending(99)
         );
+    }
+
+    /// Somebody whose microphone never recorded: the take is saved, and says who
+    /// it lacks.
+    #[test]
+    fn who_was_not_recorded_is_said_and_holds_nothing_up() {
+        let t = take(
+            vec![
+                tr("Ann", TrackState::Aligned),
+                tr("Greg", TrackState::NotRecorded),
+            ],
+            Some(61),
+        );
+        assert_eq!(state(&t), Saved::Saved);
+        assert_eq!(
+            line(&t),
+            "Take 3 \u{b7} 1:01 \u{b7} saved, Greg not recorded"
+        );
+        assert_eq!(people(&t)[1].state.label(), "not recorded");
+        let nobody = take(vec![tr("Greg", TrackState::NotRecorded)], None);
+        assert_eq!(state(&nobody), Saved::NotRecorded);
+        assert_eq!(line(&nobody), "Take 3 \u{b7} not recorded");
     }
 
     #[test]

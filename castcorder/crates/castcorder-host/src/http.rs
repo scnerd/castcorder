@@ -550,12 +550,16 @@ fn folder(app: &App, pick: &HomeRequest) -> Result<PathBuf, String> {
     }
 }
 
-/// The folder of a take's tracks to edit in `call`: the lined-up ones, else
-/// the take's own, else the call's.
+/// The folder of a take's tracks to edit in `call`: the lined-up ones once
+/// there are any, else the take's own, else the call's.
 fn take_to_edit(call: &Path, take: u32) -> PathBuf {
     let take = call.join(format!("take{take:02}"));
-    [take.join(castcorder_align::ALIGNED_DIR), take]
+    let aligned = take.join(castcorder_align::ALIGNED_DIR);
+    // Empty while the take is still being aligned.
+    let any = std::fs::read_dir(&aligned).is_ok_and(|mut d| d.next().is_some());
+    [any.then_some(aligned), Some(take)]
         .into_iter()
+        .flatten()
         .find(|d| d.is_dir())
         .unwrap_or_else(|| call.to_path_buf())
 }
@@ -1913,6 +1917,8 @@ mod tests {
         let aligned = call.join("take02").join("aligned");
         std::fs::create_dir_all(&aligned).unwrap();
         std::fs::create_dir_all(call.join("take03")).unwrap();
+        assert_eq!(take_to_edit(&call, 2), call.join("take02"), "none yet");
+        std::fs::write(aligned.join("take02_Ann_mic.aligned.flac"), b"x").unwrap();
         assert_eq!(take_to_edit(&call, 2), aligned);
         assert_eq!(take_to_edit(&call, 3), call.join("take03"));
         assert_eq!(take_to_edit(&call, 9), call, "no such take");

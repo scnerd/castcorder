@@ -181,6 +181,23 @@ moves them under the new version (docs/release.md).
 - The app no longer reads every recording it still owes from the disk each time it looks for a host
   that is away, and no longer offers a recording again every five seconds that its host refused.
 
+- A take says who was in the call but not recorded ("Greg not recorded"), for example because their
+  browser could not record. Until now such a take just said "saved".
+
+- The home page says "receiving" with its progress while a guest who reopened the link delivers an
+  older recording; it said "next in line" for the whole transfer. It also counts a recording once,
+  not once for its compressed copy and again for its original.
+
+- A browser guest's recordings are safer until the host has them: the browser is asked not to clear
+  them when its disk runs low.
+
+- A recording that arrived after Castcorder had been restarted, before anybody opened the call again,
+  was saved but never lined up with the others, and the "STILL ARRIVING" note kept naming that
+  person. It is lined up as it arrives, and takes this happened to are put right at the next start.
+
+- Quitting (or a crash) right after a take no longer leaves it without lined-up files: the next
+  start finishes them, and the host's own microphone track, without anybody opening the call.
+
 - On a fast connection to the host (the same network, or the same computer), recordings sent from
   Firefox during a call speed up as they do from Chrome. They stayed at the slow starting speed.
 
