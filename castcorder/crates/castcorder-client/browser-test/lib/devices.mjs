@@ -272,6 +272,11 @@ export async function devicesChecks() {
       const t = timing(backup[0]);
       check(m.source === 'mic-2' && m.sourceLabel === MIC2, 'the backup track names its source and device: ' + m.source + ' ' + m.sourceLabel);
       check(t.end > t.header.sample_rate * 4 && Number.isFinite(t.hostUsAt(0)), 'the backup track holds the take with timing on the host timeline');
+      // Both microphones start with the take. Placed by the page's clock
+      // instead of its worker's, the backup sat as much too early as the page
+      // was older than the worker, and moved the whole aligned take with it.
+      const apart = Math.min(...yMain.map((y) => Math.abs(y.t.hostUsAt(0) - t.hostUsAt(0)) / 1000));
+      check(apart < 500, 'the backup track starts with the main one (' + apart.toFixed(0) + ' ms apart)');
     }
     check(!wavs().some((f) => /_X(-\d+)?_mic-2\.wav$/.test(f)), 'the unavailable backup recorded nothing');
   }

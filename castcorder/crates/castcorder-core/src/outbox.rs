@@ -17,11 +17,14 @@ use std::io;
 use castcorder_port_disk::StorageFile;
 use castcorder_protocol::TrackOffer;
 use castcorder_transfer::channel::Buffered;
-use castcorder_transfer::incremental::outboard_of_file;
+pub use castcorder_transfer::incremental::outboard_of_file;
 use castcorder_transfer::sender::Sender;
 use tracing::{info, warn};
 
 use crate::sync::{SyncConfig, hex, sync_order};
+
+/// A file's size, root and the hashes that prove each part of it.
+pub type Outboard = castcorder_transfer::bao_tree::io::outboard::PostOrderMemOutboard;
 
 /// An outbox item as a guest offers it to the host: its take, its name (unique
 /// on the device) and its root. A caller that offers each item once per
@@ -62,11 +65,21 @@ impl<F: StorageFile> GuestOutbox<F> {
     /// Add a finished track. `offer` describes it; its `size` and `root` are
     /// computed here from `file` (read once, one MiB per call). The file must not
     /// change afterwards. Adding a track already present returns its offer.
-    pub fn add(&mut self, mut offer: TrackOffer, mut file: F) -> io::Result<TrackOffer> {
+    pub fn add(&mut self, offer: TrackOffer, mut file: F) -> io::Result<TrackOffer> {
         if let Some(i) = self.offers.iter().position(|o| o.name == offer.name) {
             return Ok(self.offers[i].clone());
         }
         let outboard = outboard_of_file(&mut file, self.cfg.block_log)?;
+        Ok(self.add_hashed(offer, file, outboard))
+    }
+
+    /// [`add`](Self::add) with the hashes of `file` computed before
+    /// ([`outboard_of_file`] with this outbox's `block_log`), so that a file
+    /// offered again on every connection is read once.
+    pub fn add_hashed(&mut self, mut offer: TrackOffer, file: F, outboard: Outboard) -> TrackOffer {
+        if let Some(i) = self.offers.iter().position(|o| o.name == offer.name) {
+            return self.offers[i].clone();
+        }
         offer.size = outboard.tree.size();
         offer.root = *outboard.root.as_bytes();
         info!(call = %self.call, device = %offer.device, take = offer.take.0, track = %offer.name,
@@ -79,7 +92,7 @@ impl<F: StorageFile> GuestOutbox<F> {
         );
         self.offers.push(offer.clone());
         self.reported.push(false);
-        Ok(offer)
+        offer
     }
 
     /// Read the item `name`'s bytes at `offset` into `buf` (how many were

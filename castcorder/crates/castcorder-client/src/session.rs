@@ -241,6 +241,68 @@ struct Step {
     span_us: f64,
 }
 
+/// How closely a jump must match the distance between two clocks to be a
+/// change from one to the other. Clocks closer than twice this are one.
+const CLOCK_TOLERANCE_US: f64 = 10_000.0;
+
+/// Puts the audio of a stream made on the page on the worker's clock.
+///
+/// Chrome stamps AudioData with the time since the start of the context whose
+/// queue it is in: what the page's stream had queued before it was handed to
+/// the worker counts from the page's start, everything after from the
+/// worker's. A backup microphone's worker starts minutes after its page, and
+/// taking the first few buffers at their word placed the whole recording
+/// that much too early (the main worker's: by the time it took to start).
+#[derive(Clone, Copy, Debug)]
+pub struct HandoverClock {
+    /// How much later the worker started than the page, in us.
+    ahead_us: f64,
+    /// Where the next timestamp is expected, as they come.
+    expect: Option<f64>,
+    /// The audio read now counts from the page's start.
+    page: bool,
+    /// Everything from here on counts from the worker's start.
+    settled: bool,
+}
+
+impl HandoverClock {
+    /// For a worker that started `ahead_us` after the page that made the
+    /// stream.
+    pub fn new(ahead_us: f64) -> Self {
+        Self {
+            ahead_us,
+            expect: None,
+            page: false,
+            settled: ahead_us < 2.0 * CLOCK_TOLERANCE_US,
+        }
+    }
+
+    /// The timestamp `ts_us` of `dur_us` of audio, read `now_us` after the
+    /// worker's start, on the worker's clock. And whether what was learned
+    /// from the timestamps so far no longer holds: they were the page's, and
+    /// nothing had told.
+    pub fn place(&mut self, now_us: f64, ts_us: f64, dur_us: f64) -> (f64, bool) {
+        if self.settled {
+            return (ts_us, false);
+        }
+        let jump = self.expect.map(|e| ts_us - e);
+        self.expect = Some(ts_us + dur_us);
+        if jump.is_some_and(|j| (j + self.ahead_us).abs() < CLOCK_TOLERANCE_US) {
+            self.settled = true;
+            return (ts_us, !self.page);
+        }
+        // Audio from the future is the page's; so is all that follows it, up
+        // to the jump.
+        let found = !self.page && ts_us > now_us + CLOCK_TOLERANCE_US;
+        self.page |= found;
+        if self.page {
+            (ts_us - self.ahead_us, found && jump.is_some())
+        } else {
+            (ts_us, false)
+        }
+    }
+}
+
 /// Two sources whose timestamps differ by less than this share one clock.
 const SAME_CLOCK_US: f64 = 1_000_000.0;
 
@@ -383,6 +445,48 @@ impl TimestampWatch {
 mod tests {
     use super::*;
     use RecorderCommand::{Start, Stop};
+
+    /// A stream made `queued` buffers of 10 ms before the worker reads it, by a
+    /// worker that started `ahead` after its page: where the offset ends up
+    /// (0: the audio is placed when it was captured).
+    fn handed_over(ahead: f64, queued: u32) -> f64 {
+        let mut clock = HandoverClock::new(ahead);
+        let mut lag = LagFloor::new(None);
+        // Worker time of the handover, and the buffers around it.
+        let handover = 1_400_000.0;
+        for i in 0..queued + 50 {
+            let captured = handover + (f64::from(i) - f64::from(queued)) * 10_000.0;
+            let (now, stamped) = if i < queued {
+                (handover, captured + ahead)
+            } else {
+                (captured + 1_000.0, captured)
+            };
+            let (ts, afresh) = clock.place(now, stamped, 10_000.0);
+            if afresh {
+                lag.reset();
+            }
+            lag.observe(now, ts);
+        }
+        lag.get().unwrap()
+    }
+
+    /// Chrome 159: buffers queued on the page carry the page's clock, later
+    /// ones the worker's.
+    #[test]
+    fn audio_queued_before_the_handover_does_not_move_the_recording() {
+        // A backup microphone's worker, minutes after the page's start; a
+        // main one's, a moment after; each with some, or no, audio queued,
+        // less and more than the distance between the clocks.
+        for ahead in [189_000_000.0, 20_376_000.0, 113_000.0, 5_000.0] {
+            for queued in [0, 1, 8, 40] {
+                let off = handed_over(ahead, queued);
+                assert!(
+                    (-5_000.0..=1_000.0).contains(&off),
+                    "worker {ahead} us after the page, {queued} queued: {off} us off"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_switched_to_source_continues_the_old_lag_floor() {

@@ -115,6 +115,26 @@ pub(super) async fn host_person_name() -> Option<String> {
     Some(v.name).filter(|n| !n.trim().is_empty())
 }
 
+/// The first join on the host machine names its person, if nothing has yet:
+/// the home need not ask for the name just typed here, and contacts see it.
+pub(super) fn name_from_join(name: String) {
+    if !super::home::is_local_page() || name.trim().is_empty() {
+        return;
+    }
+    spawn_local(async move {
+        let known = match person_request("/person", None).await {
+            Ok(t) => serde_json::from_str::<PersonView>(&t).map(|v| v.name),
+            Err(_) => return,
+        };
+        if known.is_ok_and(|n| n.trim().is_empty()) {
+            let body = serde_json::json!({ "name": name.trim() }).to_string();
+            if let Err(e) = person_request("/person", Some(body)).await {
+                tracing::warn!(error = %e, "the name typed to join was not saved for this person");
+            }
+        }
+    });
+}
+
 /// The person on the host machine's home.
 #[component]
 pub(super) fn PersonCard() -> impl IntoView {

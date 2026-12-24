@@ -83,6 +83,7 @@ tauri-build = { version = "2", optional = true, features = [] }
 castcorder-port-capture.workspace = true
 castcorder-port-disk.workspace = true
 castcorder-protocol.workspace = true
+castcorder-recorder.workspace = true
 castcorder-transfer.workspace = true
 castcorder-port-clock.workspace = true
 castcorder-port-net.workspace = true

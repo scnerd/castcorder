@@ -65,6 +65,8 @@ const room = () => {
     }, 300);
     return new MediaStream([out.stream.getAudioTracks()[0], ...s.getVideoTracks()]);
   };
+  // A busy computer: the page hangs for a moment now and then.
+  setInterval(() => { for (const until = performance.now() + 400; performance.now() < until;); }, 12000);
 };
 
 export async function spillChecks() {

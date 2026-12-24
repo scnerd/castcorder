@@ -274,6 +274,10 @@ fn a_new_call_leaves_what_is_under_way_going_into_the_last_one() {
     open.admit(DEVICE).unwrap();
     puller.moved(OLD, NOW);
     assert!(puller.files_by_key());
+    assert!(puller.receiving().is_none(), "nothing of the open call's");
+    let under_way = puller.under_way().expect("still under way");
+    assert_eq!(under_way.0, Some(OLD));
+    assert_eq!(under_way.1.offer.name, "t-old-1-mic");
     add(&mut outbox, "t-now-1-mic", 1, 50 * 1024, 3);
     let pending = outbox.pending();
     let now = pending.iter().find(|o| o.name == "t-now-1-mic").unwrap();

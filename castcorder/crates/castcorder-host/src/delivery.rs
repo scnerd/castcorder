@@ -22,6 +22,12 @@
 //!   again with backoff (5 s doubling to 5 min), and at once when presence
 //!   shows it come online (a host that is one of this install's contacts;
 //!   cast-5udb.4).
+//! - What the call window hands over while a connection is up is offered on
+//!   it at once, so the copy of a take goes before the original under way
+//!   (T7).
+//! - Each item is read through once to hash it, not again on every attempt
+//!   to reach its host. One its host refused is offered again with the same
+//!   backoff, not every round.
 //! - Holds ([`Owed::hold`]): while a take records on this device (in the
 //!   call window, any host's call) nothing is sent to any host (T5.1); the
 //!   host the call window is on is left to a page that still delivers
@@ -32,7 +38,7 @@
 //!   at the pace the call window's page measures for that link (its share
 //!   of it); out of a call, at full speed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -41,15 +47,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use castcorder_core::disk_outbox::{DiskOutbox, Held};
-use castcorder_core::outbox::GuestOutbox;
+use castcorder_core::disk_outbox::{DiskOutbox, Held, item_id};
+use castcorder_core::outbox::{GuestOutbox, Outboard, outboard_of_file};
 use castcorder_core::sync::SyncConfig;
 use castcorder_link::identity::{self, Delegation, device_id};
 use castcorder_link::link::CallLink;
 use castcorder_link::wire::{AnswerPlain, OfferPlain, from_json, to_json};
 use castcorder_link::{GuestSeal, HostId};
 use castcorder_port_clock::SystemClock;
-use castcorder_port_disk::{FsStorage, Storage};
+use castcorder_port_disk::{FsStorage, Storage, StorageFile};
 use castcorder_port_net::UdpDatagramSocket;
 use castcorder_protocol::rpc::{MessageChannel, RpcClient};
 use castcorder_protocol::{CallRef, Request, RequestId, Response, TrackOffer};
@@ -134,6 +140,9 @@ pub struct Report {
     pub delivered: usize,
     /// Refused by the host; kept.
     pub refused: usize,
+    /// Items (by [`item_id`]) not worth offering again at once: refused, or
+    /// unreadable here.
+    pub set_aside: Vec<String>,
     /// Ended by a hold before everything was done.
     pub held: bool,
 }
@@ -171,6 +180,31 @@ pub struct Service {
     cooling: BTreeMap<String, (Instant, Duration)>,
     presence: Option<Box<Presence>>,
     online: BTreeMap<String, bool>,
+    /// Items set aside ([`Report::set_aside`]): until when, and the wait.
+    aside: BTreeMap<String, (Instant, Duration)>,
+    hashes: Hashes,
+}
+
+/// The hashes of the items held, by [`item_id`]: 4 MB for each GB, against
+/// reading that GB again whenever its host is tried.
+#[derive(Default)]
+pub struct Hashes(BTreeMap<String, Outboard>);
+
+impl Hashes {
+    fn of<F: StorageFile>(&mut self, h: &Held, file: &mut F) -> io::Result<Outboard> {
+        let id = item_id(&h.scope, &h.offer);
+        if let Some(o) = self.0.get(&id) {
+            return Ok(o.clone());
+        }
+        let o = outboard_of_file(file, SyncConfig::default().block_log)?;
+        self.0.insert(id, o.clone());
+        Ok(o)
+    }
+}
+
+/// The wait after `last`: it doubles up to [`MAX_BACKOFF`].
+fn next_wait(last: Option<&(Instant, Duration)>) -> Duration {
+    last.map_or(FIRST_BACKOFF, |(_, w)| (*w * 2).min(MAX_BACKOFF))
 }
 
 impl Service {
@@ -206,6 +240,13 @@ impl Service {
                 return Vec::new();
             }
         };
+        let ids: BTreeSet<String> = groups
+            .values()
+            .flatten()
+            .map(|h| item_id(&h.scope, &h.offer))
+            .collect();
+        self.hashes.0.retain(|id, _| ids.contains(id));
+        self.aside.retain(|id, _| ids.contains(id));
         let links: Vec<CallLink> = d
             .owed
             .links()
@@ -213,7 +254,7 @@ impl Service {
             .filter_map(|l| CallLink::parse(l).ok())
             .collect();
         let mut out = Vec::new();
-        for ((host, device), items) in groups {
+        for ((host, device), mut items) in groups {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -236,6 +277,15 @@ impl Service {
             {
                 continue;
             }
+            let now = Instant::now();
+            items.retain(|h| {
+                self.aside
+                    .get(&item_id(&h.scope, &h.offer))
+                    .is_none_or(|(at, _)| now >= *at)
+            });
+            if items.is_empty() {
+                continue;
+            }
             let signer = Signer {
                 key: d.key,
                 delegation: delegation_for(&d.key, &device, &d.owed.delegations()),
@@ -252,6 +302,7 @@ impl Service {
                 link,
                 &items,
                 outbox,
+                &mut self.hashes,
                 &mut exchange,
                 dialing,
                 &keep_going,
@@ -261,12 +312,13 @@ impl Service {
                 Ok(r) => {
                     info!(host = %host, delivered = r.delivered, refused = r.refused, held = r.held, "delivery: round with this host done");
                     self.cooling.remove(&host);
+                    for id in &r.set_aside {
+                        let wait = next_wait(self.aside.get(id));
+                        self.aside.insert(id.clone(), (Instant::now() + wait, wait));
+                    }
                 }
                 Err(e) => {
-                    let wait = self
-                        .cooling
-                        .get(&host)
-                        .map_or(FIRST_BACKOFF, |(_, w)| (*w * 2).min(MAX_BACKOFF));
+                    let wait = next_wait(self.cooling.get(&host));
                     warn!(host = %host, error = %e, wait_s = wait.as_secs(), "delivery: not delivered; trying again later");
                     self.cooling
                         .insert(host.clone(), (Instant::now() + wait, wait));
@@ -357,33 +409,27 @@ pub struct Dialing<'a> {
 /// sync-only connection, its offer carried by `exchange`, while
 /// `keep_going` answers (with the pace to send at, if any). Confirmed items
 /// leave `outbox`.
+#[allow(clippy::too_many_arguments)]
 pub fn deliver<S: Storage>(
     signer: &Signer,
     link: &CallLink,
     items: &[Held],
     outbox: &DiskOutbox<S>,
+    hashes: &mut Hashes,
     exchange: &mut Exchange<'_>,
     dialing: &Dialing<'_>,
     keep_going: &dyn Fn() -> Option<Option<u64>>,
 ) -> Result<Report, String> {
-    if items.is_empty() {
-        return Ok(Report::default());
-    }
     let mut report = Report::default();
     let mut ob: GuestOutbox<S::File> = GuestOutbox::new(link.host.short(), SyncConfig::default());
-    let mut held: BTreeMap<String, &Held> = BTreeMap::new();
+    let mut held: BTreeMap<String, Held> = BTreeMap::new();
     for h in items {
-        let file = outbox
-            .data(h)
-            .map_err(|e| format!("{}: {e}", h.offer.name))?;
-        let added = ob
-            .add(h.offer.clone(), file)
-            .map_err(|e| format!("{}: {e}", h.offer.name))?;
-        if added.root != h.offer.root || added.size != h.offer.size {
-            warn!(item = %h.offer.name, "delivery: the disk copy no longer matches its offer; skipped");
-            continue;
+        if add(&mut ob, outbox, hashes, h, &mut report) {
+            held.insert(h.offer.name.clone(), h.clone());
         }
-        held.insert(h.offer.name.clone(), h);
+    }
+    if held.is_empty() {
+        return Ok(report);
     }
 
     let socket = UdpDatagramSocket::bind(SocketAddr::new(dialing.bind, 0))
@@ -423,26 +469,51 @@ pub fn deliver<S: Storage>(
     let mut rpc = RpcClient::new(dialer.control());
     let mut data = dialer.data();
     let mut asked: BTreeMap<RequestId, TrackOffer> = BTreeMap::new();
+    let ask = |h: &Held| Request::OfferCallTrack {
+        call: CallRef {
+            room: h.room.clone(),
+            call: h.call.clone(),
+        },
+        offer: h.offer.clone(),
+    };
     for o in ob.pending() {
         let Some(h) = held.get(&o.name) else { continue };
         let id = rpc
-            .send(Request::OfferCallTrack {
-                call: CallRef {
-                    room: h.room.clone(),
-                    call: h.call.clone(),
-                },
-                offer: o.clone(),
-            })
+            .send(ask(h))
             .map_err(|e| format!("offer not sent: {e:?}"))?;
         asked.insert(id, o);
     }
-    let mut open = held.len();
+    let mut listed = Instant::now();
     let mut tokens = MIN_BURST;
     let mut refilled = Instant::now();
     let mut moved = Instant::now();
     let result = loop {
-        if open == 0 {
+        if held.is_empty() {
             break Ok(());
+        }
+        // What was handed over since: offered here, so that it takes its
+        // place in the order instead of waiting for all of this.
+        if listed.elapsed() >= ROUND {
+            listed = Instant::now();
+            let scope = &items[0].scope;
+            for h in outbox.list().unwrap_or_default() {
+                if h.scope != *scope
+                    || h.offer.device != items[0].offer.device
+                    || ob.contains(&h.offer.name)
+                    || report.set_aside.contains(&item_id(&h.scope, &h.offer))
+                    || !add(&mut ob, outbox, hashes, &h, &mut report)
+                {
+                    continue;
+                }
+                let sent = rpc.send(ask(&h));
+                match sent {
+                    Ok(id) => asked.insert(id, h.offer.clone()),
+                    Err(e) => {
+                        return finish(&mut dialer, Err(format!("offer not sent: {e:?}")));
+                    }
+                };
+                held.insert(h.offer.name.clone(), h);
+            }
         }
         let Some(pace) = keep_going() else {
             report.held = true;
@@ -474,8 +545,9 @@ pub fn deliver<S: Storage>(
                 Response::Error { kind, message, .. } => {
                     warn!(item = %o.name, ?kind, %message, "delivery: the host refused an item; it stays here");
                     report.refused += 1;
-                    open -= 1;
-                    held.remove(&o.name);
+                    if let Some(h) = held.remove(&o.name) {
+                        report.set_aside.push(item_id(&h.scope, &h.offer));
+                    }
                 }
                 other => debug!(item = %o.name, answer = ?other, "delivery: unexpected answer"),
             }
@@ -507,7 +579,6 @@ pub fn deliver<S: Storage>(
                     .delivered(&h.scope, &h.offer)
                     .map_err(|e| format!("delivered but not dropped: {e}"))?;
                 report.delivered += 1;
-                open -= 1;
             }
         }
         if moved.elapsed() >= STALL {
@@ -516,6 +587,31 @@ pub fn deliver<S: Storage>(
         thread::sleep(Duration::from_millis(1));
     };
     finish(&mut dialer, result.map(|()| report))
+}
+
+/// Put `h` into `ob`. One whose copy here cannot be read, or is not what was
+/// offered, is set aside instead: it must not hold up the others.
+fn add<S: Storage>(
+    ob: &mut GuestOutbox<S::File>,
+    outbox: &DiskOutbox<S>,
+    hashes: &mut Hashes,
+    h: &Held,
+    report: &mut Report,
+) -> bool {
+    let hashed = outbox
+        .data(h)
+        .and_then(|mut f| Ok((hashes.of(h, &mut f)?, f)));
+    let problem = match hashed {
+        Ok((o, file)) if *o.root.as_bytes() == h.offer.root && o.tree.size() == h.offer.size => {
+            ob.add_hashed(h.offer.clone(), file, o);
+            return true;
+        }
+        Ok(_) => "it no longer matches its offer".to_string(),
+        Err(e) => e.to_string(),
+    };
+    warn!(item = %h.offer.name, %problem, "delivery: the copy here cannot be sent; skipped");
+    report.set_aside.push(item_id(&h.scope, &h.offer));
+    false
 }
 
 fn finish(
@@ -571,6 +667,37 @@ pub fn offer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use castcorder_port_disk::SimDisk;
+    use castcorder_protocol::{SourceId, SourceKind, TakeId};
+
+    /// A host that is away for days is tried every five minutes: the
+    /// recordings it is owed are not read through each time.
+    #[test]
+    fn an_item_is_read_once_however_often_its_host_is_tried() {
+        let disk = SimDisk::new(3);
+        let mut f = disk.open("t").unwrap();
+        f.write_at(0, b"a recording").unwrap();
+        let held = Held {
+            scope: "link-abc".into(),
+            room: "show".into(),
+            call: "c1".into(),
+            offer: TrackOffer {
+                device: "dev".into(),
+                take: TakeId(1),
+                source: SourceId("mic".into()),
+                kind: SourceKind::Audio,
+                name: "t".into(),
+                size: 11,
+                root: [9; 32],
+                format: "wav".into(),
+            },
+        };
+        let mut hashes = Hashes::default();
+        let first = hashes.of(&held, &mut f).unwrap();
+        // Only a second reading could tell that the file is another now.
+        f.write_at(0, b"A RECORDING").unwrap();
+        assert_eq!(hashes.of(&held, &mut f).unwrap().root, first.root);
+    }
 
     #[test]
     fn only_link_scopes_name_a_host() {

@@ -117,6 +117,7 @@ pub(super) fn pump_rpc(ui: Ui) {
                     e.clock = Default::default();
                     e.next_ping = 0.0;
                     ui.participant.set(participant.0.to_string());
+                    super::person::name_from_join(ui.name.get_untracked());
                     super::chat::joined();
                     match rpc.send(Request::GetTakeStatus) {
                         Ok(id) => e.status_request = Some(id),
@@ -1172,19 +1173,26 @@ pub(super) async fn refresh_inbound(ui: Ui) -> Result<(), JsValue> {
     let origins = with_engine(|e| e.mid_origin.clone());
     let arr = Array::new();
     let a2 = arr.clone();
+    // The selected pair's round trip and the browser's outgoing estimate pace
+    // the uploads while in a call (pacer). An older Firefox gives no round
+    // trip there; the audio's, from the host's reports, stands in.
+    let pair = std::rc::Rc::new(std::cell::Cell::new(None::<(Option<f64>, f64)>));
+    let audio_rtt = std::rc::Rc::new(std::cell::Cell::new(None::<f64>));
+    let (pair2, audio2) = (pair.clone(), audio_rtt.clone());
     let f = Closure::<dyn FnMut(JsValue)>::new(move |s: JsValue| {
-        // The selected pair's round trip and the browser's outgoing estimate
-        // pace the uploads while in a call (pacer).
         if string(&s, "type") == "candidate-pair"
             && string(&s, "state") == "succeeded"
             && get(&s, "nominated").as_bool() == Some(true)
         {
-            super::data::observe_link(
-                num(&s, "currentRoundTripTime"),
+            pair2.set(Some((
+                get(&s, "currentRoundTripTime").as_f64(),
                 num(&s, "availableOutgoingBitrate"),
-            );
+            )));
         }
         let kind = string(&s, "kind");
+        if kind == "audio" && string(&s, "type") == "remote-inbound-rtp" {
+            audio2.set(get(&s, "roundTripTime").as_f64());
+        }
         if kind == "audio" {
             let ty = string(&s, "type");
             if ty == "outbound-rtp" {
@@ -1219,6 +1227,9 @@ pub(super) async fn refresh_inbound(ui: Ui) -> Result<(), JsValue> {
         a2.push(&o);
     });
     call(&report, "forEach", &[f.as_ref()])?;
+    if let Some((rtt, available_bps)) = pair.get() {
+        super::data::observe_link(rtt.or(audio_rtt.get()), available_bps);
+    }
     ui.inbound_json.set(stringify(&arr));
     Ok(())
 }

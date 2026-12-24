@@ -21,7 +21,9 @@ export async function ownHost(name, { room = name, rendezvous = false, args = []
   const said = (st, re) => waitFor(() => st.out.match(re), st.name + ' says ' + re, 20000);
   const LIB = join(RESULTS, 'library-' + name + '-' + MODE);
   rmSync(LIB, { recursive: true, force: true });
-  const argv = ['--dist', dist, '--library', LIB, '--room', room, '--bind', '127.0.0.1',
+  const argv = ['--dist', dist, '--library', LIB, '--room', room,
+    // Firefox offers no loopback candidate.
+    '--bind', MODE === 'firefox' ? '0.0.0.0' : '127.0.0.1',
     '--port', '0', '--http-port', '0', '--udp-port', '0', ...args];
   let rv = null;
   if (rendezvous) {
