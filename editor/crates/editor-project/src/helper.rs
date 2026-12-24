@@ -4,7 +4,7 @@
 
 use crate::{Audio, Result};
 use editor_core::Span;
-use editor_find::{FoundPart, PartKind, Speaker, is_um};
+use editor_find::{FoundPart, PartKind, Speaker, Word, is_um};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -48,40 +48,83 @@ const AGAIN: usize = 250;
 /// A local model may have to be loaded first, and may run on a slow machine.
 const PATIENCE: Duration = Duration::from_secs(600);
 
-const QUESTION: &str = "You help edit a podcast. Below is part of a transcript, one numbered line \
-for each time someone speaks. Find passages that a listener should not hear, or that are bloopers:
-- before: talk before the show has started
-- after: talk after the show has ended
-- retake: something said wrong or broken off that is then said again; give only the failed attempt
-- talk: talk about the recording itself, such as microphones, interruptions, or what to edit out
-- outtake: a funny mistake or mishap that breaks up the conversation
-Ordinary conversation, jokes and tangents belong in the show. Most transcripts have few such \
-passages or none, so when in doubt leave it out.
-Answer with JSON only, in this form, with an empty list if there are none:
-{\"parts\": [{\"first\": 12, \"last\": 14, \"kind\": \"talk\", \"why\": \"a few words\"}]}";
+/// More than the longest answer that makes sense, so a model that will not stop is stopped.
+const ANSWER: usize = 2000;
+/// Longer passages than this are the show itself, whatever the model makes of them.
+const LINES: usize = 40;
+
+/// Tried against what an editor really cut: small models take any stumbling for a reason to cut
+/// unless they are told what to leave alone.
+const QUESTION: &str = "You are the editor of a conversation podcast and decide what to take out \
+of the recording. Below is part of a transcript, one numbered line for each time someone speaks. \
+A machine wrote it down: words can be wrong, and lines are broken off where someone else makes a \
+sound. None of that is a reason to take anything out.
+Find only the places where the hosts stop making the show and deal with making it:
+- they look for their notes or have lost their place
+- they ask each other or the editor what to do next, whether to stop, or what was already said
+- they have trouble with the sound, a device, or someone who walks in
+- they say that they will say something again, and do
+Such a place starts with the first line that is not for the listener and ends with the last line \
+before the show goes on. If they then say again what they had said before it, it starts where they \
+said it first.
+Give the narrowest place: rarely more than 20 lines, and never lines in which the subject is \
+discussed.
+Never report stumbling, repeated words, people talking over each other, jokes, tangents, reading \
+aloud, or questions about the subject. Those are the show.
+Most transcripts have no such place. Then give an empty list.
+Answer with JSON only, in this form, where \"sure\" is 0 to 100:
+{\"parts\": [{\"first\": 12, \"last\": 14, \"kind\": \"talk\", \"why\": \"a few words\", \"sure\": 80}]}";
 
 fn lines(speakers: &[Speaker], rate: u32) -> Vec<Line> {
+    let rate = i64::from(rate);
     let mut words: Vec<_> = (speakers.iter())
-        .flat_map(|s| s.words.iter().map(move |w| (&s.name, w)))
-        .filter(|(_, w)| !is_um(&w.text))
+        .flat_map(|s| s.words.iter().map(move |w| (s.name.as_str(), w)))
+        .filter(|(_, w)| !is_um(&w.text) && w.text.contains(char::is_alphanumeric))
         .collect();
     words.sort_by_key(|(_, w)| w.at.start);
+    // Whisper thanks people when a track is quiet and someone else is heard on it.
+    let all = together(&words, rate);
+    let thanks = |l: &&Line| matches!(l.text.trim_end_matches(['.', '!']), "Thank you" | "Thanks");
+    let talked_over = |line: &&Line| {
+        let over = |o: &Line| {
+            o.who != line.who && o.at.start <= line.at.start && o.at.end + rate > line.at.end
+        };
+        all.iter().any(over)
+    };
+    let made_up: Vec<&Line> = all.iter().filter(thanks).filter(talked_over).collect();
+    words.retain(|(who, w)| {
+        !(made_up.iter())
+            .any(|l| l.who == *who && l.at.start <= w.at.start && w.at.start < l.at.end)
+    });
+    together(&words, rate)
+}
+
+/// Words in the order they start, put together to what each person says at a time.
+fn together(words: &[(&str, &Word)], rate: i64) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for (who, word) in words {
         let text = word.text.trim();
-        match lines.last_mut() {
+        // Whisper lets a word go on into the silence after it.
+        let at = Span::new(word.at.start, word.at.end.min(word.at.start + 6 * rate / 5));
+        // A "yes" from someone else does not end what is being said.
+        let mut aside = 0;
+        let own = lines.iter_mut().rev().take(3).find(|line| {
+            let own = line.who == *who;
+            aside += if own { 0 } else { line.text.split(' ').count() };
+            own
+        });
+        match own.filter(|_| aside <= 2) {
             Some(line)
-                if line.who == *who
-                    && word.at.start - line.at.end < i64::from(rate)
+                if at.start - line.at.end < rate
                     && !(line.text.len() > 160 && line.text.ends_with(['.', '?', '!'])) =>
             {
                 line.text.push(' ');
                 line.text.push_str(text);
-                line.at.end = line.at.end.max(word.at.end);
+                line.at.end = line.at.end.max(at.end);
             }
             _ => lines.push(Line {
-                at: word.at,
-                who: who.clone(),
+                at,
+                who: (*who).into(),
                 text: text.into(),
             }),
         }
@@ -127,6 +170,15 @@ struct Passage {
     kind: String,
     #[serde(default)]
     why: String,
+    /// Out of 100. Not every model says.
+    #[serde(default = "Passage::fairly")]
+    sure: f32,
+}
+
+impl Passage {
+    fn fairly() -> f32 {
+        50.0
+    }
 }
 
 /// Reads the model's answer. Models like to wrap JSON in words, and now and then name lines that
@@ -143,6 +195,7 @@ fn understand(
         .map_err(|_| "the language model did not answer in the form it was asked for")?;
     let there =
         |p: &Passage| p.first <= p.last && window.contains(&p.first) && window.contains(&p.last);
+    let likely = |p: &Passage| p.sure >= 50.0 && p.last - p.first < LINES;
     let part = |p: Passage| {
         let kind = match p.kind.as_str() {
             "before" => PartKind::Before,
@@ -162,7 +215,7 @@ fn understand(
         })
     };
     Ok((answer.parts.into_iter())
-        .filter(there)
+        .filter(|p| there(p) && likely(p))
         .filter_map(part)
         .collect())
 }
@@ -176,6 +229,7 @@ impl Helper {
                 { "role": "user", "content": text },
             ],
             "temperature": 0,
+            "max_tokens": ANSWER,
             "stream": false,
             "response_format": { "type": "json_object" },
             // It is a simple question, and thinking about it takes a small model minutes.
@@ -196,7 +250,12 @@ impl Helper {
         let (mut status, mut answer) = send(&body)?;
         if status == 400 {
             // Not every server knows every field.
-            for field in ["reasoning_effort", "response_format", "temperature"] {
+            for field in [
+                "reasoning_effort",
+                "response_format",
+                "temperature",
+                "max_tokens",
+            ] {
                 body.as_object_mut().expect("it is one").remove(field);
             }
             (status, answer) = send(&body)?;
@@ -238,7 +297,14 @@ impl Helper {
                 format!("{n} {}: {}", line.who, line.text)
             });
             let text = numbered.collect::<Vec<_>>().join("\n");
-            for part in understand(&self.ask(&agent, &text)?, lines, window)? {
+            let answer = self.ask(&agent, &text);
+            let parts = match answer.and_then(|answer| understand(&answer, lines, window)) {
+                Ok(parts) => parts,
+                // One bad answer does not spoil the rest, but the first says it will not work.
+                Err(e) if i == 0 => return Err(e),
+                Err(_) => continue,
+            };
+            for part in parts {
                 if !found.iter().any(|f| f.said.overlaps(part.said)) {
                     found.push(part);
                 }
@@ -281,6 +347,56 @@ mod tests {
         for pair in windows.windows(2) {
             assert!(pair[1].start < pair[0].end && pair[1].start > pair[0].start);
         }
+    }
+
+    #[test]
+    fn what_whisper_makes_up_is_not_read_out() {
+        let word = |text: &str, start: i64, end: i64| editor_find::Word {
+            text: text.into(),
+            at: Span::new(start, end),
+            confidence: 0.9,
+        };
+        let speaker = |name: &str, words| Speaker {
+            name: name.into(),
+            words,
+            levels: editor_find::Levels::new(1000),
+        };
+        let ann = speaker(
+            "Ann",
+            vec![
+                word("I", 0, 200),
+                word("knead", 200, 700),
+                word("um", 800, 900),
+                word("the", 1000, 1200),
+                word("dough", 1200, 1900),
+            ],
+        );
+        let ben = speaker(
+            "Ben",
+            vec![word("Yes.", 400, 600), word("Good.", 5000, 9000)],
+        );
+        let eve = speaker(
+            "Eve",
+            vec![
+                word("Thank", 300, 500),
+                word("you.", 500, 800),
+                word(".", 3000, 3100),
+            ],
+        );
+        let lines = lines(&[ann, ben, eve], 1000);
+        let said: Vec<_> = lines
+            .iter()
+            .map(|l| (l.who.as_str(), l.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Ann", "I knead the dough"),
+                ("Ben", "Yes."),
+                ("Ben", "Good.")
+            ]
+        );
+        assert_eq!(lines[2].at.end, 6200);
     }
 
     #[test]
