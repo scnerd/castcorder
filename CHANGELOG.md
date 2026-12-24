@@ -183,6 +183,9 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- Transcription on a Windows PC with no graphics card is many times faster: the installers built
+  the speech engine without optimization.
+
 - On Linux, joining a call in the app's own window said "Reconnecting..." for ever: the system's web
   component there cannot run calls. The window now opens the call in your browser instead.
 
