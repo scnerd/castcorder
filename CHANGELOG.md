@@ -183,6 +183,9 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- A take could be saved in another room's folder: when a call in one room followed a call in another
+  on the same day while somebody's recording from the first was still arriving.
+
 - A long recording on a slow computer starts on its way to the host 15 seconds after the take, as
   meant. It waited until its smaller copy was completely made, which can take minutes.
 

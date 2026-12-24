@@ -254,7 +254,8 @@ room or call is live or which call the device is in now, so any later connection
 - Checked by: `castcorder-core/tests/cross_call_sim.rs::a_sync_only_connection_files_by_key_and_survives_the_call_opening`,
   `castcorder-core/tests/cross_call_sim.rs::a_new_call_leaves_what_is_under_way_going_into_the_last_one`,
   `castcorder-client/src/scope.rs::a_take_of_one_room_syncs_from_another_rooms_page`,
-  `castcorder-host/src/room/tests.rs::sync_only_admits_by_device_key_and_refuses_a_banned_device`
+  `castcorder-host/src/room/tests.rs::sync_only_admits_by_device_key_and_refuses_a_banned_device`,
+  `castcorder-host/src/call/sim.rs::a_take_is_filed_in_its_own_room_while_somebody_still_delivers`
 
 ### T13. What is owed is always visible
 

@@ -436,9 +436,13 @@ impl<C: Clock + Clone> Call<C> {
             Err(_) => Room::new(false),
         };
         info!(from = %self.room_name, to = %room, "room loaded");
+        // While the old room is still named: its open call is kept under that
+        // name for whoever still files into it. Under the new room's, its call
+        // of the same day (ids are dates) was then recorded into the old
+        // room's folder.
+        self.close_call();
         self.room = loaded;
         self.room_name = room.to_string();
-        self.close_call();
         self.safety = SafetyWriter::spawn(
             SafetyRecorder::new(room, self.timeline.id()),
             safety::DEFAULT_CAPACITY,
