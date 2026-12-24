@@ -147,3 +147,58 @@ fn l3_talk_about_the_recording_is_found_between_two_pauses() {
     );
     assert!(found[0].confidence < 0.5, "a remark proves little");
 }
+
+#[test]
+fn l2_a_repeat_while_somebody_else_talks_stays() {
+    let ann = speaker(
+        "ann",
+        &[
+            (10.0, "I had never heard of that one"),
+            (13.0, "I had never heard of that one before."),
+        ],
+    );
+    let ben = speaker(
+        "ben",
+        &[(
+            9.0,
+            "So you take the dough and fold it over itself three times.",
+        )],
+    );
+    assert_eq!(find(&[ann, ben], &Phrases::default(), 30), []);
+}
+
+#[test]
+fn l3_one_hint_is_not_enough_and_two_are() {
+    let one = speaker("ann", &[(5.0, "Hold on, is that rye?")]);
+    assert_eq!(find(&[one], &Phrases::default(), 30), []);
+    let two = [
+        speaker("ann", &[(5.0, "Hold on, I can't find it.")]),
+        speaker("ben", &[(9.0, "Is it in your notes?")]),
+    ];
+    let found = find(&two, &Phrases::default(), 30);
+    assert_eq!(
+        found.iter().map(seconds).collect::<Vec<_>>(),
+        [(PartKind::Talk, 5, 10)]
+    );
+}
+
+#[test]
+fn l3_what_is_taken_up_again_after_an_interruption_goes_once() {
+    let ann = speaker(
+        "ann",
+        &[
+            (5.0, "Bread is old."),
+            (10.0, "The first ovens were built by the"),
+            (14.0, "Sorry, I lost my place."),
+            (30.0, "Here it is."),
+            (35.0, "The first ovens were built by the river."),
+        ],
+    );
+    let ben = speaker("ben", &[(20.0, "Take your time.")]);
+    let found = find(&[ann, ben], &Phrases::default(), 60);
+    assert_eq!(
+        found.iter().map(seconds).collect::<Vec<_>>(),
+        [(PartKind::Talk, 10, 31)]
+    );
+    assert!(found[0].confidence > 0.6);
+}

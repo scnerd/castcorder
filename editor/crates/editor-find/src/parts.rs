@@ -63,10 +63,12 @@ const CLOSINGS: &[&str] = &[
     "thanks for watching",
     "see you next",
     "see you all next",
+    "see you again",
     "talk to you next",
     "until next time",
     "catch you next",
 ];
+/// Nobody says these but about the recording.
 const CUES: &[&str] = &[
     "start over",
     "start again",
@@ -100,6 +102,57 @@ const CUES: &[&str] = &[
     "for the edit",
     "in the edit",
     "in post",
+    "start that sentence",
+    "say that sentence again",
+    "lost my place",
+    "lost my spot",
+    "you're on mute",
+    "you're muted",
+    "you are muted",
+    "i was muted",
+];
+/// These can be about anything, but not two of them close together.
+const HINTS: &[&str] = &[
+    "my notes",
+    "your notes",
+    "the notes",
+    "my transcript",
+    "my script",
+    "where was i",
+    "where i was",
+    "where were we",
+    "before i go on",
+    "let me start",
+    "say that again",
+    "one more time",
+    "pause here",
+    "pause there",
+    "pause for a",
+    "take a break",
+    "hold on",
+    "hang on",
+    "one second",
+    "one sec",
+    "give me a second",
+    "one moment",
+    "can you hear",
+    "can't hear",
+    "couldn't hear",
+    "cutting out",
+    "you froze",
+    "you're frozen",
+    "breaking up",
+    "my mic",
+    "your mic",
+    "microphone",
+    "my audio",
+    "your audio",
+    "headphones",
+    "my internet",
+    "your internet",
+    "the recording",
+    "cut out",
+    "sorry about that",
 ];
 
 /// One word of anyone, spelled plainly.
@@ -266,7 +319,7 @@ fn after(tokens: &[Token], known: &Phrases, length: i64, rate: u32) -> Option<Fo
         let next = following(tokens, i, REMEMBERED + 4);
         let words: Vec<&str> = next.iter().map(|t| t.text.as_str()).collect();
         let same = familiar(&known.closing, &words);
-        let phrase = phrase_in(&joined(&next[..next.len().min(4)]), CLOSINGS);
+        let phrase = phrase_in(&joined(&next[..next.len().min(6)]), CLOSINGS);
         let confidence = match phrase {
             _ if same >= FAMILIAR => 0.5 + same / 2.0,
             Some(_) => 0.6,
@@ -344,14 +397,14 @@ fn retakes(speakers: usize, tokens: &[Token], rate: u32) -> Vec<FoundPart> {
             };
             let said = Span::new(own[i].at.start, own[j - 1].at.end);
             let others = tokens.iter().filter(|t| t.who != who);
-            let others = others.filter(|t| t.at.overlaps(said)).count();
+            // A part goes from every track, and somebody else has the floor here.
+            if others.filter(|t| t.at.overlaps(said)).count() > 3 {
+                i += 1;
+                continue;
+            }
             let mut confidence = 0.2 + 0.35 * cover + 0.05 * (same - SAME) as f32;
             if own[j].pause > i64::from(rate) / 2 {
                 confidence += 0.15;
-            }
-            // Somebody answered, so it may well be two sentences that start alike.
-            if others > 4 {
-                confidence *= 0.6;
             }
             found.push(FoundPart {
                 kind: PartKind::Retake,
@@ -366,43 +419,97 @@ fn retakes(speakers: usize, tokens: &[Token], rate: u32) -> Vec<FoundPart> {
     found
 }
 
-/// Around a remark about the recording, what is said between two pauses.
+/// Remarks about the recording, with what is said around them between two pauses. Where somebody
+/// goes back afterwards to say again what they said before, it ends there.
 fn talk(tokens: &[Token], rate: u32) -> Vec<FoundPart> {
     let rate = i64::from(rate);
-    let mut found: Vec<FoundPart> = Vec::new();
+    let mut hits: Vec<(usize, &str, usize)> = Vec::new();
     for i in 0..tokens.len() {
-        let next = following(tokens, i, 6);
-        let text = joined(&next);
+        let text = joined(&following(tokens, i, 6));
         let starts = |cue: &&&str| text == **cue || text.starts_with(&format!("{cue} "));
-        let Some(cue) = CUES.iter().find(starts) else {
+        let sure = CUES.iter().find(starts).map(|cue| (i, *cue, 2));
+        hits.extend(sure.or_else(|| HINTS.iter().find(starts).map(|cue| (i, *cue, 1))));
+    }
+    // Remarks near each other are about the same thing.
+    let near = |a: &(usize, &str, usize), b: &(usize, &str, usize)| {
+        tokens[b.0].at.start - tokens[a.0].at.start < 25 * rate
+    };
+    let mut found: Vec<FoundPart> = Vec::new();
+    for group in hits.chunk_by(near) {
+        let mut cues: Vec<_> = group
+            .iter()
+            .map(|(_, cue, weight)| (*cue, *weight))
+            .collect();
+        cues.sort_unstable();
+        cues.dedup();
+        let weight: usize = cues.iter().map(|(_, weight)| weight).sum();
+        if weight < 2 {
             continue;
-        };
-        if (found.last()).is_some_and(|p| p.said.end > tokens[i].at.start) {
+        }
+        let (first, last) = (group[0].0, group[group.len() - 1].0);
+        let mut said = Span::new(tokens[first].at.start, tokens[last].at.end);
+        let mut confidence = (0.25 + 0.05 * weight as f32).min(0.6);
+        if let Some(taken_up) = taken_up_again(tokens, first, last, rate) {
+            said = taken_up;
+            confidence += 0.3;
+        } else {
+            let close = |t: &Token, to: usize| (t.at.start - tokens[to].at.start).abs() < 45 * rate;
+            for token in tokens[..first].iter().rev().take_while(|t| close(t, first)) {
+                if said.start - token.at.end > 3 * rate / 2 {
+                    break;
+                }
+                said.start = said.start.min(token.at.start);
+            }
+            for token in tokens[first + 1..].iter().take_while(|t| close(t, last)) {
+                if token.at.start - said.end > 3 * rate / 2 {
+                    break;
+                }
+                said.end = said.end.max(token.at.end);
+            }
+        }
+        if (found.last()).is_some_and(|p| p.said.overlaps(said)) {
             continue;
         }
-        let near = |t: &Token| (t.at.start - tokens[i].at.start).abs() < 45 * rate;
-        let mut said = tokens[i].at;
-        for token in tokens[..i].iter().rev().take_while(|t| near(t)) {
-            if said.start - token.at.end > 3 * rate / 2 {
-                break;
-            }
-            said.start = said.start.min(token.at.start);
-        }
-        for token in tokens[i + 1..].iter().take_while(|t| near(t)) {
-            if token.at.start - said.end > 3 * rate / 2 {
-                break;
-            }
-            said.end = said.end.max(token.at.end);
-        }
+        let strongest = group
+            .iter()
+            .max_by_key(|(at, _, weight)| (*weight, tokens.len() - at));
         found.push(FoundPart {
             kind: PartKind::Talk,
             said,
-            why: (*cue).into(),
+            why: strongest.map_or("", |(_, cue, _)| *cue).into(),
             quoted: true,
-            confidence: 0.35,
+            confidence,
         });
     }
     found
+}
+
+/// Where somebody goes on after an interruption with words they said just before it: from the
+/// first time they said them to the second.
+fn taken_up_again(tokens: &[Token], first: usize, last: usize, rate: i64) -> Option<Span> {
+    const SAME: usize = 5;
+    let after = (last + 1..tokens.len())
+        .take_while(|j| tokens[*j].at.start - tokens[last].at.end < 45 * rate)
+        .filter(|j| tokens[*j].starts);
+    for j in after {
+        let second: Vec<_> = following(tokens, j, SAME).iter().map(|t| &t.text).collect();
+        let before = (0..first)
+            .rev()
+            .take_while(|i| tokens[first].at.start - tokens[*i].at.start < 45 * rate)
+            .filter(|i| tokens[*i].who == tokens[j].who);
+        for i in before {
+            let words = following(tokens, i, SAME);
+            if second.len() == SAME && words.iter().map(|t| &t.text).eq(second.iter().copied()) {
+                let own = tokens[..j]
+                    .iter()
+                    .rev()
+                    .find(|t| t.at.end <= tokens[j].at.start);
+                let end = own.map_or(tokens[j].at.start, |t| t.at.end);
+                return Some(Span::new(tokens[i].at.start, end));
+            }
+        }
+    }
+    None
 }
 
 /// The first and last words of the episode, to know them again next time. `starts` and `ends` are
