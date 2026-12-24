@@ -24,7 +24,8 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **D4** Finding suggestions again never reopens, moves or removes one a person has touched, and
   never proposes the same spot again.
 - **D5** Two accepted cuts never collide. Accepting one that would is refused, naming the other.
-- **D6** Only proposed cuts can be edited. There is no way to draw a new one.
+- **D6** Only proposed cuts can be edited. There is no way to draw a new one, except for where the
+  show starts and ends (L4).
 
 ### Cuts and time
 
@@ -96,9 +97,32 @@ Rules carry an id so tests can name them. Never reuse an id.
 ### Finding ums
 
 - **F1** Ums are found by Whisper, prompted to keep them.
+
 - **F2** They are ranked by how cleanly they come out, mainly the quiet on both sides.
+
 - **F3** How many are proposed depends on strictness, per speaker and episode, which the person's
-  answers adjust during the pass. A decided cut is never changed by this (see D4).
+  answers adjust during the pass. A decided cut is never changed by this (see D4). A show's next
+  episode starts from what the last one taught, held a little less firmly. After enough equal
+  answers in a row above or below a score, the app offers to give the same answer to the other cuts
+  of that kind. It never does so by itself, and nothing is learned from cuts nobody heard.
+
+- **F4** A change made to most accepted cuts, always the same way, is offered as the setting that
+  would have made it.
+
+### Longer parts
+
+- **L1** Chatter before and after the show is told apart by how a show opens and closes: by common
+  phrases, and by how its own earlier episodes did.
+- **L2** A sentence that is started again with the same words soon after is an earlier take.
+- **L3** Talk about the recording is found by what people say about it, from pause to pause, and
+  never with much confidence.
+- **L4** Each longer part stays in until the person says otherwise. It can be cut, or cut and saved
+  as an outtake. Its edges are moved by picking a word. The person can also say where the show starts
+  and ends.
+- **L5** Small cuts inside a part that goes no longer count and are not asked about. They come back
+  with the part.
+- **L6** A language model of the person's own choice can look for more. It is asked only when they
+  say so, and is sent words, never sound.
 
 ### The fast pass
 
@@ -113,14 +137,14 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 Built as settings or behind a small interface, so an answer changes a value rather than a design.
 
-| Open                                          | Now                                  | Settled by                            |
-| --------------------------------------------- | ------------------------------------ | ------------------------------------- |
-| Default fade style                            | Measured from finished sessions      | Listening to the test edit            |
-| Default pause curve                           | Measured from finished sessions      | Listening to the test edit            |
-| Whether Audition draws markers in place       | It opens cut sessions and keeps them | A look at the test edit               |
-| Whether ums pressed against a word are hidden | A setting                            | The first real fast pass              |
-| An um while someone else is talking           | Not proposed                         | Later: silence that one track instead |
-| False starts                                  | Not found yet                        | A reliable way to tell them apart     |
+| Open                                          | Now                             | Settled by                            |
+| --------------------------------------------- | ------------------------------- | ------------------------------------- |
+| Default fade style                            | Measured from finished sessions | Listening to the test edit            |
+| Default pause curve                           | Measured from finished sessions | Listening to the test edit            |
+| Whether ums pressed against a word are hidden | A setting                       | The first real fast pass              |
+| An um while someone else is talking           | Not proposed                    | Later: silence that one track instead |
+| How well longer parts are found               | By phrases and repeated words   | Trying it on real episodes            |
+| The app's name                                | "Podcast Editor"                | A choice                              |
 
 ## Shape
 
@@ -128,13 +152,18 @@ A Rust workspace of its own, beside Castcorder's. `editor-core` holds every rule
 code: no disk, audio, network or clock. The other crates are adapters around it, as in
 [ADR 0003](../../docs/adr/0003-core-behind-ports-tested-reality-first.md).
 
-| Crate          | Job                                                                    |
-| -------------- | ---------------------------------------------------------------------- |
-| `editor-core`  | Cuts, timeline, suggestions, decisions, style                          |
-| `editor-find`  | Turns ums and long pauses into cuts worth proposing                    |
-| `editor-words` | Has Whisper write down what is said, ums included                      |
-| `editor-audio` | Reads WAV and FLAC, writes edited tracks                               |
-| `editor-sesx`  | Reads an Audition session, writes a cut copy ([format notes](sesx.md)) |
-| `editor-cli`   | Runs the above from a plan file, until there is an app                 |
+| Crate            | Job                                                                    |
+| ---------------- | ---------------------------------------------------------------------- |
+| `editor-core`    | Cuts, timeline, suggestions, decisions, style                          |
+| `editor-find`    | Turns ums and long pauses into cuts worth proposing                    |
+| `editor-words`   | Has Whisper write down what is said, ums included                      |
+| `editor-audio`   | Reads WAV and FLAC, writes edited tracks                               |
+| `editor-sesx`    | Reads an Audition session, writes a cut copy ([format notes](sesx.md)) |
+| `editor-project` | One episode from opening to handoff, and what is remembered            |
+| `editor-ui`      | The page, and what answers its requests                                |
+| `editor-app`     | The desktop window around it, and the installers                       |
+| `editor-cli`     | Runs the finding and cutting from a plan file, for trials              |
 
-The app has no name yet.
+The page is plain HTML and JavaScript with no build step. The app answers its requests inside the
+window, so nothing listens on the network. The tests answer them over HTTP, so that a browser can
+drive the same page.

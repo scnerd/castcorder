@@ -24,3 +24,5 @@ Terms from Castcorder's [CONTEXT.md](../CONTEXT.md) (Call, Take, Track, Aligned 
 **Fast Pass**: Going through proposed cuts one after another, hearing a second or two around each, before then after, and deciding. The full listen-through happens in the audio editor. _Avoid_: review, listen-through
 **Marker**: A flag on a proposed cut, carried into the audio editor so the person can come back to that spot. Independent of the decision: an accepted, rejected or open cut can each have one. _Avoid_: label, bookmark
 **Double Cut**: Two cuts around something kept, such as shortening the space on both sides of a breath. Not proposed by the app for now; leave a Marker. _Avoid_: split cut
+**Longer Part**: A passage that may not belong in the episode: chatter before or after the show, an earlier take, production talk. Found by what is said, and looked at before the fast pass. _Avoid_: section, segment
+**Outtake**: A longer part that is cut and also written out by itself. _Avoid_: blooper, clip
