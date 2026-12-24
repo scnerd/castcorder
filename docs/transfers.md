@@ -184,7 +184,13 @@ oldest take; then the main microphone, all its parts, before backup microphones;
 before it, keeps what it received, and resumes when it is back on top.
 
 - Source: design.md "Rooms and calls" (newest call first, #280); David 2026-11-29 (FLAC first).
-- Checked by: `castcorder-core/src/sync.rs::audio_before_video_then_oldest_take_first`,
+- One recording offered over two connections of a device (on an install, its call window's page and
+  the delivery service) goes over one of them and is confirmed on both; if that one ends, the other
+  carries on from there. What is handed over to the service while it delivers joins that order.
+- Checked by: `castcorder-core/tests/two_connections_sim.rs::a_recording_offered_over_two_connections_is_sent_over_one_and_confirmed_on_both`,
+  `castcorder-core/tests/two_connections_sim.rs::the_other_connection_takes_over_where_the_first_stopped`,
+  `castcorder-app/tests/sync_only.rs::the_install_holds_while_a_take_records_and_paces_in_a_call`,
+  `castcorder-core/src/sync.rs::audio_before_video_then_oldest_take_first`,
   `castcorder-core/src/sync.rs::logs_sort_after_audio_and_video_of_any_take`,
   `castcorder-core/src/sync.rs::every_part_of_the_main_microphone_goes_before_a_backup_of_its_take`,
   `castcorder-core/src/sync.rs::originals_whose_flac_went_first_follow_all_other_audio`,

@@ -172,6 +172,15 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- In the app, a guest's recordings could be sent twice at once while they were still in the call: by
+  the call window and by the app itself. It took twice the upload, and the host could then drop the
+  guest's connection. Each recording now goes once.
+
+- In the app, a take's small compressed copy no longer waits until the big original is sent.
+
+- The app no longer reads every recording it still owes from the disk each time it looks for a host
+  that is away, and no longer offers a recording again every five seconds that its host refused.
+
 - On a fast connection to the host (the same network, or the same computer), recordings sent from
   Firefox during a call speed up as they do from Chrome. They stayed at the slow starting speed.
 
