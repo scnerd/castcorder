@@ -23,7 +23,8 @@ pub struct Answer {
 }
 
 impl Answer {
-    fn json(value: &Value) -> Self {
+    /// A value, as JSON.
+    pub fn json(value: &Value) -> Self {
         Self {
             status: 200,
             kind: "application/json",
@@ -31,7 +32,8 @@ impl Answer {
         }
     }
 
-    fn refused(status: u16, why: &str) -> Self {
+    /// Why it can't be done, for the person to read.
+    pub fn refused(status: u16, why: &str) -> Self {
         Self {
             status,
             ..Self::json(&serde_json::json!({ "error": why }))
@@ -89,6 +91,12 @@ fn decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// What a request says, from its query.
+pub fn input(query: &str) -> serde_json::Result<Value> {
+    let input = decode(query);
+    serde_json::from_str(if input.is_empty() { "null" } else { &input })
+}
+
 impl Studio {
     /// Answers a request for `path`. What a call needs to know is JSON in its query, because not
     /// every system's web view passes on a body.
@@ -103,9 +111,7 @@ impl Studio {
         let Some(call) = path.strip_prefix("/api/") else {
             return Answer::refused(404, "there is nothing here");
         };
-        let input = decode(query);
-        let input = if input.is_empty() { "null" } else { &input };
-        let input: Value = match serde_json::from_str(input) {
+        let input = match input(query) {
             Ok(input) => input,
             Err(error) => return Answer::refused(400, &error.to_string()),
         };

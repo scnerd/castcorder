@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Podcast editor mark: sound on both sides of a crossfade. Used from 48 px up. -->
+  <rect width="64" height="64" rx="14" fill="#1c2027"/>
+  <rect x="0.5" y="0.5" width="63" height="63" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.14"/>
+  <path d="M10 27v10M17 20v24M47 20v24M54 27v10" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+  <path d="M24 18C36 18 28 46 40 46" fill="none" stroke="#6aa9ff" stroke-width="4" stroke-linecap="round"/>
+  <path d="M40 18C28 18 36 46 24 46" fill="none" stroke="#6aa9ff" stroke-width="4" stroke-linecap="round"/>
+</svg>

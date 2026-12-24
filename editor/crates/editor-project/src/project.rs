@@ -1,6 +1,6 @@
 use crate::{Episode, Input, Left, Library, Result, Show, ShowStyle, TrackKind};
 use editor_core::{
-    Cut, Decision, Heard, Kind, Offer, Proposal, Review, Suggestion, SuggestionId, Taste, offer,
+    Cut, Decision, Heard, Kind, Offer, Review, Suggestion, SuggestionId, Taste, offer,
 };
 use editor_find::Found;
 use serde::{Deserialize, Serialize};

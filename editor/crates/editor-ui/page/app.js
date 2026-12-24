@@ -389,6 +389,12 @@ export function show() {
   pass.start(app);
 }
 
+// Files dropped on the app's window. An episode that is open stays: it may be a slip of the hand.
+addEventListener("given", (e) => {
+  if (state.project) return say("Close this episode before opening another");
+  open(e.detail);
+});
+
 const dark = matchMedia("(prefers-color-scheme:dark)");
 dark.addEventListener("change", () => {
   readColours();

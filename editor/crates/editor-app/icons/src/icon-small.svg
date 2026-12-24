@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The small cut of the mark, for 16-32 px. -->
+  <rect width="32" height="32" rx="7" fill="#1c2027"/>
+  <path d="M6 11v10M26 11v10" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <path d="M11 8C18 8 14 24 21 24" fill="none" stroke="#6aa9ff" stroke-width="3" stroke-linecap="round"/>
+  <path d="M21 8C14 8 18 24 11 24" fill="none" stroke="#6aa9ff" stroke-width="3" stroke-linecap="round"/>
+</svg>
