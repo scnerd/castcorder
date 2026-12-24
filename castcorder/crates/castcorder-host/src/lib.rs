@@ -711,7 +711,13 @@ impl Running {
     /// [`Running::join_native`] into a room's current call (it becomes the
     /// live call; fails while another room's call is live).
     pub fn join_native_room(&self, input: NativeInput, room: &str) -> Result<(), String> {
-        self.native.join_room(input, Some(room.to_string()))
+        self.native.join_room(input, Some(room.to_string()), None)
+    }
+
+    /// [`Running::join_native`] under a display name (the tile, the
+    /// transcript, the manifest; the files carry its slug).
+    pub fn join_native_as(&self, input: NativeInput, name: &str) -> Result<(), String> {
+        self.native.join_room(input, None, Some(name))
     }
 
     /// Leave the call with the native input: the take recording now gets its

@@ -60,7 +60,7 @@
 //!   `X-Castcorder-Native` header (else 403). `GET /native` answers
 //!   [`crate::NativeState`] as JSON (`available`, `joined`, `devices`,
 //!   `error`); `POST /native/join` takes `{"device":NAME|null}` (null: the
-//!   default input) and `POST /native/leave` leaves; both answer the state,
+//!   default input; optional `"name"`: whom it joins as) and `POST /native/leave` leaves; both answer the state,
 //!   or 409 with the reason. `POST /native/backup` takes
 //!   `{"device":NAME,"on":true|false}`: record that input as a backup
 //!   microphone beside the joined one (a track of its own), or stop; it
@@ -451,6 +451,9 @@ struct NativeJoin {
     /// The room to join (absent: the live room, else the default room).
     #[serde(default)]
     room: Option<String>,
+    /// The name to join as (absent: the host's own `--name`).
+    #[serde(default)]
+    name: Option<String>,
 }
 
 /// The body of the home's requests (`/rooms...`, `/folder/open`).
@@ -1422,10 +1425,11 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                     Err(e) => return text(400, format!("bad join json: {e}")),
                 }
             };
-            match app
-                .native
-                .join_room(crate::NativeInput::Device(join.device), join.room)
-            {
+            match app.native.join_room(
+                crate::NativeInput::Device(join.device),
+                join.room,
+                join.name.as_deref(),
+            ) {
                 Ok(()) => json(
                     200,
                     serde_json::to_string(&app.native.state()).unwrap_or_default(),

@@ -168,14 +168,20 @@ impl NativeCtl {
     /// Join the call with `input`: the live room's call, else the default
     /// room's. Errors are a sentence for the person at the host.
     pub fn join(&self, input: NativeInput) -> Result<(), String> {
-        self.join_room(input, None)
+        self.join_room(input, None, None)
     }
 
-    /// Join `room`'s current call (`None`: as [`NativeCtl::join`]) with `input`.
-    pub fn join_room(&self, input: NativeInput, room: Option<String>) -> Result<(), String> {
+    /// Join `room`'s current call (`None`: as [`NativeCtl::join`]) with
+    /// `input`, as `name` (`None` or blank: the host's own `--name`).
+    pub fn join_room(
+        &self,
+        input: NativeInput,
+        room: Option<String>,
+        name: Option<&str>,
+    ) -> Result<(), String> {
         #[cfg(not(feature = "native-capture"))]
         {
-            let _ = (input, room);
+            let _ = (input, room, name);
             Err(crate::NO_NATIVE.into())
         }
         #[cfg(feature = "native-capture")]
@@ -194,7 +200,10 @@ impl NativeCtl {
             let input_kept = input.clone();
             let (participant, prepared) = crate::native::prepare(crate::native::Config {
                 input,
-                name: self.base.name.clone(),
+                name: name
+                    .map(castcorder_core::names::display_name)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| self.base.name.clone()),
                 call: self.base.call.clone(),
                 timeline: self.base.timeline.clone(),
                 device_id: self.base.device_id.clone(),

@@ -201,6 +201,12 @@ fn show_join_note() {
 pub(super) fn mic_help(e: &JsValue) -> String {
     let name = string(e, "name");
     match name.as_str() {
+        // The app's window has no address bar to click in.
+        "NotAllowedError" | "SecurityError" if contact_offer::bridge().is_some() => {
+            "Castcorder can't use your microphone because it is blocked on this computer. \
+            Allow the microphone for Castcorder in the system's privacy settings, then press Try again."
+                .into()
+        }
         "NotAllowedError" | "SecurityError" => "Castcorder can't use your microphone because the browser is blocking it. \
             Click the icon at the left of the address bar (a lock or a microphone), allow the microphone and the camera, \
             then press Try again."
@@ -221,6 +227,11 @@ pub(super) fn mic_help(e: &JsValue) -> String {
 /// What to tell a guest whose camera is blocked while they joined anyway.
 pub(super) fn camera_help(e: &JsValue) -> String {
     match string(e, "name").as_str() {
+        "NotAllowedError" | "SecurityError" if contact_offer::bridge().is_some() => {
+            "Your camera is blocked, so you joined with sound only. \
+            To use it, allow the camera for Castcorder in the system's privacy settings, then turn your camera on."
+                .into()
+        }
         "NotAllowedError" | "SecurityError" => "Your camera is blocked, so you joined with sound only. \
             To use it, click the icon at the left of the address bar, allow the camera, then turn your camera on."
             .into(),

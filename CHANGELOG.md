@@ -183,6 +183,16 @@ moves them under the new version (docs/release.md).
 
 ### Fixed
 
+- On Linux, joining a call in the app's own window said "Reconnecting..." for ever: the system's web
+  component there cannot run calls. The window now opens the call in your browser instead.
+
+- Joining with the host machine's own microphone uses the name you typed, on the tile and in the file
+  names. It was always "host".
+
+- "Resume" under "Transcript paused" says why nothing happens on a host that has no speech model.
+
+- In the app, a blocked microphone or camera no longer points you to an address bar the app lacks.
+
 - On a busy computer, the note that somebody's microphone picks up the others (no headphones) could
   take minutes or never come: every short hang of the page started the listening over.
 
