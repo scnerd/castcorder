@@ -685,6 +685,31 @@ fn LeftPage(
     // In the app's call window the home is the app's own window: the way
     // back hides this window and brings the home forward.
     let in_app = !local && super::contact_offer::bridge().is_some();
+    let staying = RwSignal::new(false);
+    // The call's files are on this machine: where to find them, right after
+    // the call. Not before anything was recorded.
+    let folder = move || {
+        ui.call_ref.get().filter(|_| {
+            local
+                && ui
+                    .takes
+                    .with(|t| t.as_ref().is_some_and(|t| !t.takes.is_empty()))
+        })
+    };
+    let folder_note = RwSignal::new(String::new());
+    let open_folder = move |_| {
+        let Some(c) = untrack(folder) else { return };
+        staying.set(true);
+        spawn_local(async move {
+            let body = serde_json::json!({ "room": c.room, "call": c.call }).to_string();
+            folder_note.set(
+                match home::home_request("POST", "/folder/open", Some(body)).await {
+                    Ok(_) => String::new(),
+                    Err(e) => e,
+                },
+            );
+        });
+    };
     let go_home = move || {
         if local {
             let _ = window().location().set_href("/");
@@ -698,7 +723,6 @@ fn LeftPage(
         }
     };
     let remaining = RwSignal::new(AUTO_HOME_SECS);
-    let staying = RwSignal::new(false);
     if (local || in_app)
         && let Ok(handle) = set_interval_with_handle(
             move || {
@@ -744,6 +768,10 @@ fn LeftPage(
                 {move || summary().and_then(|s| crate::leftcall::others_line(&s.others, local || in_app)).map(|line| view! {
                     <span class="small warn-text" id="left-others">{line}</span>
                 })}
+                <div class="row" hidden=move || folder().is_none()>
+                    <button id="left-folder" class="btn outline" on:click=open_folder>"Open recordings folder"</button>
+                    <span class="small warn-text">{move || folder_note.get()}</span>
+                </div>
                 <div class="row">
                     <button id="join" class="btn primary" on:click=on_join>"Rejoin"</button>
                     <button id="your-calls" class="btn outline" on:click=your_calls hidden=move || rejoin::load().is_empty()>"Your calls"</button>

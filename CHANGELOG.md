@@ -10,6 +10,11 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- After a call, the host's "You left" page has "Open recordings folder".
+
+- The name you type to join your own first call is kept as your name; the home page no longer asks
+  for it again.
+
 - Opening the call link in a second tab says that this browser is in the call already, before it
   adds you a second time.
 
