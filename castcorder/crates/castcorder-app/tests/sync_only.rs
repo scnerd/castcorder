@@ -1269,3 +1269,177 @@ fn the_install_dials_a_host_at_once_when_it_comes_online() {
     host.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A second of 48 kHz mono 16-bit sound recorded by the real recorder to
+/// `name` in `dir`; `finished` as on a normal stop, else as a crash leaves it.
+fn record<S: Storage>(dir: &S, name: &str, finished: bool) {
+    use castcorder_port_capture::{AudioFormat, SampleFormat};
+    use castcorder_recorder::{WavWriter, WriterOptions};
+    let format = AudioFormat {
+        sample_rate: 48_000,
+        channels: 1,
+        sample_format: SampleFormat::I16,
+    };
+    let samples: Vec<u8> = (0..48_000i32)
+        .flat_map(|i| (((i % 200) - 100) as i16 * 100).to_le_bytes())
+        .collect();
+    let mut w =
+        WavWriter::create(dir.open(name).unwrap(), format, WriterOptions::default()).unwrap();
+    w.write(&samples).unwrap();
+    if finished {
+        w.finalize().unwrap();
+    }
+}
+
+/// The timing file of a track recorded as `file`, whose clock is the host's and which
+/// starts at `start_us`.
+fn timing_file(file: &str, start_us: i64) -> Vec<u8> {
+    use castcorder_core::timing::{self, TimingLine};
+    let line = |l: TimingLine| l.to_line();
+    let mut text = line(TimingLine::Header(timing::Header {
+        version: timing::VERSION,
+        call: "call".into(),
+        device: "host".into(),
+        take: 1,
+        track: file.into(),
+        source: "mic".into(),
+        sample_rate: 48_000,
+        channels: 1,
+        device_clock: "host".into(),
+        host_clock: "host".into(),
+        host_timeline: 1,
+    }));
+    text += &line(TimingLine::Segment {
+        segment: 1,
+        file: file.into(),
+    });
+    text += &line(TimingLine::Ref(timing::RefPoint::on_host(0, start_us)));
+    text += &line(TimingLine::End { frames: 48_000 });
+    text.into_bytes()
+}
+
+/// The day after the show: the host's app was quit and started again, nobody
+/// has opened the call since, and a guest who dropped out comes back and
+/// delivers. The track is lined up like any other, and the note that names
+/// the guest as missing goes. Found in the walkthroughs of 2026-12-23: the
+/// track arrived whole and was never aligned.
+///
+/// Then the host quits before a take is aligned, and once more with its own
+/// microphone's track not even finalised: the next start finishes both, with
+/// nobody joining.
+#[test]
+fn takes_are_lined_up_after_a_restart_with_no_call_open() {
+    let root = std::env::temp_dir().join(format!("castcorder-app-late-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
+    let start = || {
+        let mut c = Config::new(dist.clone());
+        c.library = root.join("library");
+        c.room = "show".into();
+        c.open = true;
+        c.bind = std::net::Ipv4Addr::LOCALHOST.into();
+        c.https_port = 0;
+        c.http_port = 0;
+        c.udp_port = 0;
+        castcorder_host::start(c, |_| {}).unwrap()
+    };
+    let host = start();
+    let greg = device_of(&host, 1);
+    let g = connect(&host, "show", 1, false).unwrap();
+    let mut g_rpc = rpc(&g);
+    let call = join(&g, &mut g_rpc, "Greg").1.expect("told his call");
+    let started_us = now_ms() as i64 * 1000;
+    for what in ["start", "stop"] {
+        let (code, body) = request(host.http_addr(), "POST", &format!("/take/{what}"), "");
+        assert_eq!(code, 200, "{body}");
+    }
+    drop(g_rpc);
+    drop(g);
+    wait("the show empties", || live_room(&host).is_none());
+    host.stop();
+    let take = root.join("library/show").join(&call.call).join("take01");
+    let aligned = take.join("aligned");
+    let note = aligned.join("STILL ARRIVING.txt");
+    std::fs::create_dir_all(&aligned).unwrap();
+    std::fs::write(&note, "Greg").unwrap();
+
+    let host = start();
+    let s = connect(&host, "show", 1, true).expect("sync-only admitted");
+    let mut s_rpc = rpc(&s);
+    let disk = SimDisk::new(3);
+    let mut outbox: GuestOutbox<SimFile> = GuestOutbox::new("host", SyncConfig::default());
+    record(&disk, "t1", true);
+    let mut f = disk.open("t1-timing").unwrap();
+    f.write_at(0, &timing_file("t1.wav", started_us)).unwrap();
+    f.sync().unwrap();
+    for (name, format) in [("t1", "wav"), ("t1-timing", "timing.jsonl")] {
+        let offer = TrackOffer {
+            device: greg.clone(),
+            take: TakeId(1),
+            source: SourceId("mic".into()),
+            kind: SourceKind::Audio,
+            name: name.into(),
+            size: 0,
+            root: [0; 32],
+            format: format.into(),
+        };
+        let offer = outbox.add(offer, disk.open(name).unwrap()).unwrap();
+        let id = s_rpc
+            .send(Request::OfferCallTrack {
+                call: call.clone(),
+                offer,
+            })
+            .unwrap();
+        let r = answer(&s, &mut s_rpc, id);
+        assert!(matches!(r, Response::TrackAccepted { .. }), "{r:?}");
+    }
+    let mut data_end = End {
+        guest: s.clone(),
+        data: true,
+    };
+    let mut delivered = 0;
+    wait("the track arrives", || {
+        s.borrow_mut().step();
+        delivered += outbox.pump(&mut data_end, 256 * 1024).unwrap().len();
+        delivered == 2
+    });
+    let summary = aligned.join("take01_alignment.json");
+    let lined_up = |who: &str| {
+        std::fs::read_to_string(&summary).is_ok_and(|t| t.contains(&format!("\"who\": \"{who}\"")))
+    };
+    wait("the late track is lined up", || lined_up("g1"));
+    wait("nobody is missing any more", || !note.exists());
+    drop((s_rpc, data_end, s));
+    host.stop();
+
+    // Quit before the take was lined up.
+    std::fs::remove_file(&summary).unwrap();
+    let host = start();
+    wait("the next start lines it up", || lined_up("g1"));
+    host.stop();
+
+    // Quit (or crashed) while the host's own microphone recorded.
+    let mic = "take01_host_mic.wav";
+    let dir = castcorder_port_disk::FsStorage::new(&take).unwrap();
+    record(&dir, mic, false);
+    std::fs::write(
+        take.join("take01_host_mic.timing.jsonl"),
+        timing_file(mic, started_us),
+    )
+    .unwrap();
+    let host = start();
+    wait("the host's own track is recovered and lined up", || {
+        lined_up("host") && lined_up("g1")
+    });
+    host.stop();
+
+    // A finished take's aligned folder the user deletes stays deleted.
+    std::fs::remove_dir_all(&aligned).unwrap();
+    let host = start();
+    sleep(Duration::from_millis(500));
+    assert!(!aligned.exists(), "not made again");
+    host.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

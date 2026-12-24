@@ -532,7 +532,7 @@ impl<C: Clock + Clone> Call<C> {
             &mut library,
             &takes,
             &self.rooms.host_device,
-            self.keep_wav_for(&self.room_name.clone()),
+            &mut self.converting(self.keep_wav_for(&self.room_name)),
         );
         self.forget_elsewhere();
         self.marks = CallMarks::load(&mut library, &takes);

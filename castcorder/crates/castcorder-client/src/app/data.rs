@@ -92,7 +92,7 @@ fn send_room() -> (f64, f64) {
 
 /// From the connection's stats, once a second: the round trip and the
 /// browser's outgoing estimate, which set how fast uploads may go in a call.
-pub(super) fn observe_link(rtt_s: f64, available_bps: f64) {
+pub(super) fn observe_link(rtt_s: Option<f64>, available_bps: f64) {
     // In the app, the install's delivery service sends beside this page on
     // the same uplink (cast-5udb.3): each gets half of what the link was
     // found to carry, and the app hears the rate once a second.
@@ -122,7 +122,7 @@ pub(super) fn observe_link(rtt_s: f64, available_bps: f64) {
     if n % 10 == 0 && in_live_call() {
         info!(
             upload_kb_s = (rate / 1024.0) as u64,
-            rtt_ms = (rtt_s * 1000.0) as u64,
+            rtt_ms = rtt_s.map(|s| (s * 1000.0) as u64),
             estimate_kbit_s = (available_bps / 1000.0) as u64,
             "uploads paced during the call"
         );

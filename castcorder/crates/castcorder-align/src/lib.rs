@@ -243,6 +243,42 @@ pub fn usable(entries: &[ManifestEntry]) -> bool {
         .any(|e| e.verified && timing_for(entries, e).is_some_and(|t| t.verified))
 }
 
+/// Whether take `take`'s aligned files in `dir` lack a recording that is here
+/// and can be aligned: the alignment was cut short (the host quit), or never
+/// ran. A track an earlier run could not place does not count; nor does a
+/// take whose `aligned` folder is not there (the caller looks: opening it
+/// would make it).
+pub fn behind<S: Storage>(dir: &S, take: u32) -> io::Result<bool> {
+    let entries = manifest_entries(dir)?;
+    if !usable(&entries) {
+        return Ok(false);
+    }
+    let Some(prior) = Prior::read(&dir.subdir(ALIGNED_DIR)?, take) else {
+        return Ok(true);
+    };
+    let placed = |wav: &str| {
+        prior
+            .tracks
+            .iter()
+            .flat_map(|t| &t.segments)
+            .any(|s| s.file == wav)
+            || prior.skipped.iter().any(|b| format!("{b}.wav") == wav)
+    };
+    for e in entries
+        .iter()
+        .filter(|e| is_audio_track(e) && !superseded(&entries, e) && e.verified)
+        .filter(|e| timing_for(&entries, e).is_some_and(|t| t.verified))
+    {
+        let wav = wav_name(&e.file);
+        if !placed(&wav)
+            && (dir.exists(&wav)? || dir.exists(&castcorder_recorder::flac_beside(dir, &wav))?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn read_all<S: Storage>(dir: &S, name: &str) -> io::Result<Vec<u8>> {
     if !dir.exists(name)? {
         return Err(io::Error::new(
@@ -519,6 +555,8 @@ struct Prior {
     frames: u64,
     mode: Mode,
     tracks: Vec<PriorTrack>,
+    #[serde(default)]
+    skipped: Vec<String>,
 }
 
 #[derive(Deserialize)]

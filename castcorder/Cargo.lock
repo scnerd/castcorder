@@ -780,6 +780,7 @@ dependencies = [
  "castcorder-port-net",
  "castcorder-port-transcribe",
  "castcorder-protocol",
+ "castcorder-recorder",
  "castcorder-rendezvous",
  "castcorder-transfer",
  "castcorder-transport",
