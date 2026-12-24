@@ -1,102 +1,37 @@
-// Drives the real page and the real app behind it in Chromium: open, set up, a whole fast pass
-// with sound, and the handoff. Only Whisper is left out: the words come from a file.
+// A whole fast pass in the real page: open, set up, hear and answer the cuts, hand over.
 //
 // node pass.mjs [SCREENSHOT_FOLDER]   (after `cargo build --example serve -p editor-ui`)
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
-const { chromium } = createRequire(import.meta.url)("playwright");
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { RATE, open } from "./app.mjs";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const pictures = process.argv[2];
-const RATE = 16000;
-const folder = mkdtempSync(join(tmpdir(), "editor-page-"));
-const recordings = join(folder, "Bread 12");
-mkdirSync(recordings);
-
-// A track of tones where someone speaks. Ums are a lower tone, so they can be told apart later.
-function record(name, seconds, said) {
-  const n = seconds * RATE;
-  const wav = Buffer.alloc(44 + n * 2);
-  wav.write("RIFF", 0);
-  wav.writeUInt32LE(36 + n * 2, 4);
-  wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(RATE, 24);
-  wav.writeUInt32LE(RATE * 2, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36);
-  wav.writeUInt32LE(n * 2, 40);
-  for (let i = 0; i < n; i++) {
-    const t = i / RATE;
-    const now = said.find(([, a, b]) => t >= a && t < b);
-    const level = now ? 0.3 : 0.0005;
-    const pitch = now?.[0] === "um" ? 110 : 330;
-    wav.writeInt16LE(Math.round(level * Math.sin(2 * Math.PI * pitch * t) * 32767), 44 + i * 2);
-  }
-  writeFileSync(join(recordings, `${name}.wav`), wav);
-  const words = said.map(([text, start, end]) => ({ text, start, end, confidence: 0.9 }));
-  writeFileSync(join(recordings, `${name}.json`), JSON.stringify(words));
-}
 const ann = [];
 for (let i = 0; i < 9; i++) {
   const t = 1 + i * 4;
   ann.push([`word${i}`, t, t + 1], ["um", t + 1.6, t + 2], [`then${i}`, t + 2.6, t + 3.4]);
 }
 const LONG = 60;
-record("Ann", LONG, ann);
-record("Ben", LONG, [
+const ben = [
   ["yes", 38.2, 39],
   ["and", 44, 45],
   ["bye", 50, 58],
-]);
+];
 
-const server = spawn(
-  process.env.EDITOR_SERVE || join(here, "../../../target/debug/examples/serve"),
-  ["0", join(folder, "app"), recordings],
-  { stdio: ["ignore", "pipe", "inherit"] },
+const { page, ok, shot, project, until, folder, recordings, run } = await open(
+  "Bread 12",
+  LONG,
+  { Ann: ann, Ben: ben },
+  false,
 );
-const address = await new Promise((done, fail) => {
-  server.stdout.once("data", (line) => done(String(line).trim()));
-  server.once("exit", (code) => fail(new Error(`serve stopped with ${code}`)));
-});
-const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
-const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
-page.setDefaultTimeout(10000);
-const wrong = [];
-page.on("pageerror", (e) => wrong.push(e.message));
-const shot = async (name) => {
-  if (pictures) await page.screenshot({ path: join(pictures, `${name}.png`) });
-};
-const ok = (what) => console.log(`ok   ${what}`);
-const ask = async (call, input) => {
-  const query = input === undefined ? "" : `?${encodeURIComponent(JSON.stringify(input))}`;
-  return (await fetch(`${address}/api/${call}${query}`)).json();
-};
-const project = async () => (await ask("state")).project;
-// Buttons are off while a cut loads, and answers are saved before the next cut shows.
-const until = async (check, what) => {
-  for (let i = 0; i < 100; i++) {
-    if (await check()) return;
-    await new Promise((done) => setTimeout(done, 50));
-  }
-  throw new Error(`gave up waiting: ${what}`);
-};
 const answered = async (n) =>
   until(async () => {
     const { cuts } = await project();
     return cuts.filter((c) => c.decision !== "open").length === n;
   }, `${n} answers`);
 
-try {
-  await page.goto(address);
+await run(async () => {
+
   await page.getByRole("button", { name: "Open recordings" }).click();
   await page.fill("#path", join(folder, "nothing.wav"));
   await page.keyboard.press("Enter");
@@ -252,15 +187,5 @@ try {
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   assert.ok(wide <= 0, `the page is ${wide} px too wide`);
   await shot("narrow");
-  assert.deepEqual(wrong, []);
   ok("no errors on the page, and it fits a narrow window");
-} catch (error) {
-  await shot("failed");
-  console.log("last said:", await page.textContent("#say"), await page.evaluate(() => [...document.querySelectorAll("input")].filter((i) => !i.validity.valid).map((i) => `${i.name} ${i.validationMessage}`)));
-  console.log(`FAIL ${error.stack}\npage errors: ${JSON.stringify(wrong)}`);
-  process.exitCode = 1;
-} finally {
-  await browser.close();
-  server.kill();
-  rmSync(folder, { recursive: true, force: true });
-}
+});

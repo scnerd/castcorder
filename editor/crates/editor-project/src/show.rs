@@ -1,6 +1,6 @@
 use crate::TrackKind;
 use editor_core::{EdgeStyle, JoinStyle, PauseCurve, Taste};
-use editor_find::Hearing;
+use editor_find::{Hearing, Phrases};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -17,6 +17,8 @@ pub struct ShowStyle {
     pub shorten_pauses: bool,
     /// How long they may last.
     pub pauses: PauseCurve,
+    /// Look for chatter around the show, retakes and production talk.
+    pub parts: bool,
     /// Let clips start earlier and end later in the cut copy.
     pub soften_edges: bool,
     /// By how much.
@@ -50,6 +52,7 @@ impl Default for ShowStyle {
                 share: 0.0,
                 longest: 0.8,
             },
+            parts: true,
             soften_edges: true,
             edges: EdgeStyle {
                 extend: 0.5,
@@ -97,6 +100,8 @@ pub struct Show {
     pub name: String,
     /// How it sounds.
     pub style: ShowStyle,
+    /// How its episodes start and end.
+    pub phrases: Phrases,
     /// What its episodes taught about the person's choices.
     pub taste: Taste,
     /// What each track is, by the track's name.

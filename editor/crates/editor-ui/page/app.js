@@ -1,5 +1,6 @@
 // Opening an episode, setting it up and waiting for it. The fast pass is in pass.js.
 import { readColours } from "/draw.js";
+import * as parts from "/parts.js";
 import * as pass from "/pass.js";
 
 const app = document.getElementById("app");
@@ -184,6 +185,7 @@ const TICKS = {
   "Ums and joins": [["ums", "Find ums"]],
   Pauses: [["shorten_pauses", "Shorten long pauses"]],
   "Clip edges": [["soften_edges", "Extend and fade every remaining clip"]],
+  "Longer parts": [["parts", "Look for chatter around the show, retakes and production talk"]],
   Markers: [
     ["mark_cuts", "Mark every cut, saying what it did"],
     ["mark_left", "Mark ums that could not be cut, saying why"],
@@ -312,6 +314,7 @@ function setup() {
       ),
       group("Ums and joins"),
       group("Pauses"),
+      group("Longer parts"),
       group("Clip edges"),
       group("Markers"),
       el(
@@ -319,7 +322,7 @@ function setup() {
         { class: "row" },
         el("button", { class: "b go", type: "submit" }, again ? "Find cuts again" : "Find cuts"),
         again
-          ? button("Back to the pass", () => show())
+          ? button("Back to the pass", () => show("cuts"))
           : button("Open something else", async () => (await change("close")) && show()),
       ),
     ),
@@ -373,8 +376,9 @@ function wait() {
 
 // ---- which of them
 
-export function show() {
+export function show(first) {
   pass.stop();
+  parts.stop();
   const { project, job, preferences } = state;
   document.documentElement.dataset.theme = preferences.theme;
   readColours();
@@ -386,6 +390,11 @@ export function show() {
     return setup();
   }
   if (!project.cuts) return setup();
+  // Longer parts come first, because the small cuts in them need no answer once they are gone.
+  const untouched = project.cuts.every((c) => c.decision === "open");
+  const waiting = project.parts.some((p) => p.choice === "open");
+  if (first === "parts" || (first !== "cuts" && untouched && waiting))
+    return parts.start(app, () => show("cuts"));
   pass.start(app);
 }
 

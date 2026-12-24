@@ -1,4 +1,4 @@
-use crate::{Episode, Input, Left, Library, Result, Show, ShowStyle, TrackKind};
+use crate::{Episode, Input, Left, Library, Part, Result, Setting, Show, ShowStyle, TrackKind};
 use editor_core::{
     Cut, Decision, Heard, Kind, Offer, Review, Suggestion, SuggestionId, Taste, offer,
 };
@@ -51,6 +51,13 @@ pub struct Project {
     /// What the show had taught before this episode.
     before: Taste,
     answers: Vec<Answer>,
+    #[serde(default)]
+    pub(crate) parts: Vec<Part>,
+    #[serde(default)]
+    pub(crate) next_part: u64,
+    /// Habits that became settings during this episode.
+    #[serde(default)]
+    pub adopted: Vec<Setting>,
     /// The last thing handed over.
     pub handed_over: Option<std::path::PathBuf>,
 }
@@ -74,6 +81,9 @@ impl Project {
             left: Vec::new(),
             before: show.taste.carried_over(),
             answers: Vec::new(),
+            parts: Vec::new(),
+            next_part: 0,
+            adopted: Vec::new(),
             handed_over: None,
         }
     }
@@ -192,7 +202,9 @@ impl Project {
                 })
                 .collect();
             let open: Vec<_> = (all.iter())
-                .filter(|s| s.decision() == Decision::Open && s.proposal().kind == kind)
+                .filter(|s| {
+                    s.decision() == Decision::Open && !self.is_moot(s) && s.proposal().kind == kind
+                })
                 .map(|s| (s.id(), taste.score(s.proposal())))
                 .collect();
             offer(kind, &heard, &open)

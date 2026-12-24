@@ -301,3 +301,77 @@ fn numbers_that_make_no_sense_are_refused() {
     style.joins.max_fade = f64::NAN;
     assert!(style.check().is_err());
 }
+
+/// Every um with half a second of quiet on both sides, accepted after `change`.
+fn accepted(change: impl Fn(usize, Cut) -> Cut) -> Project {
+    let desk = Desk::new();
+    let path = desk.path("ann.wav");
+    record(&path, 60.0, &[]);
+    let input = Input::Files(vec![LooseFile { path, at: 0.0 }]);
+    let opened = episode(&input, guess_kind).unwrap();
+    let mut project = Project::new("e".into(), input, &opened, &Show::default());
+    let proposals = (0..10).map(|i| {
+        let um = at(3.0 + 5.0 * f64::from(i));
+        editor_core::Proposal {
+            cut: Cut {
+                cut_out: um - at(0.3),
+                cut_in: um + at(0.7),
+                fade: at(0.4),
+            },
+            kind: Kind::Um,
+            speaker: Some("ann".into()),
+            also: Vec::new(),
+            // The cut leaves just the pause that the show likes.
+            gap: Span::new(
+                um - at(0.6),
+                um + at(0.4) + at(ShowStyle::default().joins.pause),
+            ),
+            confidence: 0.9,
+            cleanliness: 0.9,
+            takes_sound: false,
+        }
+    });
+    let found = editor_find::Found {
+        proposals: proposals.collect(),
+        dropped: Vec::new(),
+    };
+    project.propose(found, at(60.0)).unwrap();
+    for (i, id) in ids(&project).into_iter().enumerate() {
+        let cut = change(i, project.review().unwrap().get(id).unwrap().cut());
+        project.adjust(id, cut).unwrap();
+        project.answer(&[id], Decision::Accepted, false).unwrap();
+    }
+    project
+}
+
+#[test]
+fn f4_a_change_made_again_and_again_is_offered_as_the_setting() {
+    assert_eq!(accepted(|_, cut| cut).habits(), []);
+    let twice = |cut: Cut| Cut {
+        fade: cut.fade * 3 / 2,
+        ..cut
+    };
+    let few = accepted(|i, cut| if i < 4 { twice(cut) } else { cut });
+    assert_eq!(few.habits(), [], "four are no habit");
+    let mut most = accepted(|i, cut| if i < 7 { twice(cut) } else { cut });
+    let share = most.style.joins.fade_share;
+    let [habit] = &most.habits()[..] else {
+        panic!("{:?}", most.habits());
+    };
+    assert_eq!((habit.setting, habit.changed), (Setting::FadeShare, 7));
+    assert!((habit.to - (share * 1.5).min(1.0)).abs() < 0.01);
+    let to = habit.to;
+    most.adopt(Setting::FadeShare).unwrap();
+    assert_eq!((most.style.joins.fade_share, most.habits()), (to, vec![]));
+
+    // Leaving 0.2 s more every time.
+    let roomy = accepted(|_, cut| Cut {
+        cut_in: cut.cut_in - at(0.2),
+        ..cut
+    });
+    let [habit] = &roomy.habits()[..] else {
+        panic!("{:?}", roomy.habits());
+    };
+    assert_eq!(habit.setting, Setting::UmPause);
+    assert!((habit.to - habit.from - 0.2).abs() < 0.01);
+}

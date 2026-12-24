@@ -443,7 +443,11 @@ function finish() {
   const p = project();
   const yes = cuts().filter((c) => c.decision === "accepted");
   const open = cuts().filter((c) => c.decision === "open").length;
-  const shorter = yes.reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0);
+  const gone = p.parts.filter((part) => part.choice === "cut" || part.choice === "outtake");
+  const saved = gone.filter((part) => part.choice === "outtake").length;
+  const shorter =
+    yes.reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0) +
+    gone.reduce((t, part) => t + part.cut_in - part.cut_out, 0);
   const length = shorter >= 60 ? `${(shorter / 60).toFixed(1)} minutes` : `${shorter.toFixed(1)} seconds`;
   const given = state.handoff;
   const to = el("input", { type: "text", id: "to", value: p.suggested, "aria-label": "Write to" });
@@ -473,6 +477,7 @@ function finish() {
       `Written: ${given.cuts} cut${given.cuts === 1 ? "" : "s"} and ${given.markers} marker${given.markers === 1 ? "" : "s"}.`,
     ),
     el("p", { class: "path" }, given.path),
+    given.outtakes ? el("p", { class: "path" }, `Outtakes: ${given.outtakes}`) : "",
     el(
       "div",
       { class: "row" },
@@ -486,14 +491,42 @@ function finish() {
       button("Open another episode", async () => (await change("close")) && show()),
     ),
   ];
+  const HABITS = {
+    fade_share: (more) => [`made the fade ${more ? "longer" : "shorter"}`, "Fade length", ""],
+    max_fade: (more) => [`made the fade ${more ? "longer" : "shorter"}`, "Longest fade", " s"],
+    um_pause: (more) => [`left ${more ? "more" : "less"} time`, "Pause left where an um was", " s"],
+    longest_pause: (more) => [`left ${more ? "more" : "less"} time`, "Shortened pauses", " s"],
+  };
+  const habits = p.habits.map((h) => {
+    const [did, name, unit] = HABITS[h.setting](h.to > h.from);
+    return el(
+      "div",
+      { class: "row habit" },
+      el(
+        "p",
+        {},
+        `You ${did} on ${h.changed} of ${h.accepted} cuts. ` +
+          `${name}: ${h.from.toFixed(2)}${unit} now, ${h.to.toFixed(2)}${unit} would match that.`,
+      ),
+      button("Use it from now on", async () => (await change("adopt", h.setting)) && render(false)),
+    );
+  });
   $("done").replaceChildren(
-    el("h2", {}, `${length[0] === "0" && !yes.length ? "Nothing cut yet" : `${length} shorter`}`),
+    el("h2", {}, `${length[0] === "0" && !yes.length && !gone.length ? "Nothing cut yet" : `${length} shorter`}`),
     el(
       "p",
       {},
       `${yes.length} of ${cuts().length} cuts accepted` +
         (open ? `, and ${open} not answered. Those stay in the recording.` : "."),
     ),
+    p.parts.length
+      ? el(
+          "p",
+          {},
+          `${gone.length} of ${p.parts.length} longer part${p.parts.length === 1 ? "" : "s"} taken out` +
+            (saved ? `, ${saved} saved as ${saved === 1 ? "an outtake" : "outtakes"}.` : "."),
+        )
+      : "",
     ...(given
       ? written()
       : [
@@ -506,6 +539,7 @@ function finish() {
           ),
           el("div", { class: "row" }, to, choose, write),
         ]),
+    ...habits,
     el(
       "ul",
       {},
@@ -597,6 +631,7 @@ const toggle = (name, text) =>
   );
 
 function build() {
+  const parts = project().parts;
   const key = (name, text, hint, act, more) =>
     button("", act, { id: name, ...more }).appendChild(el("span", {}, text, el("small", {}, hint)))
       .parentElement;
@@ -624,6 +659,7 @@ function build() {
       el("p", { id: "clock" }),
       el("p", { id: "where" }),
       el("p", { id: "tally", "aria-live": "polite" }),
+      button(`Longer parts${parts.length ? ` (${parts.length})` : ""}`, () => show("parts"), { id: "longer" }),
       button("Settings", () => {
         stopSound();
         root = null;

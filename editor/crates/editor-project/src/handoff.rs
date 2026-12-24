@@ -1,11 +1,11 @@
 //! Writing the edit out for an audio editor, always as new files (I3).
 
 use crate::{
-    Audio, Input, Project, ProjectError, Result, TrackKind, cut_mark, episode, explain_cut,
-    left_mark,
+    Audio, Choice, Input, Part, PartKind, Project, ProjectError, Result, TrackKind, cut_mark,
+    episode, explain_cut, left_mark,
 };
 use editor_audio::{Placed, Source, Track, copy_with_markers, render};
-use editor_core::{ClipKind, CutList, Decision, Recording, Suggestion};
+use editor_core::{ClipKind, CutList, Decision, Recording, Span, Suggestion};
 use editor_sesx::{Mark, Session, mark_file, write_beside};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
@@ -22,6 +22,8 @@ pub struct Handoff {
     pub shorter: f64,
     /// How many markers it has.
     pub markers: usize,
+    /// The folder with the outtakes, if there are any.
+    pub outtakes: Option<PathBuf>,
 }
 
 /// Where a handoff would go if the person does not say: a new session beside the old one, or a
@@ -56,7 +58,13 @@ pub fn marks(project: &Project, cuts: &CutList) -> Result<Vec<Mark>> {
     let rate = project.rate;
     let seconds = |samples: i64| samples as f64 / f64::from(rate);
     let mut marks = Vec::new();
-    for suggestion in review.suggestions() {
+    for part in project.gone() {
+        if project.style.mark_cuts {
+            let name = explain_part(part, rate);
+            marks.push(cut_mark(part.cut, cuts, rate, None, name));
+        }
+    }
+    for suggestion in review.suggestions().iter().filter(|s| !project.is_moot(s)) {
         let made = suggestion.decision() == Decision::Accepted;
         let own = suggestion.marker().filter(|text| !text.is_empty());
         if !(made && project.style.mark_cuts || suggestion.marker().is_some()) {
@@ -110,19 +118,84 @@ pub fn explain(suggestion: &Suggestion, gap: (f64, f64)) -> String {
 
 /// Writes the accepted cuts out. `to` is the new session, or for loose files the new folder.
 pub fn hand_over(project: &Project, audio: &mut Audio, to: &Path) -> Result<Handoff> {
-    let cuts = project.review()?.cuts()?;
+    let cuts = project.cuts()?;
+    let outtakes = outtakes(project, to)?;
     let marks = marks(project, &cuts)?;
     let count = marks.len();
     match &project.input {
         Input::Session(original) => session(project, audio, original, to, &cuts, marks)?,
         Input::Files(_) => files(project, to, &cuts, &marks)?,
     }
+    if let Some(folder) = &outtakes {
+        write_outtakes(project, audio, folder)?;
+    }
     Ok(Handoff {
         path: to.into(),
+        outtakes,
         cuts: cuts.as_slice().len(),
         shorter: cuts.removed() as f64 / f64::from(project.rate),
         markers: count,
     })
+}
+
+/// What a part's marker says where it was taken out.
+fn explain_part(part: &Part, rate: u32) -> String {
+    let seconds = part.cut.removed() / i64::from(rate);
+    let what = match part.kind {
+        PartKind::Before => "chatter before the show",
+        PartKind::After => "chatter after the show",
+        PartKind::Retake => "an earlier take",
+        PartKind::Talk => "production talk",
+    };
+    format!("Cut {what}, {}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Where the outtakes go, if there are any: a folder in the one with the edited tracks, or beside
+/// the new session.
+fn outtakes(project: &Project, to: &Path) -> Result<Option<PathBuf>> {
+    if !project.gone().any(|p| p.choice == Choice::Outtake) {
+        return Ok(None);
+    }
+    let folder = match &project.input {
+        Input::Files(_) => to.join("Outtakes"),
+        Input::Session(_) => {
+            let name = to.file_stem().unwrap_or_default().to_string_lossy();
+            to.with_file_name(format!("{name} - outtakes"))
+        }
+    };
+    if folder.exists() {
+        return Err(format!("{} already exists", folder.display()).into());
+    }
+    Ok(Some(folder))
+}
+
+fn write_outtakes(project: &Project, audio: &mut Audio, folder: &Path) -> Result<()> {
+    let parts: Vec<&Part> = (project.gone())
+        .filter(|p| p.choice == Choice::Outtake)
+        .collect();
+    let stretches: Vec<Span> = (parts.iter())
+        .map(|p| Span::new(p.cut.cut_out, p.cut.cut_in))
+        .collect();
+    audio.write_stretches(&stretches, folder)?;
+    let mut labels = String::new();
+    let mut at = 0;
+    let seconds = |samples: i64| samples as f64 / f64::from(project.rate);
+    for (part, stretch) in parts.iter().zip(&stretches) {
+        let was = stretch.start / i64::from(project.rate);
+        let (from, to) = (seconds(at), seconds(at + stretch.len()));
+        let title = part.title();
+        writeln!(
+            labels,
+            "{from:.6}\t{to:.6}\t{title}, from {}:{:02}",
+            was / 60,
+            was % 60
+        )
+        .expect("a string takes any text");
+        at += stretch.len() + i64::from(project.rate);
+    }
+    let path = folder.join("Markers (Audacity labels).txt");
+    std::fs::write(&path, labels).map_err(ProjectError::about(path.display()))?;
+    Ok(())
 }
 
 fn session(

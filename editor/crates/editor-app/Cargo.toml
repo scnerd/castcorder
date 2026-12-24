@@ -17,6 +17,9 @@ required-features = ["desktop"]
 
 [features]
 desktop = [
+  "dep:editor-audio",
+  "dep:editor-ui",
+  "dep:editor-words",
   "dep:tauri",
   "dep:tauri-build",
   "dep:tauri-plugin-dialog",
@@ -24,13 +27,13 @@ desktop = [
   "dep:tauri-plugin-single-instance",
 ]
 # Whisper on the GPU: Vulkan (Windows, Linux) or Metal (macOS).
-vulkan = ["editor-ui/vulkan"]
-metal = ["editor-ui/metal"]
+vulkan = ["editor-ui?/vulkan"]
+metal = ["editor-ui?/metal"]
 
 [dependencies]
-editor-audio.workspace = true
-editor-ui.workspace = true
-editor-words.workspace = true
+editor-audio = { workspace = true, optional = true }
+editor-ui = { workspace = true, optional = true }
+editor-words = { workspace = true, optional = true }
 serde_json.workspace = true
 tauri = { version = "2", optional = true }
 tauri-plugin-dialog = { version = "2", optional = true }

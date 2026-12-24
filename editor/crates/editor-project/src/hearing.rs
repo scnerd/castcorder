@@ -1,7 +1,9 @@
 use crate::{Episode, Library, Reel, Result, ShowStyle, TrackKind, samples, sources};
 use editor_audio::Source;
-use editor_core::{Recording, Span};
-use editor_find::{Found, Hearing, Levels, Room, Speaker, Word};
+use editor_core::{Cut, Recording, Span};
+use editor_find::{
+    Found, FoundPart, Hearing, Levels, Phrases, Room, Speaker, Word, find_parts, phrases,
+};
 use editor_words::{Listener, PROMPT};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -136,6 +138,18 @@ pub fn listen(
     })
 }
 
+/// A track's name, as far as a file can have it.
+fn file_name(track: &str) -> String {
+    let plain = |c: char| {
+        if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+            '_'
+        } else {
+            c
+        }
+    };
+    track.chars().map(plain).collect::<String>().trim().into()
+}
+
 fn short(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -242,6 +256,31 @@ impl Audio {
         }
     }
 
+    /// Looks for longer parts that may not belong in the episode, and how each would be cut.
+    pub fn find_parts(&self, style: &ShowStyle, known: &Phrases) -> Vec<(FoundPart, Cut)> {
+        if !style.parts {
+            return Vec::new();
+        }
+        let length = self.episode.length();
+        let found = find_parts(self.room.speakers(), known, length, self.episode.rate);
+        let cut = |part: FoundPart| {
+            let cut = self.take_out(part.said, style);
+            (part, cut)
+        };
+        found.into_iter().map(cut).collect()
+    }
+
+    /// The cut that takes out what is said in `said`.
+    pub fn take_out(&self, said: Span, style: &ShowStyle) -> Cut {
+        self.room
+            .take_out(said, &style.joins, self.episode.length())
+    }
+
+    /// How the episode starts and ends, by the words said between two moments.
+    pub fn phrases(&self, starts: i64, ends: i64) -> Phrases {
+        phrases(self.room.speakers(), starts, ends)
+    }
+
     /// A stretch of one reel, in one channel.
     pub fn play(&mut self, reel: usize, from: f64, to: f64) -> Result<Vec<f32>> {
         let rate = self.episode.rate;
@@ -254,6 +293,49 @@ impl Audio {
         let mut mono = Vec::new();
         read(&mut self.sources, reel, span, &mut mono)?;
         Ok(mono.into_iter().map(|s| s as f32).collect())
+    }
+
+    /// Writes stretches of the episode one after another, a second apart, as one WAV for each track
+    /// that is not music. All are the same length, so they stay together in an audio editor.
+    pub(crate) fn write_stretches(&mut self, stretches: &[Span], folder: &Path) -> Result<()> {
+        let rate = self.episode.rate;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        std::fs::create_dir(folder).map_err(crate::ProjectError::about(folder.display()))?;
+        // Enough that a stretch does not start or end with a click.
+        let ramp = i64::from(rate) / 100;
+        let mut mono = Vec::new();
+        for reel in self
+            .episode
+            .reels
+            .iter()
+            .filter(|r| r.kind != TrackKind::Music)
+        {
+            let path = folder.join(format!("{}.wav", file_name(&reel.name)));
+            let wrong = |e: hound::Error| format!("{}: {e}", path.display());
+            let mut file = hound::WavWriter::create(&path, spec).map_err(wrong)?;
+            for (i, stretch) in stretches.iter().enumerate() {
+                let silence = if i == 0 { 0 } else { rate };
+                for _ in 0..silence {
+                    file.write_sample(0.0_f32).map_err(wrong)?;
+                }
+                for from in (stretch.start..stretch.end).step_by(BLOCK as usize) {
+                    let span = Span::new(from, (from + BLOCK).min(stretch.end));
+                    read(&mut self.sources, reel, span, &mut mono)?;
+                    for (at, sample) in (from..).zip(&mono) {
+                        let edge = (at - stretch.start).min(stretch.end - 1 - at);
+                        let gain = (edge as f64 / ramp as f64).min(1.0);
+                        file.write_sample((sample * gain) as f32).map_err(wrong)?;
+                    }
+                }
+            }
+            file.finalize().map_err(wrong)?;
+        }
+        Ok(())
     }
 
     /// How loud each reel is over the whole episode, 0 to 1 in `steps` steps, or `None` for music.

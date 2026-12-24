@@ -27,6 +27,7 @@ tasks:
       - npm install --no-audit --no-fund --prefix crates/editor-ui/page-test
       - npx --prefix crates/editor-ui/page-test playwright install chromium
       - node crates/editor-ui/page-test/pass.mjs
+      - node crates/editor-ui/page-test/parts.mjs
 
   check:
     desc: Everything that must pass before editor work is done

@@ -1,8 +1,8 @@
 use crate::read;
 use editor_core::{Cut, Decision, Review, Span, SuggestionId};
 use editor_project::{
-    Audio, Input, Library, LooseFile, Preferences, Project, ProjectTrack, Result, ShowStyle, Stage,
-    episode, guess_kind, handoff, listen, samples,
+    Audio, Choice, Input, Library, LooseFile, Part, PartKind, Preferences, Project, ProjectTrack,
+    Result, Setting, ShowStyle, Stage, episode, guess_kind, handoff, listen, samples,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -95,6 +95,21 @@ struct Play {
     to: f64,
 }
 
+/// Where a part starts and ends, in seconds.
+#[derive(Deserialize)]
+struct PartEdges {
+    part: Which,
+    from: f64,
+    to: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Which {
+    There(u64),
+    New(PartKind),
+}
+
 impl Studio {
     /// Keeps everything in `folder`, and listens with the Whisper model at `model`.
     pub fn open(folder: &Path, model: Option<PathBuf>) -> Result<Self> {
@@ -151,6 +166,12 @@ impl Studio {
                 let note: Note = read(input)?;
                 self.change(|p| Ok(p.review_mut()?.mark(note.id, note.marker)?))
             }
+            "choose" => {
+                let (id, choice): (u64, Choice) = read(input)?;
+                self.change(|p| p.choose(id, choice))
+            }
+            "part" => self.part(read(input)?),
+            "adopt" => self.adopt(read(input)?),
             "undo" => self.undo(),
             "around" => self.around(read(input)?),
             "overview" => self.overview(read(input)?),
@@ -310,6 +331,7 @@ impl Studio {
         if let (true, Some(audio)) = (same, audio.as_ref()) {
             let before = project.clone();
             project.propose(audio.find(&project.style), audio.episode().length())?;
+            project.propose_parts(audio.find_parts(&project.style, &show.phrases));
             self.library().keep_project(project)?;
             desk.past.push(before);
             desk.handoff = None;
@@ -376,6 +398,8 @@ impl Studio {
         let now = desk.project.as_mut().ok_or("nothing is open")?;
         if find {
             now.propose(heard.find(&now.style), heard.episode().length())?;
+            let show = self.library().show(&now.show)?;
+            now.propose_parts(heard.find_parts(&now.style, &show.phrases));
             self.library().keep_project(now)?;
         }
         *lock(&self.0.audio) = Some(heard);
@@ -398,6 +422,42 @@ impl Studio {
         }
         drop(desk);
         self.state()
+    }
+
+    /// Moves a part's edges to what the person pointed at, or makes one where nothing was found.
+    fn part(&self, edges: PartEdges) -> Result<Value> {
+        let project = self.desk().project.clone().ok_or("nothing is open")?;
+        let said = Span::new(
+            samples(edges.from, project.rate),
+            samples(edges.to, project.rate),
+        );
+        if said.is_empty() {
+            return Err("a part has to end after it starts".into());
+        }
+        let cut = {
+            let audio = lock(&self.0.audio);
+            let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
+            audio.take_out(said, &project.style)
+        };
+        self.change(|p| match edges.part {
+            Which::There(id) => p.move_part(id, said, cut),
+            Which::New(kind) => p.point_out(kind, said, cut),
+        })
+    }
+
+    /// Makes a habit the show's setting, for this episode and the next.
+    fn adopt(&self, setting: Setting) -> Result<Value> {
+        let handoff = self.desk().handoff.clone();
+        let mut state = self.change(|project| {
+            project.adopt(setting)?;
+            let mut show = self.library().show(&project.show)?;
+            show.style = project.style.clone();
+            self.library().keep_show(&show)
+        })?;
+        // What was written is still what these cuts make.
+        self.desk().handoff.clone_from(&handoff);
+        state["handoff"] = json!(handoff);
+        Ok(state)
     }
 
     fn undo(&self) -> Result<Value> {
@@ -452,12 +512,13 @@ impl Studio {
     fn hand_over(&self, to: PathBuf) -> Result<Value> {
         let project = self.desk().project.clone().ok_or("nothing is open")?;
         // Whoever holds both locks takes the desk first, so this one lets go before it does.
+        let mut show = self.library().show(&project.show)?;
         let done = {
             let mut audio = lock(&self.0.audio);
             let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+            project.teach_phrases(&mut show, |from, to| audio.phrases(from, to));
             handoff::hand_over(&project, audio, &to)?
         };
-        let mut show = self.library().show(&project.show)?;
         project.teach(&mut show);
         self.library().keep_show(&show)?;
         let mut desk = self.desk();
@@ -511,8 +572,27 @@ fn describe(project: &Project) -> Result<Value> {
         "suggested": handoff::suggested(project),
         "length": review.map(|r| r.length() as f64 / f64::from(project.rate)),
         "cuts": cuts,
+        "parts": project.parts().iter().map(|p| describe_part(p, project.rate)).collect::<Vec<_>>(),
         "offer": project.offer(),
+        "habits": project.habits(),
     }))
+}
+
+/// How a part looks to the page.
+fn describe_part(part: &Part, rate: u32) -> Value {
+    let seconds = |samples: i64| samples as f64 / f64::from(rate);
+    json!({
+        "id": part.id,
+        "kind": part.kind,
+        "title": part.title(),
+        "said": [seconds(part.said.start), seconds(part.said.end)],
+        "cut_out": seconds(part.cut.cut_out),
+        "cut_in": seconds(part.cut.cut_in),
+        "fade": seconds(part.cut.fade),
+        "why": part.why,
+        "confidence": part.confidence,
+        "choice": part.choice,
+    })
 }
 
 fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
@@ -526,25 +606,29 @@ fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
     };
     let taste = project.taste();
     let answers = project.answers();
-    let described = review.suggestions().iter().map(|s| {
-        let p = s.proposal();
-        let answer = answers.iter().find(|a| a.id == s.id());
-        let score = answer.map_or_else(|| taste.score(p), |a| a.score);
-        Ok(json!({
-            "id": s.id(),
-            "cut": edges(s.cut()),
-            "was": edges(p.cut),
-            "kind": p.kind,
-            "who": p.speaker,
-            "also": p.also,
-            "gap": [seconds(p.gap.start), seconds(p.gap.end)],
-            "takes_sound": p.takes_sound,
-            "unsure": p.is_unsure(),
-            "score": score,
-            "decision": s.decision(),
-            "unheard": answer.is_some_and(|a| a.unheard),
-            "marker": s.marker(),
-        }))
-    });
+    let described = review
+        .suggestions()
+        .iter()
+        .filter(|s| !project.is_moot(s))
+        .map(|s| {
+            let p = s.proposal();
+            let answer = answers.iter().find(|a| a.id == s.id());
+            let score = answer.map_or_else(|| taste.score(p), |a| a.score);
+            Ok(json!({
+                "id": s.id(),
+                "cut": edges(s.cut()),
+                "was": edges(p.cut),
+                "kind": p.kind,
+                "who": p.speaker,
+                "also": p.also,
+                "gap": [seconds(p.gap.start), seconds(p.gap.end)],
+                "takes_sound": p.takes_sound,
+                "unsure": p.is_unsure(),
+                "score": score,
+                "decision": s.decision(),
+                "unheard": answer.is_some_and(|a| a.unheard),
+                "marker": s.marker(),
+            }))
+        });
     described.collect()
 }

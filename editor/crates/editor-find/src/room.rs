@@ -1,6 +1,6 @@
 use crate::heard::Heard;
 use crate::{Hearing, Speaker};
-use editor_core::Span;
+use editor_core::{Cut, JoinStyle, Span};
 
 /// Everyone in the episode, listened to together.
 pub struct Room {
@@ -50,6 +50,42 @@ impl Room {
         (self.heard.iter())
             .map(|h| sorted(h.breaths.clone()))
             .collect()
+    }
+
+    /// The cut that takes out what is said in `said`, from an episode of `length`. Its edges lie in
+    /// the pauses around it, and leave `style.pause` between them at most. What nobody speaks
+    /// before or after goes to the very end.
+    pub fn take_out(&self, said: Span, style: &JoinStyle, length: i64) -> Cut {
+        let samples = |seconds: f64| (seconds * f64::from(self.rate)).round() as i64;
+        // Word times are loose, so the pause that is meant may lie a little to the side.
+        let near = samples(0.6);
+        let pause = |at: i64| {
+            let away = |gap: &Span| (gap.start - at).max(at - gap.end).max(0);
+            let best = self.gaps().min_by_key(|gap| (away(gap), -gap.len()));
+            best.filter(|gap| away(gap) <= near)
+                .unwrap_or(Span::new(at, at))
+        };
+        let first = self.content.first().map_or(0, |c| c.start);
+        let last = self.content.last().map_or(length, |c| c.end);
+        let half = samples(style.pause / 2.0);
+        let from_start = said.start <= first + near;
+        let to_end = said.end >= last - near;
+        let (before, after) = (pause(said.start), pause(said.end));
+        let lead = half.min(before.len() / 2);
+        let tail = half.min(after.len() / 2);
+        let cut_out = if from_start { 0 } else { before.start + lead };
+        let cut_in = if to_end { length } else { after.end - tail };
+        let fade = if from_start || to_end {
+            0
+        } else {
+            let room = 2 * lead.min(tail);
+            ((room as f64 * style.fade_share) as i64).min(samples(style.max_fade))
+        };
+        Cut {
+            cut_out,
+            cut_in: cut_in.max(cut_out + 1),
+            fade,
+        }
     }
 
     /// Every stretch between two things said, whoever says them (Q2).

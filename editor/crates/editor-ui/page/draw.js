@@ -165,10 +165,12 @@ export function drawBefore(cv, view) {
   for (const { y, h, track } of L.rows) {
     const [body, bh] = [y + HEAD, h - HEAD];
     clip(g, track, -8, w + 8, y, h, track.name);
+    let said = -Infinity; // one breath can come in pieces
     for (const [who, a, b] of view.breaths) {
-      if (who !== track.index || b < view.from || a > view.to) continue;
+      if (who !== track.index || b < view.from || a > view.to || x(a) < said) continue;
       font(g, 13);
       g.fillStyle = colours.soft;
+      said = Math.max(3, x(a)) + g.measureText("breath ").width;
       g.fillText("breath", Math.max(3, x(a)), y + h - 7);
     }
     const data = view.take(track.index, view.from, view.to);
