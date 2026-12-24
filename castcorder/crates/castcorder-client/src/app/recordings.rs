@@ -158,6 +158,55 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
     }
 }
 
+/// How often [`FromEarlierCalls`] asks while the panel is open.
+const EARLIER_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The host machine's Recordings panel: what earlier calls still owe, so the
+/// host can ask someone who is right there. Nothing on any other device.
+#[component]
+pub(super) fn FromEarlierCalls(ui: Ui) -> impl IntoView {
+    let rows: RwSignal<Vec<super::home::Earlier>> = RwSignal::new(Vec::new());
+    let ask = move || {
+        let Some(c) = ui.call_ref.get_untracked() else {
+            return;
+        };
+        if ui.panel.get_untracked() != Panel::Recordings {
+            return;
+        }
+        spawn_local(async move {
+            match super::home::owed_from_earlier(&c.room, &c.call).await {
+                Ok(now) => {
+                    if rows.with_untracked(|r| *r != now) {
+                        rows.set(now);
+                    }
+                }
+                Err(e) => warn!(error = %e, "what earlier calls owe is not known"),
+            }
+        });
+    };
+    if super::home::is_local_page() {
+        Effect::new(move |_| {
+            ui.panel.track();
+            ui.call_ref.track();
+            ask();
+        });
+        if let Ok(handle) = set_interval_with_handle(ask, EARLIER_EVERY) {
+            on_cleanup(move || handle.clear());
+        }
+    }
+    view! {
+        <Show when=move || rows.with(|r| !r.is_empty())>
+            <h3>"Still to arrive from earlier calls"</h3>
+            <p class="small muted">"Each arrives by itself while Castcorder, or the call page in the same browser as before, is open on that person's device."</p>
+            <ul id="earlier-calls" class="list small">
+                <For each=move || rows.get() key=|r| r.clone() let:r>
+                    <li data-state=r.key>{format!("{}: {}", r.what, r.label)}</li>
+                </For>
+            </ul>
+        </Show>
+    }
+}
+
 /// "Take 3 saved" once a take stops (cast-n56.8): while its tracks are on
 /// their way it says so, then it says saved and goes after a few seconds.
 /// Producers follow every track of the take; anyone else, their own.

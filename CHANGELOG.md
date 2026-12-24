@@ -10,6 +10,9 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- During a call, the host's Recordings panel also lists what earlier calls still owe, in any room, so
+  the host can ask someone who is right there.
+
 - After a call, the host's "You left" page has "Open recordings folder".
 
 - The name you type to join your own first call is kept as your name; the home page no longer asks
@@ -179,6 +182,9 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- A long recording on a slow computer starts on its way to the host 15 seconds after the take, as
+  meant. It waited until its smaller copy was completely made, which can take minutes.
 
 - A backup microphone is lined up with the rest of the take. In Chrome and in the app it was placed
   too early by as long as the call page had been open before the backup was added, which moved every

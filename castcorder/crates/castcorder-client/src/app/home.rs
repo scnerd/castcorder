@@ -337,6 +337,50 @@ pub(super) fn call_name(started_ms: Option<u64>, id: &str) -> String {
         .map_or_else(|| id.to_string(), when)
 }
 
+/// One recording of an earlier call the host still waits for, as the call
+/// view lists it ([`owed_from_earlier`]).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct Earlier {
+    /// The call, take and person.
+    pub(super) what: String,
+    /// Where it stands, in words.
+    pub(super) label: String,
+    /// The same, machine-readable (`data-state`).
+    pub(super) key: &'static str,
+}
+
+/// What this host still waits for from every call but `call` of `room` (ids
+/// are dates: two rooms' calls of a day share one), in any room
+/// (cast-avuu): the call view otherwise shows its own call only, just when the
+/// person who owes last week's recording may be in it. Host machine only.
+pub(super) async fn owed_from_earlier(room: &str, call: &str) -> Result<Vec<Earlier>, String> {
+    let text = home_request("GET", "/rooms", None).await?;
+    let data: HomeData = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    for r in &data.rooms {
+        let earlier = |t: &&HomeIncoming| r.name != room || t.call != call;
+        for t in r.incoming.iter().filter(earlier) {
+            let started = r.calls.iter().find(|c| c.id == t.call);
+            rows.push(Earlier {
+                what: format!(
+                    "{}, {}, take {}: {}",
+                    if r.title.is_empty() {
+                        &r.name
+                    } else {
+                        &r.title
+                    },
+                    call_name(started.map(|c| c.started_ms), &t.call),
+                    t.take,
+                    t.participant
+                ),
+                label: crate::incoming::label(&t.state, t.percent, !t.file.is_empty(), t.copy),
+                key: crate::incoming::key(&t.state),
+            });
+        }
+    }
+    Ok(rows)
+}
+
 /// The link guests open for a room: through the rendezvous when there is
 /// one, else the LAN link (with `?room=` but for the default room).
 fn room_link(r: &HomeRoom, lan: &[String]) -> String {

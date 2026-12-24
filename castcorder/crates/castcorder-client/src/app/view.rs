@@ -1161,6 +1161,7 @@ fn Call(ui: Ui) -> impl IntoView {
                             <Show when=producer>
                                 <recordings::Recordings ui=ui/>
                             </Show>
+                            <recordings::FromEarlierCalls ui=ui/>
                             // Every page's own tracks, the host machine's too: they
                             // reach the host from this page's outbox like anyone's.
                             <recordings::YourRecordings ui=ui/>

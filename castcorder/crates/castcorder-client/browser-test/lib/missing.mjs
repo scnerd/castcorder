@@ -49,6 +49,21 @@ export async function missingChecks() {
   check(/^\w{3}, \w{3} \d+, \d\d:\d\d - take 1 - Gus$/.test(await row.first().locator('.incoming-who').innerText()), 'by day and time: ' + await row.first().locator('.incoming-who').innerText());
   check((await card.locator('.incoming-ask').innerText()).startsWith('Ask Gus to open'), 'and says what to do');
 
+  // In another call the host sees what this one still owes (cast-avuu), and
+  // only the host's machine is told.
+  await fetch(HTTP + '/rooms', { method: 'POST', headers: { 'X-Castcorder-Native': '1' }, body: JSON.stringify({ name: 'missing-next' }) });
+  await P.goto(HTTP + '/?room=missing-next');
+  await P.click('#join');
+  await P.click('#open-recordings');
+  const owed = P.locator('#earlier-calls li');
+  await owed.first().waitFor({ timeout: 40000 });
+  const line = await owed.first().innerText();
+  check((await owed.count()) === 1 && /take 1: Gus: nothing sent yet/.test(line), 'the next call lists what the last one owes: ' + line);
+  await P.click('#leave');
+  await P.waitForSelector('#left-home', { state: 'visible', timeout: 10000 });
+  await P.click('#left-home');
+  await card.waitFor({ timeout: 15000 });
+
   // Gus opens the link again and does not join: it arrives by itself.
   const back = await guest.newPage();
   await back.goto(base + '/#' + frag);
