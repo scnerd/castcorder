@@ -181,6 +181,7 @@ moves them under the new version (docs/release.md).
 
 - A browser guest's recordings are safer until the host has them: the browser is asked not to clear
   them when its disk runs low.
+
 - A recording that arrived after Castcorder had been restarted, before anybody opened the call again,
   was saved but never lined up with the others, and the "STILL ARRIVING" note kept naming that
   person. It is lined up as it arrives, and takes this happened to are put right at the next start.
