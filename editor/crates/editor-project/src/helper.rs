@@ -201,9 +201,9 @@ fn understand(
             "before" => PartKind::Before,
             "after" => PartKind::After,
             "retake" => PartKind::Retake,
-            "talk" => PartKind::Talk,
             "outtake" => PartKind::Outtake,
-            _ => return None,
+            // Models have their own names for it, and this is all they are asked for.
+            _ => PartKind::Talk,
         };
         let end = lines[p.first..=p.last].iter().map(|l| l.at.end).max()?;
         Some(FoundPart {
@@ -405,7 +405,7 @@ mod tests {
         let answer = r#"Sure! ```json
             {"parts": [{"first": 3, "last": 4, "kind": "talk", "why": "the microphone"},
                        {"first": 9, "last": 99, "kind": "talk"},
-                       {"first": 5, "last": 5, "kind": "weather"}]} ```"#;
+                       {"first": 5, "last": 5, "kind": "meta", "sure": 20}]} ```"#;
         let found = understand(answer, &lines, &(0..20)).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(

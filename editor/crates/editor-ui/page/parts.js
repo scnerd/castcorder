@@ -274,7 +274,7 @@ function helper() {
     el(
       "p",
       { class: "soft" },
-      "Sends the words, not the sound, to the model you name here. It starts out as Ollama on this computer, so the words stay here. Any server with an OpenAI-style API works.",
+      "Sends the words, not the sound, to the model you name here. It starts out as Ollama on this computer, so the words stay here. Any server with an OpenAI-style API works. Small models are often wrong, so expect to keep most of what it finds.",
     ),
     el(
       "form",
