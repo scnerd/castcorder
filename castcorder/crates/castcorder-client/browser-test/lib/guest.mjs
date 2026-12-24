@@ -83,6 +83,6 @@ export async function openGuest(name, extraArgs, base, setup, display = name, qu
   // `base` may end in `#lan.<secret>` (see withLan): the fragment goes last.
   const [origin, frag] = base.split('#');
   await page.goto(origin + '/?name=' + encodeURIComponent(display) + query + (frag && !query.includes('#') ? '#' + frag : ''));
-  await page.waitForSelector('#join');
+  await page.waitForSelector('#join', { state: 'attached' });
   return page;
 }

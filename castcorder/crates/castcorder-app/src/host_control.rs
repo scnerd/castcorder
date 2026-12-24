@@ -321,6 +321,15 @@ impl HostControl {
             .join_native(input)
     }
 
+    /// [`HostControl::join_native`] under a display name.
+    pub fn join_native_as(&self, input: NativeInput, name: &str) -> Result<(), String> {
+        let running = self.running.lock().map_err(|_| "host lock poisoned")?;
+        running
+            .as_ref()
+            .ok_or("the host is not running")?
+            .join_native_as(input, name)
+    }
+
     /// Leave the call with the native input: the take recording now gets its
     /// microphone files finished, and the input is closed when this returns.
     /// False if it was not in the call.

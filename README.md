@@ -75,8 +75,8 @@ Installers for Windows, macOS and Linux are attached to each release on the
 
 The app checks for updates by itself and offers "Restart to update" (never during a call).
 
-> The first release (v0.1.0) is not published yet; the badge and links above start working when
-> it is. What it will contain is under [Unreleased](CHANGELOG.md).
+On Linux the app opens calls in your web browser, because the system's own web component (WebKitGTK)
+comes without calling support. The app keeps hosting, recording and saving as on the others.
 
 ## How it works
 

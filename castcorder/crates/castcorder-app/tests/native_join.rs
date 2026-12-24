@@ -202,6 +202,55 @@ fn the_host_joins_and_leaves_natively_at_runtime_and_records_bit_exact() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The person at the host joins under the name typed in the lobby: their tile
+/// says it, and the track's files and manifest carry it, as a guest's do.
+/// Without a name they are `host`.
+#[test]
+fn the_host_joins_natively_under_the_name_they_typed() {
+    let root = scratch("native-name");
+    let format = AudioFormat {
+        sample_rate: 48_000,
+        channels: 1,
+        sample_format: SampleFormat::I24,
+    };
+    let (_, pcm) = contract::drain(Generator::new(format, 480, Some(48_000)));
+    let source = root.join("source.wav");
+    std::fs::write(&source, encode_wav(format, &pcm)).unwrap();
+    let control = HostControl::new(config(&root));
+    let http = control.start().unwrap().http_addr;
+    let native = "X-Castcorder-Native: 1\r\n";
+
+    // The page's request (no such input: it joins and keeps trying to open it).
+    let body = r#"{"device":"no such input","name":"  Ann   Lee "}"#;
+    let (code, answer) = request_body(http, "/native/join", native, body);
+    assert_eq!(code, 200, "{answer}");
+    let (_, rooms) = request(http, "GET", "/rooms", native);
+    assert!(rooms.contains("\"Ann Lee\""), "{rooms}");
+    assert!(control.leave_native().unwrap());
+
+    take(http, "start");
+    control
+        .join_native_as(NativeInput::File(source.clone()), "Ann Lee")
+        .unwrap();
+    let dir = control.recordings_folder().join("take01");
+    let who = castcorder_core::names::file_slug("Ann Lee", 32, "host");
+    let wav = dir.join(format!("take01_{who}_mic.wav"));
+    wait_for_track(&wav, pcm.len() as u64);
+    assert!(control.leave_native().unwrap());
+    take(http, "stop");
+
+    // A blank name is no name.
+    take(http, "start");
+    control
+        .join_native_as(NativeInput::File(source.clone()), "  ")
+        .unwrap();
+    let dir = control.recordings_folder().join("take02");
+    wait_for_track(&dir.join("take02_host_mic.wav"), pcm.len() as u64);
+    assert!(control.leave_native().unwrap());
+    take(http, "stop");
+    control.stop();
+}
+
 /// A backup microphone beside the native one (cast-q8v): a second input,
 /// recorder only, gets a track of its own in the take (source `mic-2`, as a
 /// browser guest's backup), byte for byte, with its timing file and manifest
