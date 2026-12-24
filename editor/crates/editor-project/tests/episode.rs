@@ -234,10 +234,8 @@ fn a_show_remembers_what_an_episode_taught() {
     assert!(show.taste.carried_over().score(&proposal) < first);
 }
 
-#[test]
-fn a_session_becomes_a_cut_copy() {
-    let desk = Desk::new();
-    desk.speaker("ann.wav", ANN);
+/// Writes a session that plays `ann.wav`, and gives its path and text.
+fn session(desk: &Desk) -> (PathBuf, String) {
     // Ann's file is on a track that plays it in two clips, a second later than it was recorded.
     let clip = |id: i32, from: f64, to: f64| {
         format!(
@@ -263,6 +261,14 @@ fn a_session_becomes_a_cut_copy() {
     );
     let path = desk.path("show.sesx");
     std::fs::write(&path, &text).unwrap();
+    (path, text)
+}
+
+#[test]
+fn a_session_becomes_a_cut_copy() {
+    let desk = Desk::new();
+    desk.speaker("ann.wav", ANN);
+    let (path, text) = session(&desk);
     let (mut project, mut audio) = desk.open(Input::Session(path.clone()));
     assert_eq!(
         project.tracks.len(),
@@ -374,4 +380,70 @@ fn f4_a_change_made_again_and_again_is_offered_as_the_setting() {
     };
     assert_eq!(habit.setting, Setting::UmPause);
     assert!((habit.to - habit.from - 0.2).abs() < 0.01);
+}
+
+/// Where each clip of a session is and what it plays, in seconds.
+fn clips(session: &Path) -> Vec<[f64; 3]> {
+    let text = std::fs::read_to_string(session).unwrap();
+    let clips = text.split("<audioClip").skip(1);
+    let number = |clip: &str, name: &str| {
+        let from = clip.split_once(&format!(" {name}=\"")).unwrap().1;
+        let samples: f64 = from.split('"').next().unwrap().parse().unwrap();
+        samples / f64::from(RATE)
+    };
+    let names = ["startPoint", "endPoint", "sourceInPoint"];
+    clips.map(|c| names.map(|n| number(c, n))).collect()
+}
+
+#[test]
+fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
+    let desk = Desk::new();
+    desk.speaker("ann.wav", ANN);
+    let (path, _) = session(&desk);
+    let (mut project, mut audio) = desk.open(Input::Session(path));
+    project.style.soften_edges = false;
+    let all = ids(&project);
+    project.answer(&all, Decision::Accepted, true).unwrap();
+    let small = project.cuts().unwrap().as_slice().len();
+
+    // The show runs from "yes" to "then".
+    let length = audio.episode().length();
+    let ends = [
+        (PartKind::Before, Span::new(at(2.0), at(4.0))),
+        (PartKind::After, Span::new(at(16.6), at(18.0))),
+    ];
+    for (kind, said) in ends {
+        let cut = audio.take_out(said, &project.style);
+        project.point_out(kind, said, cut).unwrap();
+    }
+    let parts: Vec<_> = project.parts().iter().map(|p| (p.id, p.cut)).collect();
+    assert_eq!((parts[0].1.cut_out, parts[1].1.cut_in), (0, length));
+    assert_eq!(project.cuts().unwrap().as_slice().len(), small, "still in");
+    project.choose(parts[0].0, Choice::Cut).unwrap();
+    project.choose(parts[1].0, Choice::Outtake).unwrap();
+    let cuts = project.cuts().unwrap();
+    assert!(cuts.as_slice().len() < small + 2, "the first um went along");
+
+    let to = desk.path("short.sesx");
+    let done = handoff::hand_over(&project, &mut audio, &to).unwrap();
+    let kept = (length - cuts.removed()) as f64 / f64::from(RATE);
+    let clips = clips(&to);
+    assert!(clips[0][0].abs() < 0.001, "{clips:?}");
+    let start = parts[0].1.cut_in as f64 / f64::from(RATE);
+    assert!((clips[0][2] - (start - 1.0)).abs() < 0.001, "{clips:?}");
+    let end = clips.iter().map(|c| c[1]).fold(0.0, f64::max);
+    assert!((end - kept).abs() < 0.001, "{end} {kept}");
+    let outtakes = done.outtakes.unwrap();
+    assert_eq!(outtakes, desk.path("short - outtakes"));
+    let outtake = hound::WavReader::open(outtakes.join("Ann.wav")).unwrap();
+    assert_eq!(i64::from(outtake.duration()), parts[1].1.removed());
+
+    // The show knows its own words next time.
+    let mut show = Show::default();
+    project.teach_phrases(&mut show, |from, to| audio.phrases(from, to));
+    assert_eq!(show.phrases.opening[0], "yes");
+    // Taking a part back brings its small cuts back.
+    project.choose(parts[0].0, Choice::Keep).unwrap();
+    project.choose(parts[1].0, Choice::Open).unwrap();
+    assert_eq!(project.cuts().unwrap().as_slice().len(), small);
 }
