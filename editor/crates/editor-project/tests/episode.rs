@@ -290,6 +290,16 @@ fn a_session_becomes_a_cut_copy() {
     assert!(cut.contains(r#"relativePath="ann - show - tightened.wav""#));
     assert!(desk.path("ann - show - tightened.wav").exists());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    // Nowhere but beside the session, and a refusal leaves nothing behind.
+    let elsewhere = desk.path("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    assert!(handoff::hand_over(&project, &mut audio, &elsewhere.join("a.sesx")).is_err());
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    // Audition lists only names that end in .sesx.
+    let done = handoff::hand_over(&project, &mut audio, &desk.path("v1.2")).unwrap();
+    assert_eq!(done.path, desk.path("v1.2.sesx"));
+    assert!(done.path.exists());
 }
 
 #[test]

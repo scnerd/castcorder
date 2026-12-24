@@ -252,6 +252,15 @@ impl Session {
 
 /// Writes text from [`Session::cut`] as a new session beside the original. Never overwrites (I3).
 pub fn write_beside(original: &Path, new: &Path, text: &str) -> Result<(), SesxError> {
+    beside(original, new)?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(new)?;
+    file.write_all(text.as_bytes())?;
+    Ok(())
+}
+
+/// Whether a new session may go there: only in the folder of the original, so that it finds the
+/// same audio.
+pub fn beside(original: &Path, new: &Path) -> Result<(), SesxError> {
     let folder = |path: &Path| {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
         parent.unwrap_or(Path::new(".")).canonicalize()
@@ -259,8 +268,6 @@ pub fn write_beside(original: &Path, new: &Path, text: &str) -> Result<(), SesxE
     if folder(original)? != folder(new)? {
         return Err(SesxError::OtherFolder);
     }
-    let mut file = OpenOptions::new().write(true).create_new(true).open(new)?;
-    file.write_all(text.as_bytes())?;
     Ok(())
 }
 

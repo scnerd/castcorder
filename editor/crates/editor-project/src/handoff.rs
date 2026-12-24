@@ -6,7 +6,7 @@ use crate::{
 };
 use editor_audio::{Placed, Source, Track, copy_with_markers, render};
 use editor_core::{ClipKind, CutList, Decision, Recording, Span, Suggestion};
-use editor_sesx::{Mark, Session, mark_file, write_beside};
+use editor_sesx::{Mark, Session, beside, mark_file, write_beside};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -117,7 +117,17 @@ pub fn explain(suggestion: &Suggestion, gap: (f64, f64)) -> String {
 }
 
 /// Writes the accepted cuts out. `to` is the new session, or for loose files the new folder.
+/// A session's name gets its `.sesx` if that was left out, or Audition would not list it.
 pub fn hand_over(project: &Project, audio: &mut Audio, to: &Path) -> Result<Handoff> {
+    let mut to = to.to_owned();
+    if let Input::Session(original) = &project.input {
+        if !(to.extension()).is_some_and(|e| e.eq_ignore_ascii_case("sesx")) {
+            to.as_mut_os_string().push(".sesx");
+        }
+        // Before anything is copied there.
+        beside(original, &to)?;
+    }
+    let to = to.as_path();
     let cuts = project.cuts()?;
     let outtakes = outtakes(project, to)?;
     let marks = marks(project, &cuts)?;

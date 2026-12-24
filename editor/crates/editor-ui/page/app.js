@@ -365,11 +365,19 @@ function wait(after) {
       ),
     ),
   );
+  let [of, since, from] = ["", 0, 0]; // the stage on screen, and when and where it was first seen
   const look = async () => {
     const job = await attempt(() => ask("job"));
     if (!stage.isConnected) return;
     if (job?.running) {
-      stage.textContent = `${job.stage}, ${Math.round(job.done * 100)}%`;
+      if (job.stage !== of) [of, since, from] = [job.stage, Date.now(), job.done];
+      const took = (Date.now() - since) / 1000;
+      const left = (took / (job.done - from)) * (1 - job.done);
+      // Early guesses are wild, and the last seconds need none.
+      const guess = took > 10 && left > 20 && Number.isFinite(left);
+      stage.textContent =
+        `${job.stage}, ${Math.round(job.done * 100)}%` +
+        (guess ? `, about ${left < 90 ? "a minute" : `${Math.round(left / 60)} minutes`} left` : "");
       bar.value = job.done;
     } else if (job) {
       if (await change("state")) show(after);

@@ -207,7 +207,9 @@ impl Project {
                 })
                 .map(|s| (s.id(), taste.score(s.proposal())))
                 .collect();
-            offer(kind, &heard, &open)
+            let unheard = self.answers();
+            let unheard = unheard.iter().filter(|a| a.unheard && is(a.id)).count();
+            offer(kind, &heard, unheard, &open)
         };
         [Kind::Um, Kind::Pause]
             .into_iter()

@@ -103,8 +103,8 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **F3** How many are proposed depends on strictness, per speaker and episode, which the person's
   answers adjust during the pass. A decided cut is never changed by this (see D4). A show's next
   episode starts from what the last one taught, held a little less firmly. After enough equal
-  answers in a row above or below a score, the app offers to give the same answer to the other cuts
-  of that kind. It never does so by itself, and nothing is learned from cuts nobody heard.
+  answers in a row above or below a score, the app offers to give the same answer to other cuts of
+  that kind, the clearest first and no more than five for each answer. It never does so by itself, and nothing is learned from cuts nobody heard.
 
 - **F4** A change made to most accepted cuts, always the same way, is offered as the setting that
   would have made it.

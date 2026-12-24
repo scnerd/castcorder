@@ -17,7 +17,14 @@ pub enum Stage {
     /// Unpacking the recordings.
     Opening,
     /// Whisper is writing down a file.
-    Listening(String),
+    Listening {
+        /// Its name.
+        file: String,
+        /// Which one it is, counted from 1.
+        number: usize,
+        /// How many there are to write down.
+        of: usize,
+    },
     /// Reading how loud every track is.
     Measuring(String),
 }
@@ -70,21 +77,30 @@ pub fn listen(
     let prompt = style.prompt.as_deref().unwrap_or(PROMPT);
     let mut listener = None;
     let mut words = HashMap::new();
-    for file in speech {
-        let name = short(&file);
-        let known = library.words(&file, prompt)?;
+    let known: Vec<_> = (speech.iter())
+        .map(|file| library.words(file, prompt))
+        .collect::<Result<_>>()?;
+    let of = known.iter().filter(|k| k.is_none()).count();
+    let mut number = 0;
+    for (file, known) in speech.into_iter().zip(known) {
         let heard = match known {
             Some(words) => words,
             None => {
                 let model = model.ok_or("this build has no Whisper model to listen with")?;
-                progress(Stage::Listening(name.clone()), 0.0);
+                number += 1;
+                let stage = Stage::Listening {
+                    file: short(&file),
+                    number,
+                    of,
+                };
+                progress(stage.clone(), 0.0);
                 let listener = match &mut listener {
                     Some(listener) => listener,
                     none => none.insert(Listener::load(model)?),
                 };
                 let source = sources.get_mut(&file).expect("every speech file is open");
                 let words = listener.words(source, prompt, |done| {
-                    progress(Stage::Listening(name.clone()), done);
+                    progress(stage.clone(), done);
                 })?;
                 library.keep_words(&file, prompt, &words)?;
                 words

@@ -404,7 +404,10 @@ impl Studio {
                 if job.number == number {
                     job.stage = match stage {
                         Stage::Opening => "Opening the recordings".into(),
-                        Stage::Listening(file) => format!("Listening to {file}"),
+                        Stage::Listening { file, of: 1, .. } => format!("Listening to {file}"),
+                        Stage::Listening { file, number, of } => {
+                            format!("Listening to {file} ({number} of {of})")
+                        }
                         Stage::Measuring(track) => format!("Measuring {track}"),
                     };
                     job.done = done;

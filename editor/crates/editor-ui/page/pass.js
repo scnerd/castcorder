@@ -288,8 +288,8 @@ function said(c) {
     box.append(el("mark", {}, `${seconds} s pause`), " ");
   };
   for (const [track, text, a, b] of piece.words) {
-    const inside = a < c.was.cut_in && b > c.was.cut_out && (a + b) / 2 > c.was.cut_out;
     const middle = (a + b) / 2;
+    const inside = middle > c.was.cut_out && middle < c.was.cut_in;
     if (kind(c) === "pause" && middle > c.gap[1]) mark();
     if (track !== last) box.append(el("b", {}, `${project().tracks[track].name}: `));
     last = track;
@@ -343,7 +343,7 @@ function offer() {
       "p",
       {},
       `You ${o.decision} all ${o.answers} ${o.kind}s you heard scoring ${score} or ${accept ? "more" : "less"}. ` +
-        `${n} still to come score${n === 1 ? "s" : ""} that ${accept ? "high" : "low"} too.`,
+        `The ${n === 1 ? "" : `${n} `}clearest still to come score${n === 1 ? "s" : ""} that ${accept ? "high" : "low"} too.`,
     ),
     button(
       `${accept ? "Accept" : "Reject"} ${them} unheard`,

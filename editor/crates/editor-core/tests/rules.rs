@@ -616,23 +616,30 @@ fn f3_an_offer_goes_only_as_far_as_the_answers() {
     };
     let yes = [(0.9, true), (0.8, true), (0.85, true), (0.92, true)];
     assert_eq!(
-        offer(Kind::Um, &heard(&yes), &open),
+        offer(Kind::Um, &heard(&yes), 0, &open),
         None,
         "four are too few"
     );
     let more = [&yes[..], &[(0.8, true)]].concat();
-    let made = offer(Kind::Um, &heard(&more), &open).unwrap();
+    let made = offer(Kind::Um, &heard(&more), 0, &open).unwrap();
     assert_eq!(
         (made.decision, made.ids, made.answers),
         (Decision::Accepted, vec![ids[0]], 5)
     );
     // One rejection above the rest ends it.
     let no = [&more[..], &[(0.93, false)]].concat();
-    assert_eq!(offer(Kind::Um, &heard(&no), &open), None);
+    assert_eq!(offer(Kind::Um, &heard(&no), 0, &open), None);
     let low = [(0.3, false); 5];
-    let made = offer(Kind::Um, &heard(&low), &open).unwrap();
+    let made = offer(Kind::Um, &heard(&low), 0, &open).unwrap();
     assert_eq!(
         (made.decision, made.ids),
         (Decision::Rejected, vec![ids[2]])
     );
+    // Five answers stand for the 25 clearest of many, not for all of them.
+    let many: Vec<_> = (0..60)
+        .map(|i| (ids[0], 0.9 + f64::from(i) / 1000.0))
+        .collect();
+    let made = offer(Kind::Um, &heard(&more), 0, &many).unwrap();
+    assert_eq!((made.ids.len(), made.score), (25, 0.8));
+    assert_eq!(offer(Kind::Um, &heard(&more), 25, &many), None, "used up");
 }

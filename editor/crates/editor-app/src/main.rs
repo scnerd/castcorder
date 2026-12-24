@@ -17,6 +17,9 @@ use tauri_plugin_opener::OpenerExt;
 /// The page's address. Windows and Android web views want a web address for it, which Tauri makes.
 const SCHEME: &str = "editor";
 const WINDOW: &str = "main";
+/// What wry gives WebView2 when nothing else is asked for.
+const WRY_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+    --autoplay-policy=no-user-gesture-required";
 
 /// Where the installers put the model: the app's resources, which Linux and macOS keep apart from
 /// the program. A build that was not installed finds it beside itself.
@@ -164,12 +167,19 @@ fn main() {
             };
             app.manage(Studio::open(&folder, model(&folders(handle)))?);
             let page = format!("{SCHEME}://localhost/").parse()?;
-            tauri::WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::CustomProtocol(page))
-                .title("Podcast Editor")
-                .inner_size(1280.0, 860.0)
-                .min_inner_size(640.0, 560.0)
-                .visible(!smoke)
-                .build()?;
+            let window =
+                tauri::WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::CustomProtocol(page))
+                    .title("Podcast Editor")
+                    .inner_size(1280.0, 860.0)
+                    .min_inner_size(640.0, 560.0)
+                    .visible(!smoke);
+            // WebView2 reads this itself, but not once wry has set arguments of its own. It is
+            // how a script drives the installed app. Other systems take no such arguments.
+            let window = match std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS") {
+                Ok(more) => window.additional_browser_args(&format!("{WRY_ARGUMENTS} {more}")),
+                Err(_) => window,
+            };
+            window.build()?;
             if smoke {
                 std::thread::spawn(|| {
                     std::thread::sleep(Duration::from_secs(60));
