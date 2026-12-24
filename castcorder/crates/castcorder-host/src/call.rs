@@ -24,6 +24,7 @@ use castcorder_protocol::{
 };
 use std::path::PathBuf;
 
+mod catchup;
 mod link;
 mod marks;
 mod offer;
@@ -1493,6 +1494,7 @@ impl<C: Clock + Clone> Call<C> {
             self.call_epoch.clone(),
         ));
         self.convert = Some(spawn_converter());
+        self.catch_up();
         self
     }
 
@@ -1557,6 +1559,7 @@ impl<C: Clock + Clone> Call<C> {
             let ready = library.entries(take).map(|e| castcorder_align::usable(&e));
             match (ready, library.take_dir(take)) {
                 (Ok(true), Ok(dir)) => {
+                    catchup::owe(dir);
                     if tx.send((take, dir.clone(), Some(epoch), keep_wav)).is_err() {
                         warn!(take = take.0, "align thread gone; take not aligned");
                     }
@@ -1685,10 +1688,10 @@ impl<C: Clock + Clone> Call<C> {
                 }
             }
         }
-        if libs.open.is_none() {
-            return;
-        }
-        for (id, p) in &mut self.pullers {
+        // With no call open there is nothing to pull into it, but what arrived
+        // for other calls is still aligned below.
+        let live = libs.open.is_some();
+        for (id, p) in self.pullers.iter_mut().filter(|_| live) {
             p.set_video_allowed(video_allowed(&self.paths, *id));
             if let Err(e) = p.poll(&mut libs, recording) {
                 warn!(guest = id.0, error = %e, "outbox sync failed on disk");
@@ -1742,6 +1745,7 @@ impl<C: Clock + Clone> Call<C> {
         match (ready, library.take_dir(take)) {
             (Ok(true), Ok(dir)) => {
                 info!(call = %key, take = take.0, "aligning a take of another call");
+                catchup::owe(dir);
                 if tx.send((take, dir.clone(), None, keep_wav)).is_err() {
                     warn!(take = take.0, "align thread gone; take not aligned");
                 }
