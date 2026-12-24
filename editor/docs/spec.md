@@ -113,11 +113,13 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **L1** Chatter before and after the show is told apart by how a show opens and closes: by common
   phrases, and by how its own earlier episodes did.
-- **L2** A sentence that is started again with the same words soon after is an earlier take.
+- **L2** What is said again soon after in the same words is an earlier take, if most of it comes
+  again. Sentences that only start alike are not, nor is a whole one followed by less of itself.
 - **L3** Talk about the recording is found by what people say about it, from pause to pause, and
   never with much confidence.
 - **L4** Each longer part stays in until the person says otherwise. It can be cut, or cut and saved
-  as an outtake. Its edges are moved by picking a word. The person can also say where the show starts
+  as an outtake. Its edges are moved by picking a word. It is faded like any other cut, never shorter
+  than the style's shortest fade even where there is no pause. The person can also say where the show starts
   and ends.
 - **L5** Small cuts inside a part that goes no longer count and are not asked about. They come back
   with the part.

@@ -109,6 +109,27 @@ fn l2_a_sentence_that_is_started_again_is_a_retake() {
 }
 
 #[test]
+fn l2_sentences_that_only_start_alike_are_no_retake() {
+    let ann = speaker(
+        "ann",
+        &[
+            (5.0, "We don't get to pick the flour."),
+            (8.0, "We don't get to skip the salt either."),
+            // The same words, with a story between them.
+            (
+                20.0,
+                "This is how it works: you feed it every day and wait a week.",
+            ),
+            (26.0, "This is how it works in a cold kitchen."),
+            // A whole sentence, and then less of it.
+            (50.0, "I would never put sugar in the starter."),
+            (54.0, "I would never put. Well."),
+        ],
+    );
+    assert_eq!(find(&[ann], &Phrases::default(), 70), []);
+}
+
+#[test]
 fn l3_talk_about_the_recording_is_found_between_two_pauses() {
     let ann = speaker(
         "ann",

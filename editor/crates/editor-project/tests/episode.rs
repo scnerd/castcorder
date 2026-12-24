@@ -433,6 +433,8 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     project.choose(parts[1].0, Choice::Outtake).unwrap();
     let cuts = project.cuts().unwrap();
     assert!(cuts.as_slice().len() < small + 2, "the first um went along");
+    let (all, answered) = project.progress();
+    assert!(all == answered && all < small, "it needs no answer now");
 
     let to = desk.path("short.sesx");
     let done = handoff::hand_over(&project, &mut audio, &to).unwrap();

@@ -454,6 +454,20 @@ fn q3_a_cut_that_may_take_out_a_word_is_not_sure_of_itself() {
 }
 
 #[test]
+fn l4_a_part_with_no_pause_around_it_is_still_faded() {
+    // Four words with hardly a gap between them, and the middle two go.
+    let ann = [
+        ("one", 2.0, 3.0),
+        ("two", 3.02, 4.0),
+        ("three", 4.0, 5.0),
+        ("four", 5.02, 6.0),
+    ];
+    let room = listen(&[speaker("Ann", 1.0, 10.0, &ann)]);
+    let cut = room.take_out(Span::new(at(3.02), at(5.0)), &STYLE, at(10.0));
+    assert!(cut.fade >= at(STYLE.min_fade), "{cut:?}");
+}
+
+#[test]
 fn q1_ums_too_close_for_a_cut_each_go_together() {
     // One long pause with an um from each, and breaths that leave no room for two cuts.
     let ann = [

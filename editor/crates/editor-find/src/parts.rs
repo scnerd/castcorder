@@ -109,6 +109,8 @@ struct Token {
     who: usize,
     /// Whether something may start here: after a pause of theirs or the end of a sentence.
     starts: bool,
+    /// Whether a sentence ends with it.
+    ends: bool,
     /// How long they were quiet before it.
     pause: i64,
 }
@@ -130,14 +132,16 @@ fn tokens(speakers: &[Speaker], rate: u32) -> Vec<Token> {
             }
             let pause = last.map_or(i64::MAX, |(end, _)| word.at.start - end);
             let ended = last.is_none_or(|(_, ended)| ended);
+            let ends = word.text.trim_end().ends_with(['.', '?', '!']);
             all.push(Token {
                 text,
                 at: word.at,
                 who,
                 starts: ended || pause > i64::from(rate) / 4,
+                ends,
                 pause,
             });
-            last = Some((word.at.end, word.text.trim_end().ends_with(['.', '?', '!'])));
+            last = Some((word.at.end, ends));
         }
     }
     all.sort_by_key(|t| t.at.start);
@@ -294,7 +298,27 @@ fn after(tokens: &[Token], known: &Phrases, length: i64, rate: u32) -> Option<Fo
     })
 }
 
-/// A sentence that is started again soon after with the same words.
+/// How much of what `own` says from `i` to `j` is said again from `j` on, or nothing if that is no
+/// better a take of it.
+///
+/// Two sentences that only start alike are a way of speaking, and stay. So does a whole sentence
+/// that is followed by less of itself.
+fn said_again(own: &[&Token], i: usize, j: usize) -> Option<f32> {
+    // One that was finished needs a reason to be said again, so more of it has to be.
+    let enough = if own[j - 1].ends { 0.8 } else { 0.6 };
+    let first: Vec<String> = own[i..j].iter().map(|t| t.text.clone()).collect();
+    let second = &own[j..own.len().min(j + first.len() * 3 / 2 + 4)];
+    if own[j - 1].ends {
+        let whole = second.iter().position(|t| t.ends);
+        if whole.is_some_and(|last| last + 1 < first.len()) {
+            return None;
+        }
+    }
+    let second: Vec<&str> = second.iter().map(|t| t.text.as_str()).collect();
+    Some(familiar(&first, &second)).filter(|cover| *cover >= enough)
+}
+
+/// Something that is said again right after, in the same words.
 fn retakes(speakers: usize, tokens: &[Token], rate: u32) -> Vec<FoundPart> {
     const SAME: usize = 4;
     let mut found = Vec::new();
@@ -311,16 +335,17 @@ fn retakes(speakers: usize, tokens: &[Token], rate: u32) -> Vec<FoundPart> {
                 };
                 (later.filter(|j| own[*j].starts).map(|j| (same(j), j)))
                     .filter(|(same, _)| *same >= SAME)
-                    .max_by_key(|(same, j)| (*same, usize::MAX - j))
+                    .filter_map(|(same, j)| Some((same, j, said_again(&own, i, j)?)))
+                    .max_by_key(|(same, j, _)| (*same, usize::MAX - j))
             });
-            let Some((same, j)) = again.flatten() else {
+            let Some((same, j, cover)) = again.flatten() else {
                 i += 1;
                 continue;
             };
             let said = Span::new(own[i].at.start, own[j - 1].at.end);
             let others = tokens.iter().filter(|t| t.who != who);
             let others = others.filter(|t| t.at.overlaps(said)).count();
-            let mut confidence = 0.45 + 0.07 * (same - SAME) as f32;
+            let mut confidence = 0.2 + 0.35 * cover + 0.05 * (same - SAME) as f32;
             if own[j].pause > i64::from(rate) / 2 {
                 confidence += 0.15;
             }

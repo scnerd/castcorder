@@ -217,9 +217,10 @@ impl Project {
             .max_by_key(|o| o.ids.len())
     }
 
-    /// How many cuts are proposed, and how many are answered.
+    /// How many cuts are proposed, and how many are answered. One in a part that goes needs none.
     pub fn progress(&self) -> (usize, usize) {
         let all = self.review.as_ref().map_or(&[][..], Review::suggestions);
+        let all: Vec<_> = all.iter().filter(|s| !self.is_moot(s)).collect();
         let answered = all.iter().filter(|s| s.decision() != Decision::Open);
         (all.len(), answered.count())
     }

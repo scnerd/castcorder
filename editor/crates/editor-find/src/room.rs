@@ -54,7 +54,8 @@ impl Room {
 
     /// The cut that takes out what is said in `said`, from an episode of `length`. Its edges lie in
     /// the pauses around it, and leave `style.pause` between them at most. What nobody speaks
-    /// before or after goes to the very end.
+    /// before or after goes to the very end. Its fade is never shorter than `style.min_fade`, even
+    /// where there is no pause: the end of a word may be faded, and a hard join would click.
     pub fn take_out(&self, said: Span, style: &JoinStyle, length: i64) -> Cut {
         let samples = |seconds: f64| (seconds * f64::from(self.rate)).round() as i64;
         // Word times are loose, so the pause that is meant may lie a little to the side.
@@ -79,7 +80,11 @@ impl Room {
             0
         } else {
             let room = 2 * lead.min(tail);
-            ((room as f64 * style.fade_share) as i64).min(samples(style.max_fade))
+            let fade = (room as f64 * style.fade_share) as i64;
+            fade.max(samples(style.min_fade))
+                .min(samples(style.max_fade))
+                .min(cut_in - cut_out)
+                .max(0)
         };
         Cut {
             cut_out,

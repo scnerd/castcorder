@@ -370,11 +370,13 @@ function wait(after) {
     const job = await attempt(() => ask("job"));
     if (!stage.isConnected) return;
     if (job?.running) {
-      if (job.stage !== of) [of, since, from] = [job.stage, Date.now(), job.done];
+      // Loading the model comes before the first progress and is no measure of the rest.
+      if (job.stage !== of || !from) [of, since, from] = [job.stage, Date.now(), job.done];
       const took = (Date.now() - since) / 1000;
       const left = (took / (job.done - from)) * (1 - job.done);
       // Early guesses are wild, and the last seconds need none.
-      const guess = took > 10 && left > 20 && Number.isFinite(left);
+      const known = job.done - from > 0.1 || (took > 60 && job.done > from);
+      const guess = took > 5 && known && left > 20;
       stage.textContent =
         `${job.stage}, ${Math.round(job.done * 100)}%` +
         (guess ? `, about ${left < 90 ? "a minute" : `${Math.round(left / 60)} minutes`} left` : "");
