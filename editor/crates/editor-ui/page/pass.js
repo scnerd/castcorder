@@ -211,7 +211,8 @@ function tune(style) {
     if (!root) return;
     const now = cur();
     tuner.say(now && now.decision !== "open" ? `You ${now.decision} this cut, so it stays as it is.` : "");
-    if (was && !now) {
+    // Unless the person went elsewhere meanwhile.
+    if (was && !now && at === was.id) {
       const far = (c) => Math.abs(c.cut.cut_out - was.cut.cut_out);
       at = [...cuts()].sort((a, b) => far(a) - far(b))[0]?.id ?? null;
       if (at !== null) tuner.say("The cut you were at is not proposed any more. This is the nearest one.");
