@@ -1,12 +1,13 @@
 use crate::read;
-use editor_core::{Cut, Decision, Kind, Review, Span, SuggestionId};
+use editor_core::{Cut, Decision, Kind, Recording, Review, Span, SuggestionId};
 use editor_project::{
     Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Progress,
-    Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, episode, follow, guess_kind,
-    handoff, listen, samples,
+    Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, TrackKind, episode, follow,
+    guess_kind, handoff, listen, samples,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -28,6 +29,8 @@ struct Shared {
     job: Mutex<Job>,
     /// Never held together with the desk or the audio.
     follow: Mutex<Follow>,
+    /// Held while a recording is measured, so that none is measured twice. Taken before the others.
+    measuring: Mutex<()>,
 }
 
 /// The cut copy that follows every answer, and the work on it.
@@ -175,6 +178,7 @@ impl Studio {
             audio: Mutex::default(),
             job: Mutex::default(),
             follow: Mutex::default(),
+            measuring: Mutex::default(),
         })))
     }
 
@@ -531,6 +535,9 @@ impl Studio {
             self.library().keep_project(now)?;
         }
         *lock(&self.0.audio) = Some(heard);
+        let now = now.clone();
+        drop(desk);
+        self.measure_ahead(now, number);
         Ok(())
     }
 
@@ -802,24 +809,65 @@ impl Studio {
         });
     }
 
+    /// What the ends of clips need to know of a recording. That takes seconds to find out, and
+    /// playing a cut must not wait for it.
+    fn measure(&self, project: &Project, file: &Path) -> Result<Recording> {
+        let _one = lock(&self.0.measuring);
+        let known = lock(&self.0.audio).as_ref().and_then(|a| a.measured(file));
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let heard = handoff::recording(file, &project.style.hearing)?;
+        // Another episode may be open by now, or this one be heard in another way.
+        let desk = self.desk();
+        let same =
+            |now: &Project| now.id == project.id && now.style.hearing == project.style.hearing;
+        if desk.project.as_ref().is_some_and(same)
+            && let Some(audio) = lock(&self.0.audio).as_mut()
+        {
+            audio.keep_measured(file, heard.clone());
+        }
+        Ok(heard)
+    }
+
+    /// Measures a session's recordings once it is open, so that its first cut copy is there as
+    /// quickly as the later ones.
+    fn measure_ahead(&self, project: Project, number: u64) {
+        if !matches!(project.input, Input::Session(_))
+            || !project.style.soften_edges
+            || !self.library().preferences().follow
+        {
+            return;
+        }
+        let studio = self.clone();
+        std::thread::spawn(move || {
+            let Some(files) = lock(&studio.0.audio).as_ref().map(|audio| {
+                let sliced = audio.episode().reels.iter();
+                let sliced = sliced.filter(|reel| reel.kind != TrackKind::Music);
+                let files = sliced
+                    .flat_map(|reel| &reel.clips)
+                    .map(|(_, file)| file.clone());
+                files.collect::<BTreeSet<_>>()
+            }) else {
+                return;
+            };
+            for file in files {
+                let mine = lock(&studio.0.job).number == number;
+                // What goes wrong here is said once the copy is written.
+                if !mine || studio.measure(&project, &file).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
     fn write_copy(&self, project: &Project) -> Result<Option<PathBuf>> {
         let another = std::mem::take(&mut lock(&self.0.follow).another);
         let mut copy = self.library().copy(&project.id)?.filter(|_| !another);
         if copy.is_none() && !project.is_started() {
             return Ok(None);
         }
-        let written = follow(project, &mut copy, |file| {
-            // Measuring a file takes seconds, and playing a cut must not wait for that.
-            let known = lock(&self.0.audio).as_ref().and_then(|a| a.measured(file));
-            if let Some(known) = known {
-                return Ok(known);
-            }
-            let heard = handoff::recording(file, &project.style.hearing)?;
-            if let Some(audio) = lock(&self.0.audio).as_mut() {
-                audio.keep_measured(file, heard.clone());
-            }
-            Ok(heard)
-        });
+        let written = follow(project, &mut copy, |file| self.measure(project, file));
         // Also after an error: what was written until then is known to be ours.
         self.library().keep_copy(&project.id, copy.as_ref())?;
         let left = written?;

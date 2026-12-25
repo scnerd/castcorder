@@ -101,7 +101,8 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **I6** A session's cut copy follows every answer, written a moment after it and never half. FLACs
   are copied for it once, and then only their marker files change; markers on other clips go on the
-  session. A copy that anyone else has changed is never written to again: another one goes on. This
+  session. The recordings are measured for it once the episode is open, not at the first answer. A
+  copy that anyone else has changed is never written to again: another one goes on. This
   can be turned off.
 
 - **I5** Markers can also go into the audio, so that they follow their clip through later edits. A
