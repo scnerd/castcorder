@@ -1,0 +1,54 @@
+// The editor fits its window, however large that is: nothing is out of sight without a sign of it.
+//
+// node fit.mjs [SCREENSHOT_FOLDER]
+import assert from "node:assert/strict";
+import { open } from "./app.mjs";
+
+const say = (who) =>
+  Array.from({ length: 20 }, (_, i) => {
+    const at = 1 + i * 6 + who * 1.3 + (who === 2 ? (i % 4) / 3 : 0);
+    return [i % 3 === who ? "um" : `word${who}${i}`, at, at + 0.7];
+  });
+const { page, ok, shot, until, run } = await open("Bread 17", 130, { Ann: say(0), Ben: say(1), Cat: say(2) });
+
+await run(async () => {
+  await page.click("#tab-cuts");
+  await page.waitForSelector("#wave");
+  // How much of each does not fit: the page, the tracks and the words beside them.
+  const over = () =>
+    page.evaluate(() => {
+      const past = (node) => node.scrollHeight - node.clientHeight;
+      const all = ["bench", "stage", "side"].map((id) => past(document.getElementById(id)));
+      return Math.max(past(document.documentElement), ...all);
+    });
+  // The two lanes together, and the room there is for them.
+  const lanes = () =>
+    page.evaluate(() => {
+      const high = (id) => document.getElementById(id).clientHeight;
+      return [high("l1") + high("l2"), high("stage")];
+    });
+  for (const settings of [false, true]) {
+    if ((await page.locator("#tune").isVisible()) !== settings) await page.click("#settings");
+    for (const [width, height] of [[1000, 680], [1280, 720], [1280, 860], [1600, 1000], [2560, 1300]]) {
+      const size = `${width} x ${height}${settings ? " with settings" : ""}`;
+      await page.setViewportSize({ width, height });
+      await until(async () => (await over()) <= 0, `everything to fit ${size}`);
+      await until(async () => {
+        const [used, room] = await lanes();
+        return used > room - 24;
+      }, `the tracks to fill ${size}`);
+      for (const id of ["#acc", "#scores .plot:not([hidden]) input", "#res", "#tab-write"])
+        await page.locator(id).first().click({ trial: true });
+      await shot(`fit-${width}x${height}${settings ? "-settings" : ""}`);
+    }
+  }
+  ok("the cuts fit windows of every size, and use all of them");
+
+  // The settings are longer than most windows, and show it.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.locator("#tune.more").waitFor();
+  await page.locator("#tune").evaluate((node) => (node.scrollTop = node.scrollHeight));
+  await page.locator("#tune:not(.more)").waitFor();
+  await page.getByText("How cuts are played").click({ trial: true });
+  ok("a panel that goes on below its edge fades out there");
+});

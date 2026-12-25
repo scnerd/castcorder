@@ -62,6 +62,7 @@ export function go(name, id, autoplay = false) {
     tab = name;
     $("foot").replaceChildren();
     VIEWS[tab].start($("bench"), $("foot"));
+    $("bench").scrollTop = 0;
     scrollTo(0, 0);
   }
   return update(autoplay);
@@ -191,12 +192,20 @@ addEventListener("keydown", (e) => {
   undo();
 });
 
+// What is below the edge of a panel fades out, so that it is seen that there is more.
+function fade() {
+  for (const node of [$("bench"), tuner.node])
+    node?.classList.toggle("more", node.scrollHeight - node.scrollTop - node.clientHeight > 24);
+}
+
 export function redraw() {
   if (!root) return;
   whole();
   VIEWS[tab].redraw();
+  fade();
 }
 const size = new ResizeObserver(redraw);
+const inside = new MutationObserver(() => root && fade());
 
 export async function start(app, wanted) {
   // Longer parts are suggested first, as the small cuts in one need no answer once it is gone.
@@ -208,6 +217,7 @@ export async function start(app, wanted) {
     tune: pass.tune,
     rest: pass.rest,
     find: pass.find,
+    more: pass.listening(),
     episode: () => {
       stop();
       episode();
@@ -220,6 +230,11 @@ export async function start(app, wanted) {
   go(tab);
   size.observe(app);
   size.observe($("bench"));
+  for (const node of [$("bench"), tuner.node]) {
+    node.addEventListener("scroll", fade);
+    node.addEventListener("toggle", fade, true);
+    inside.observe(node, { childList: true, subtree: true });
+  }
   peaks = (await attempt(() => ask("overview", { steps: 1600 }))) || [];
   whole();
 }
@@ -227,6 +242,7 @@ export async function start(app, wanted) {
 export function stop() {
   if (root) VIEWS[tab].stop();
   size.disconnect();
+  inside.disconnect();
   root = null;
 }
 

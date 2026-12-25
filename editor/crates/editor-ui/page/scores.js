@@ -123,7 +123,7 @@ function plot(kind, place, pick) {
     if (trusted) {
       const { heard, rejected, wrong } = trusted;
       hint.append(
-        `Suggested: ${percent(trusted.score)}. You accepted ${rejected ? `${heard - rejected} of` : "all"} ${heard} you heard above it, so with 95% confidence at most ${(wrong * 100).toFixed(1)}% there are wrong. `,
+        `Suggested: ${percent(trusted.score)}. You accepted ${rejected ? `${heard - rejected} of` : "all"} ${heard} you heard above it, so with 95% confidence at most ${(wrong * 100).toFixed(1)}% are wrong. `,
       );
       if (at !== trusted.score)
         hint.append(button("Put the line there", () => line(kind, trusted.score), { class: "link" }));
@@ -141,7 +141,7 @@ function plot(kind, place, pick) {
 }
 
 // The panel. `place()` is the cut on screen, `pick(id)` goes to one, `through(state)` goes through
-// all of a state, `walking()` says which state that is, `fold(open)` hears if it is folded and
+// all of a state, `walking()` says which state that is, `fold(open)` folds it or not, and
 // `strict(share)` which share of wrong ones a suggested line may let in.
 export function panel({ place, pick, through, walking, fold, strict }) {
   const plots = Object.keys(KINDS).map((kind) => plot(kind, place, pick));
@@ -156,17 +156,21 @@ export function panel({ place, pick, through, walking, fold, strict }) {
       el("option", { value: share, selected: state.preferences.wrong === share }, `${share * 100}%`),
     ),
   );
+  const plotted = el("div", { class: "plots" }, ...plots.map((p) => p.node));
+  const unfold = button("Scores", () => fold(!state.preferences.scores), { class: "fold" });
   const node = el(
-    "details",
-    { id: "scores", class: "panel", open: state.preferences.scores },
-    el("summary", {}, "Scores and automatic cuts"),
-    el("div", { class: "plots" }, ...plots.map((p) => p.node)),
-    el("div", { class: "row" }, el("div", { class: "row", role: "group", "aria-label": "Go through" }, ...legend), el("label", { class: "row" }, "Suggest a line with at most", wrong, "wrong"), crossing),
+    "section",
+    { id: "scores", class: "panel", "aria-label": "Scores and automatic cuts" },
+    el(
+      "div",
+      { class: "row" },
+      unfold,
+      el("div", { class: "row", role: "group", "aria-label": "Go through" }, ...legend),
+      el("label", { class: "row strict" }, "Suggest a line with at most", wrong, "wrong"),
+    ),
+    crossing,
+    plotted,
   );
-  node.addEventListener("toggle", () => {
-    if (node.open !== state.preferences.scores) fold(node.open);
-    draw();
-  });
   // A click leaves the keys to the cuts, as elsewhere.
   node.addEventListener("click", (e) => e.detail && e.target.closest("button")?.blur());
   const draw = () => plots.forEach((p) => p.draw());
@@ -175,6 +179,8 @@ export function panel({ place, pick, through, walking, fold, strict }) {
     draw,
     sync() {
       node.hidden = !all().length;
+      plotted.hidden = !state.preferences.scores;
+      unfold.setAttribute("aria-expanded", String(state.preferences.scores));
       plots.forEach((p) => p.sync());
       Object.keys(STATES).forEach((is, i) => {
         legend[i].disabled = !all().some((c) => stateOf(c) === is);

@@ -16,6 +16,8 @@ let playing = null; // {which, source, begun, from, map}
 let turn = 0; // counts plays, so an old one cannot go on
 const pieces = new Map(); // what is loaded around each cut
 
+// Where the page is as high as the window, and never scrolls. As in app.css.
+const FIT = "(min-width: 1000px) and (min-height: 600px)";
 const $ = (id) => root?.querySelector(`#${id}`) || foot?.querySelector(`#${id}`);
 const project = () => state.project;
 const likes = () => state.preferences;
@@ -267,6 +269,7 @@ function picture() {
       .filter((t) => t.name === c.who || c.also.includes(t.name))
       .map((t) => t.index),
     tape: likes().tape,
+    room: matchMedia(FIT).matches ? $("stage").clientHeight - 6 : 0,
     cut,
     gap: c.gap,
     left: c.gap[1] - c.gap[0] - Math.max(0, gone),
@@ -614,31 +617,34 @@ function build() {
     ),
     el("section", { id: "done", class: "panel", hidden: true }),
     scores.node,
-    el(
-      "details",
-      { id: "likes", class: "panel" },
-      el("summary", {}, "How cuts are played"),
-      el(
-        "div",
-        {},
-        choice("around", "Seconds around each cut", [1, 1.5, 2, 3].map((n) => [n, `${n} s`])),
-        choice("order", "Order", [
-          ["episode", "Episode order"],
-          ["sure", "Highest score first"],
-          ["unsure", "Least sure first"],
-        ]),
-        choice("theme", "Colours", [
-          ["system", "As the system"],
-          ["dark", "Dark"],
-          ["light", "Light"],
-        ]),
-        toggle("play_before", "Play it before the cut too"),
-        toggle("play_after_drag", "Play again after I drag"),
-        toggle("tape", "Tape measure"),
-      ),
-    ),
   );
 }
+
+// How cuts are played, which goes with the settings.
+export const listening = () =>
+  el(
+    "details",
+    { id: "likes" },
+    el("summary", {}, "How cuts are played"),
+    el(
+      "div",
+      {},
+      choice("around", "Seconds around each cut", [1, 1.5, 2, 3].map((n) => [n, `${n} s`])),
+      choice("order", "Order", [
+        ["episode", "Episode order"],
+        ["sure", "Highest score first"],
+        ["unsure", "Least sure first"],
+      ]),
+      choice("theme", "Colours", [
+        ["system", "As the system"],
+        ["dark", "Dark"],
+        ["light", "Light"],
+      ]),
+      toggle("play_before", "Play it before the cut too"),
+      toggle("play_after_drag", "Play again after I drag"),
+      toggle("tape", "Tape measure"),
+    ),
+  );
 
 // What stays at the bottom of the window.
 function controls() {
@@ -742,6 +748,8 @@ addEventListener("keydown", (e) => {
 
 // ---- the tab
 
+const size = new ResizeObserver(redraw);
+
 export function start(bench, bottom) {
   scores = panel({
     place,
@@ -759,9 +767,11 @@ export function start(bench, bottom) {
   bench.replaceChildren(root);
   foot.replaceChildren(...controls());
   pull();
+  size.observe($("stage"));
 }
 
 export function stop() {
+  size.disconnect();
   quiet();
   drag = null;
   root = null;

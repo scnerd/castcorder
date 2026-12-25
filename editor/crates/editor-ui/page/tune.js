@@ -77,8 +77,9 @@ function impact({ cuts, left, parts }) {
 }
 
 // The panel. `tune(style)` is called while a slider moves, `rest()` when it is let go, `find(kind)`
-// to show a cut of that kind, and `episode()` to change the episode's name and tracks.
-export function panel(state, { tune, rest, find, episode }) {
+// to show a cut of that kind, `episode()` to change the episode's name and tracks,
+// and `more` is shown below the rest.
+export function panel(state, { tune, rest, find, episode, more }) {
   let style = structuredClone(state.project.style);
   const session = state.project.session;
   const opened = impact(state.project);
@@ -180,6 +181,7 @@ export function panel(state, { tune, rest, find, episode }) {
     texts.all,
     note,
     ...GROUPS.map(group),
+    more,
     el(
       "p",
       { class: "soft" },
@@ -214,7 +216,7 @@ export function panel(state, { tune, rest, find, episode }) {
     // Unfolds what only matters when the edit is written.
     written() {
       node.querySelectorAll("details").forEach((d) => (d.open = ["Clip edges", "Markers"].includes(d.dataset.group)));
-      node.scrollIntoView({ block: "nearest" });
+      node.querySelector('[data-group="Markers"]').scrollIntoView({ block: "nearest" });
     },
   };
 }

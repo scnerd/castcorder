@@ -32,6 +32,8 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **D8** Longer parts, cuts and writing the edit are tabs of one view, open in any order. Every answer
   can be changed on any of them, before and after the edit is written, and undo shows what it took
   back.
+- **D9** The editor fits its window. The tracks take whatever room is left, and a list that goes on
+  below its edge shows that it does.
 
 ### Cuts and time
 

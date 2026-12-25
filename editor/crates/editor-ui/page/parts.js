@@ -446,7 +446,9 @@ export async function render() {
   if (shown === made()) return;
   shown = made();
   const mine = ++drawn;
-  const top = scrollY;
+  // Whichever of the two scrolls, see app.css.
+  const box = root.parentElement;
+  const [top, inner] = [scrollY, box.scrollTop];
   const cards = await Promise.all(parts().map(card));
   if (!root || mine !== drawn) return;
   root.replaceChildren(
@@ -467,6 +469,7 @@ export async function render() {
     helper(),
   );
   scrollTo(0, top);
+  box.scrollTop = inner;
   labels();
   picture(null);
 }

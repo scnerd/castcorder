@@ -167,11 +167,27 @@ fn main() {
             };
             app.manage(Studio::open(&folder, model(&folders(handle)))?);
             let page = format!("{SCHEME}://localhost/").parse()?;
+            // Most of the screen, since the tracks take whatever room there is.
+            let (width, height) = match app.primary_monitor()? {
+                Some(screen) => {
+                    let area = screen
+                        .work_area()
+                        .size
+                        .to_logical::<f64>(screen.scale_factor());
+                    (
+                        (area.width * 0.9).min(1800.0),
+                        (area.height * 0.9).min(1200.0),
+                    )
+                }
+                None => (1280.0, 860.0),
+            };
             let window =
                 tauri::WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::CustomProtocol(page))
                     .title("Podcast Editor")
-                    .inner_size(1280.0, 860.0)
-                    .min_inner_size(640.0, 560.0)
+                    .inner_size(width, height)
+                    // Down to this everything in the editor fits without scrolling.
+                    .min_inner_size(1000.0_f64.min(width), 680.0_f64.min(height))
+                    .center()
                     .visible(!smoke);
             // WebView2 reads this itself, but not once wry has set arguments of its own. It is
             // how a script drives the installed app. Other systems take no such arguments.

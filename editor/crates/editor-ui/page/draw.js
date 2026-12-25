@@ -1,6 +1,7 @@
 // Pictures of the tracks: clips as a multitrack editor shows them, with the cut on top.
 
-const HEAD = 20; // height of a clip's title bar
+const HEAD = 20; // height of a clip's title bar, and in a low row
+const LOW = 13;
 
 const probe = document.createElement("i");
 probe.hidden = true;
@@ -55,17 +56,30 @@ function shape(g, data, x0, x1, mid, half, colour) {
   }
 }
 
-// Where things sit in a lane: ruler, tape, then a row for each track.
+// Whether the window is so low that everything around the tracks has to be smaller.
+const short = () => innerHeight < 820;
+
+// Where things sit in a lane: ruler, tape, then a row for each track. With `view.room` the rows of
+// both lanes are as high as makes them fill that, so that nothing is ever out of sight.
 export function layout(main, view) {
-  const { tracks, tape } = view;
-  const wide = innerWidth >= 700;
+  const { tracks, tape, room } = view;
   const many = tracks.length > 2;
-  const top = (main ? 24 : 8) + (tape ? 30 : 0);
+  const above = (main) => (main ? 24 : 8) + (tape ? 30 : 0);
+  const tall = (track) => !many || view.about.includes(track.index);
+  const high = (main, track) =>
+    main ? (tall(track) ? (many ? 104 : 122) : 62) : tall(track) ? (many ? 72 : 80) : 50;
+  let size = innerWidth >= 700 ? 1 : 0.75;
+  if (room) {
+    const both = (of) => of(true) + of(false);
+    const fixed = both(above) + 2 * (6 * tracks.length + 4);
+    size = (room - fixed) / both((main) => tracks.reduce((t, track) => t + high(main, track), 0));
+  }
+  const top = above(main);
   let y = top;
   const rows = tracks.map((track) => {
-    const tall = !many || view.about.includes(track.index);
-    const h = main ? (tall ? (many ? 104 : 122) : 62) : tall ? (many ? 72 : 80) : 50;
-    const row = { y, h: wide ? h : Math.round(h * 0.75), track };
+    // Lower than this there is nothing left to see, so then the lanes scroll after all.
+    const h = Math.max(tall(track) ? 28 : 20, Math.floor(high(main, track) * Math.min(size, 2.4)));
+    const row = { y, h, head: h < 46 ? LOW : HEAD, track };
     y += row.h + 6;
     return row;
   });
@@ -74,7 +88,7 @@ export function layout(main, view) {
 
 const across = (view, w) => (t) => ((t - view.from) / (view.to - view.from)) * w;
 
-function clip(g, track, x0, x1, y, h, name) {
+function clip(g, { track, y, h, head }, x0, x1, name) {
   const c = `t${track.colour}`;
   g.save();
   g.beginPath();
@@ -83,11 +97,11 @@ function clip(g, track, x0, x1, y, h, name) {
   g.fillStyle = colours[`${c}body`];
   g.fillRect(x0, y, x1 - x0, h);
   g.fillStyle = colours[c];
-  g.fillRect(x0, y, x1 - x0, HEAD);
+  g.fillRect(x0, y, x1 - x0, head);
   if (name) {
-    font(g, 13);
+    font(g, head < HEAD ? 10.5 : 13);
     g.fillStyle = colours.on;
-    g.fillText(name, Math.max(x0, 0) + 8, y + 14.5);
+    g.fillText(name, Math.max(x0, 0) + 8, y + head * 0.72);
   }
 }
 
@@ -162,9 +176,10 @@ export function drawBefore(cv, view) {
     g.fillRect(x(t), 14, 1, 8);
     if (x(t) < w - 50) g.fillText(clock(t).replace(/\.0$/, ""), x(t) + 4, 16);
   }
-  for (const { y, h, track } of L.rows) {
-    const [body, bh] = [y + HEAD, h - HEAD];
-    clip(g, track, -8, w + 8, y, h, track.name);
+  for (const row of L.rows) {
+    const { y, h, head, track } = row;
+    const [body, bh] = [y + head, h - head];
+    clip(g, row, -8, w + 8, track.name);
     let said = -Infinity; // one breath can come in pieces
     for (const [who, a, b] of view.breaths) {
       if (who !== track.index || b < view.from || a > view.to || x(a) < said) continue;
@@ -188,7 +203,8 @@ export function drawBefore(cv, view) {
   }
   const floor = L.all - 10;
   const first = L.rows[0];
-  const grip = first.y + HEAD + (first.h - HEAD) / 2;
+  const grip = first.y + first.head + (first.h - first.head) / 2;
+  const reach = Math.min(18, (first.h - first.head) / 2);
   for (const [edge, end] of [
     [out, x(cut.cut_out - half)],
     [back, x(cut.cut_in + half)],
@@ -196,25 +212,25 @@ export function drawBefore(cv, view) {
     g.fillStyle = colours.cut;
     g.fillRect(edge - 1, L.top, 2, floor - L.top);
     g.beginPath();
-    g.roundRect(edge - 8, grip - 18, 16, 36, 4);
+    g.roundRect(edge - 8, grip - reach, 16, 2 * reach, 4);
     g.fill();
     g.fillStyle = colours.on;
-    for (const k of [-2.5, 1.5]) g.fillRect(edge + k, grip - 7, 1.5, 14);
+    for (const k of [-2.5, 1.5]) g.fillRect(edge + k, grip - reach * 0.4, 1.5, reach * 0.8);
     // The fade handle is a square on the clip's top edge.
     g.fillStyle = colours.cut;
     g.beginPath();
-    g.roundRect(end - 7, L.top + HEAD / 2 - 7, 14, 14, 3);
+    g.roundRect(end - 7, L.top + first.head / 2 - 7, 14, 14, 3);
     g.fill();
   }
   font(g, 13, 600);
   const label = `fade ${cut.fade.toFixed(2)} s`;
   const wide = g.measureText(label).width;
-  if (back - out > wide + 22) {
+  if (back - out > wide + 22 && first.h - first.head > 30) {
     g.fillStyle = colours.cut;
-    g.fillText(label, (out + back) / 2 - wide / 2, L.top + HEAD + 15);
+    g.fillText(label, (out + back) / 2 - wide / 2, L.top + first.head + 15);
   } else {
     g.fillStyle = colours.on;
-    g.fillText(label, Math.min(w - wide - 4, x(cut.cut_in + half) + 13), L.top + 14.5);
+    g.fillText(label, Math.min(w - wide - 4, x(cut.cut_in + half) + 13), L.top + first.head * 0.72);
   }
   if (tape) {
     const [a, b] = view.gap;
@@ -232,11 +248,12 @@ export function drawAfter(cv, view) {
   const half = cut.fade / 2;
   const [a, b] = [x(cut.cut_out - half), x(cut.cut_out + half)];
   const end = view.to - (cut.cut_in - cut.cut_out);
-  for (const { y, h, track } of L.rows) {
-    const [body, bh] = [y + HEAD, h - HEAD];
-    clip(g, track, -8, b, y, h, track.name);
+  for (const row of L.rows) {
+    const { y, h, head, track } = row;
+    const [body, bh] = [y + head, h - head];
+    clip(g, row, -8, b, track.name);
     g.restore();
-    clip(g, track, a, x(end), y, h, "");
+    clip(g, row, a, x(end), "");
     g.restore();
     g.globalAlpha = 0.3;
     g.fillStyle = colours[`t${track.colour}`];
@@ -311,7 +328,7 @@ export function overAt(cv, e, length) {
 // the ones on screen.
 export function drawOver(cv, { peaks, tracks, length, cuts, parts, cut, part }) {
   const shown = tracks.filter((t) => peaks[t.index]);
-  const each = shown.length > 3 ? 14 : 20;
+  const each = short() ? 9 : shown.length > 3 ? 14 : 20;
   const h = shown.length * (each + 3) + 3 + FOOT;
   const [g, w] = canvas(cv, h);
   shown.forEach((track, i) => {
@@ -375,7 +392,7 @@ export function drawOver(cv, { peaks, tracks, length, cuts, parts, cut, part }) 
 // A dot for each cut, stacked where it scores, and the line from which they are accepted unheard.
 // The shapes differ as well as the colours. Gives back where each dot is.
 export function drawDots(cv, { dots, from, to, line, trusted, ticks }) {
-  const high = 58;
+  const high = short() ? 40 : 58;
   const [g, w] = canvas(cv, high + 14);
   // The slider under it has a round handle, whose middle does not reach the ends.
   const edge = 8;
@@ -485,6 +502,6 @@ export function grab(cv, view, px, py) {
     ["cut_out", cut.cut_out],
     ["cut_in", cut.cut_in],
   ];
-  if (py >= L.top - 6 && py < L.top + HEAD + 2) return near(fades, 14) || near(edges, 10);
+  if (py >= L.top - 6 && py < L.top + L.rows[0].head + 2) return near(fades, 14) || near(edges, 10);
   return py >= L.top ? near(edges, 14) : null;
 }
