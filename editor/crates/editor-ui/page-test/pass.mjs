@@ -57,6 +57,31 @@ await run(async () => {
   assert.ok(found.length > ums, "long pauses are found too");
   ok(`${ums} ums and ${found.length - ums} pauses are proposed`);
 
+  // Every setting is next to the timeline, and the cut on screen follows while a slider moves.
+  await shot("settings");
+  const shown = async () => (await project()).cuts.find((c) => c.kind === "um");
+  const width = async () => (await shown()).cut.cut_in - (await shown()).cut.cut_out;
+  const [id, narrow] = [(await shown()).id, await width()];
+  const slider = page.getByRole("slider", { name: "Pause left where an um was" });
+  await slider.focus();
+  for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowLeft");
+  await until(async () => (await width()) > narrow + 0.1, "the cut to follow");
+  assert.equal((await shown()).id, id, "it is still the same cut");
+  await until(async () => (await page.inputValue("#nback")) === (await shown()).cut.cut_in.toFixed(2), "the page to follow");
+  await page.locator("#tune", { hasText: "9 ums to cut" }).waitFor();
+  assert.equal(await page.locator("#begin").isVisible(), false);
+  ok("a setting shows what it does while its slider moves");
+  const all = (await project()).cuts.length;
+  await page.getByLabel("Shorten long pauses").uncheck();
+  await page.locator("#tune", { hasText: "0 pauses to shorten" }).waitFor();
+  assert.equal((await project()).cuts.length, ums);
+  await page.keyboard.press("z");
+  await until(async () => (await project()).cuts.length === all && (await width()) === narrow, "undo");
+  await until(async () => (await page.inputValue("#joins-pause")) === "0.8", "the slider to follow");
+  ok("undo takes back everything the settings did");
+  await page.reload();
+  await page.waitForSelector("#wave");
+
   // Record what reaches the speakers, by which half of the pass it was.
   await page.evaluate(() => {
     self.heard = [];
@@ -159,11 +184,9 @@ await run(async () => {
 
   // Other settings leave what was answered alone (D4).
   const settled = JSON.stringify((await project()).cuts.filter((c) => c.decision !== "open"));
-  await page.getByRole("button", { name: "Settings" }).click();
   await page.fill('[name="pauses.leave"]', "0.5");
   await page.locator('[name="pauses.leave"]').blur();
-  await page.getByRole("button", { name: "Find cuts again" }).click();
-  await page.waitForSelector("#wave", { state: "attached" });
+  await until(async () => (await project()).style.pauses.leave === 0.5, "the setting");
   const now = (await project()).cuts;
   assert.equal(JSON.stringify(now.filter((c) => c.decision !== "open")), settled);
   ok("other settings find other cuts and keep the answers");

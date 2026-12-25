@@ -69,8 +69,8 @@ export async function open(episode, seconds, tracks, finding = true) {
   };
   const project = async () => (await ask("state")).project;
   // Buttons are off while a cut loads, and answers are saved before the next cut shows.
-  const until = async (check, what) => {
-    for (let i = 0; i < 100; i++) {
+  const until = async (check, what, seconds = 5) => {
+    for (let i = 0; i < seconds * 20; i++) {
       if (await check()) return;
       await new Promise((done) => setTimeout(done, 50));
     }

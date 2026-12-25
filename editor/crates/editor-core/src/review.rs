@@ -144,12 +144,16 @@ impl Review {
     }
 
     /// Replaces the suggestions nobody has touched, and leaves the rest exactly as they are (D4).
-    /// A proposal for a spot the person has already dealt with is dropped.
+    /// A proposal for a spot the person has already dealt with is dropped, and one for the same gap
+    /// as before keeps its id, so whoever looks at it still does.
     pub fn propose(&mut self, proposals: Vec<Proposal>) -> Result<(), ReviewError> {
         for proposal in &proposals {
             self.check(proposal.cut)?;
         }
-        self.suggestions.retain(Suggestion::is_touched);
+        let (kept, mut before): (Vec<_>, Vec<_>) = std::mem::take(&mut self.suggestions)
+            .into_iter()
+            .partition(Suggestion::is_touched);
+        self.suggestions = kept;
         let touched = self.suggestions.len();
         for proposal in proposals {
             if self.suggestions[..touched]
@@ -158,14 +162,26 @@ impl Review {
             {
                 continue;
             }
+            let same = |s: &Suggestion| {
+                let was = &s.proposal;
+                was.kind == proposal.kind
+                    && was.speaker == proposal.speaker
+                    && was.gap.overlaps(proposal.gap)
+            };
+            let id = match before.iter().position(same) {
+                Some(i) => before.remove(i).id,
+                None => {
+                    self.next_id += 1;
+                    SuggestionId(self.next_id - 1)
+                }
+            };
             self.suggestions.push(Suggestion {
-                id: SuggestionId(self.next_id),
+                id,
                 cut: proposal.cut,
                 proposal,
                 decision: Decision::Open,
                 marker: None,
             });
-            self.next_id += 1;
         }
         self.suggestions.sort_by_key(|s| (s.cut.cut_out, s.id));
         Ok(())

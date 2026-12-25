@@ -61,10 +61,28 @@ pub fn marks(project: &Project, cuts: &CutList) -> Result<Vec<Mark>> {
     let rate = project.rate;
     let seconds = |samples: i64| samples as f64 / f64::from(rate);
     let mut marks = Vec::new();
-    for part in project.gone() {
-        if project.style.mark_cuts {
-            let name = explain_part(part, rate);
-            marks.push(cut_mark(part.cut, cuts, rate, None, name));
+    for part in project.parts() {
+        let own = part.marker.as_ref().filter(|text| !text.is_empty());
+        let named = |what: String| match own {
+            Some(own) => format!("{own} - {what}"),
+            None => what,
+        };
+        if part.choice.is_out() {
+            if project.style.mark_cuts || part.marker.is_some() {
+                let name = named(explain_part(part, rate));
+                marks.push(cut_mark(part.cut, cuts, rate, None, name));
+            }
+        } else if part.marker.is_some() {
+            marks.push(Mark {
+                at: cuts_free(part.said.start, cuts),
+                or: Vec::new(),
+                track: None,
+                name: named(format!(
+                    "{}, {}",
+                    part.title(),
+                    minutes(part.said.len(), rate)
+                )),
+            });
         }
     }
     for suggestion in review.suggestions().iter().filter(|s| !project.is_moot(s)) {
@@ -193,7 +211,6 @@ fn plan(project: &Project, audio: &Audio) -> Vec<(Step, f64)> {
 
 /// What a part's marker says where it was taken out.
 fn explain_part(part: &Part, rate: u32) -> String {
-    let seconds = part.cut.removed() / i64::from(rate);
     let what = match part.kind {
         PartKind::Before => "chatter before the show",
         PartKind::After => "chatter after the show",
@@ -201,7 +218,12 @@ fn explain_part(part: &Part, rate: u32) -> String {
         PartKind::Talk => "production talk",
         PartKind::Outtake => "an outtake",
     };
-    format!("Cut {what}, {}:{:02}", seconds / 60, seconds % 60)
+    format!("Cut {what}, {}", minutes(part.cut.removed(), rate))
+}
+
+fn minutes(samples: i64, rate: u32) -> String {
+    let seconds = samples / i64::from(rate);
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// Where the outtakes go, if there are any: a folder in the one with the edited tracks, or beside

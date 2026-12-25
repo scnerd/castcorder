@@ -163,35 +163,6 @@ function home() {
 
 // ---- setting up
 
-const NUMBERS = {
-  "Ums and joins": [
-    ["joins.fade_share", "Fade length, as a share of the quiet around the cut", 0.05, ""],
-    ["joins.min_fade", "Shortest fade worth making", 0.05, "s"],
-    ["joins.max_fade", "Longest fade", 0.1, "s"],
-    ["joins.before_next", "Quiet kept before the next word", 0.05, "s"],
-    ["joins.pause", "Pause left where an um was", 0.1, "s"],
-  ],
-  Pauses: [
-    ["pauses.leave", "Leave pauses alone up to", 0.1, "s"],
-    ["pauses.longest", "Shorten longer ones to at most", 0.1, "s"],
-    ["pauses.share", "Share kept of the time past that limit", 0.1, ""],
-  ],
-  "Clip edges": [
-    ["edges.extend", "Start clips earlier and end them later by", 0.1, "s"],
-    ["edges.fade", "Of that, faded", 0.05, "s"],
-  ],
-};
-const TICKS = {
-  "Ums and joins": [["ums", "Find ums"]],
-  Pauses: [["shorten_pauses", "Shorten long pauses"]],
-  "Clip edges": [["soften_edges", "Extend and fade every remaining clip"]],
-  "Longer parts": [["parts", "Look for chatter around the show, retakes and production talk"]],
-  Markers: [
-    ["mark_cuts", "Mark every cut, saying what it did"],
-    ["mark_left", "Mark ums that could not be cut, saying why"],
-    ["markers_in_files", "Put markers on the clips, in copies of the recordings"],
-  ],
-};
 const KINDS = [
   ["speech", "Someone talking"],
   ["music", "Music: moves, never sliced"],
@@ -200,10 +171,8 @@ const KINDS = [
 
 function setup() {
   const project = state.project;
-  const style = structuredClone(project.style);
   const tracks = structuredClone(project.tracks);
   const again = project.cuts !== null;
-  let number = 0;
   const name = el("input", { type: "text", id: "name", value: project.name });
   const shows = el(
     "datalist",
@@ -221,66 +190,16 @@ function setup() {
     }
   });
 
-  const group = (title) => {
-    const ticks = (TICKS[title] || []).filter(
-      ([key]) => project.session || !["soften_edges", "markers_in_files"].includes(key),
-    );
-    if (!ticks.length) return null;
-    return el(
-      "details",
-      { open: title !== "Clip edges" && title !== "Markers" },
-      el("summary", {}, title),
-      el(
-        "div",
-        { class: "fields" },
-        ...ticks.map(([key, text]) =>
-          el(
-            "label",
-            { class: "tick wide" },
-            el("input", {
-              type: "checkbox",
-              name: key,
-              checked: style[key],
-              onchange: (e) => (style[key] = e.target.checked),
-            }),
-            text,
-          ),
-        ),
-        ...(NUMBERS[title] || []).flatMap(([key, text, step, unit]) => {
-          const [part, field] = key.split(".");
-          const id = `n${number++}`;
-          return [
-            el("label", { for: id }, text),
-            el(
-              "span",
-              { class: "unit" },
-              el("input", {
-                id,
-                name: key,
-                type: "number",
-                step,
-                min: 0,
-                value: +style[part][field].toFixed(3),
-                onchange: (e) => (style[part][field] = e.target.valueAsNumber),
-              }),
-              el("span", {}, unit),
-            ),
-          ];
-        }),
-      ),
-    );
-  };
-
   const go = async (e) => {
     e.preventDefault();
-    const wanted = { name: name.value.trim() || project.name, style, tracks };
+    const wanted = { name: name.value.trim() || project.name, style: project.style, tracks };
     if (await change("setup", wanted)) show();
   };
   app.replaceChildren(
     el(
       "form",
       { class: "sheet panel", onsubmit: go },
-      el("h1", {}, again ? "Settings for this episode" : "Set up the episode"),
+      el("h1", {}, again ? "Name and tracks" : "Set up the episode"),
       el(
         "div",
         { class: "fields" },
@@ -293,8 +212,8 @@ function setup() {
           "p",
           { class: "soft wide" },
           again
-            ? "Cuts you have answered, moved or marked stay as they are. The rest are found again."
-            : "The show remembers these settings, and what your answers teach, for its next episode.",
+            ? "Listening starts again if a track is something else now. Cuts you have answered, moved or marked stay as they are."
+            : "Check what each track is, and that is all it needs. Everything else is set next to the cuts, where you see and hear what it does.",
         ),
       ),
       el("h2", {}, "Tracks"),
@@ -312,15 +231,10 @@ function setup() {
           ),
         ]),
       ),
-      group("Ums and joins"),
-      group("Pauses"),
-      group("Longer parts"),
-      group("Clip edges"),
-      group("Markers"),
       el(
         "div",
         { class: "row" },
-        el("button", { class: "b go", type: "submit" }, again ? "Find cuts again" : "Find cuts"),
+        el("button", { class: "b go", type: "submit" }, again ? "Use these" : "Find cuts"),
         again
           ? button("Back to the pass", () => show("cuts"))
           : button("Open something else", async () => (await change("close")) && show()),
@@ -329,7 +243,7 @@ function setup() {
   );
   scrollTo(0, 0);
 }
-export const settings = setup;
+export const episode = setup;
 
 // ---- waiting
 

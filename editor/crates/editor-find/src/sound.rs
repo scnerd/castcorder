@@ -63,13 +63,13 @@ impl Levels {
         Span::new(0, self.db.len() as i64 * self.step)
     }
 
-    /// How loud it is over `length` samples, drawn in `steps` steps: 0 for silence, 1 for the
-    /// loudest of this track.
-    pub fn peaks(&self, length: i64, steps: usize) -> Vec<f32> {
+    /// How loud a stretch is, drawn in `steps` steps: 0 for silence, 1 for the loudest of this
+    /// track.
+    pub fn peaks(&self, of: Span, steps: usize) -> Vec<f32> {
         let gain = |db: f64| 10f64.powf(db / 20.0);
         let top = gain(self.db.iter().copied().fold(SILENCE, f64::max)).max(1e-4);
         let at = |i: usize| {
-            let step = (length as f64 * i as f64 / steps as f64) as i64 / self.step;
+            let step = (of.start + (of.len() as f64 * i as f64 / steps as f64) as i64) / self.step;
             step.clamp(0, self.db.len() as i64) as usize
         };
         let loudest = |i: usize| {

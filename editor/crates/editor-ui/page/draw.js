@@ -256,6 +256,44 @@ export function drawAfter(cv, view) {
   if (view.playing === "after") needle(g, x(view.head), L.all);
 }
 
+// A longer part and what is around it: what goes is dimmed, between two edges that can be dragged.
+export function drawPart(cv, { peaks, tracks, from, to, cut_out, cut_in, out, head }) {
+  const shown = tracks.filter((t) => peaks[t.index]);
+  const each = shown.length > 3 ? 30 : 40;
+  const h = shown.length * (each + 4) + 4;
+  const [g, w] = canvas(cv, h);
+  const x = across({ from, to }, w);
+  shown.forEach((track, i) => {
+    const y = 4 + i * (each + 4);
+    g.fillStyle = colours[`t${track.colour}body`];
+    g.beginPath();
+    g.roundRect(0, y, w, each, 4);
+    g.fill();
+    shape(g, peaks[track.index], 0, w, y + each / 2, each / 2 - 2, colours[`t${track.colour}wave`]);
+    font(g, 12);
+    g.fillStyle = colours.ink;
+    g.fillText(track.name, 6, y + 13);
+  });
+  const [a, b] = [x(cut_out), x(cut_in)];
+  g.globalAlpha = out ? 0.7 : 0.35;
+  g.fillStyle = colours.well;
+  g.fillRect(a, 0, b - a, h);
+  g.globalAlpha = 1;
+  g.fillStyle = colours.cut;
+  for (const [edge, way] of [
+    [a, 1],
+    [b, -1],
+  ]) {
+    g.fillRect(edge - 1, 0, 2, h);
+    g.beginPath();
+    g.moveTo(edge, 0);
+    g.lineTo(edge + 9 * way, 0);
+    g.lineTo(edge, 11);
+    g.fill();
+  }
+  if (head !== null) needle(g, x(head), h);
+}
+
 // The whole episode, with a mark for each cut.
 export function drawOver(cv, { peaks, tracks, length, cuts, at }) {
   const shown = tracks.filter((t) => peaks[t.index]);

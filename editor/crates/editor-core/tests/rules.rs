@@ -317,6 +317,14 @@ fn d4_finding_again_respects_everything_touched() {
 }
 
 #[test]
+fn finding_again_keeps_the_id_of_the_same_gap() {
+    let (mut r, ids) = review(&[cut(1000, 2000, 100), cut(6000, 7000, 100)]);
+    r.propose(vec![proposal(cut(6050, 6900, 80))]).unwrap();
+    let left: Vec<_> = r.suggestions().iter().map(|s| (s.id(), s.cut())).collect();
+    assert_eq!(left, [(ids[1], cut(6050, 6900, 80))]);
+}
+
+#[test]
 fn d5_accepted_cuts_never_collide() {
     // The fades meet although the removed spans do not.
     let (mut r, ids) = review(&[cut(1000, 2000, 400), cut(2300, 3000, 400)]);

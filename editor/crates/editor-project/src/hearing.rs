@@ -494,11 +494,10 @@ impl Audio {
         Ok(())
     }
 
-    /// How loud each reel is over the whole episode, 0 to 1 in `steps` steps, or `None` for music.
-    pub fn overview(&self, steps: usize) -> Vec<Option<Vec<f32>>> {
-        let length = self.episode.length();
+    /// How loud each reel is in a stretch, 0 to 1 in `steps` steps, or `None` for music.
+    pub fn overview(&self, of: Span, steps: usize) -> Vec<Option<Vec<f32>>> {
         (self.levels.iter())
-            .map(|levels| Some(levels.as_ref()?.peaks(length, steps)))
+            .map(|levels| Some(levels.as_ref()?.peaks(of, steps)))
             .collect()
     }
 

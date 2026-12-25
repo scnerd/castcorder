@@ -36,6 +36,9 @@ await app.run(async () => {
 
   // The question belongs in the show after all: the part ends before Ben answers.
   await page.getByRole("button", { name: "now?", exact: true }).click();
+  await page.locator(".word.now", { hasText: "now?" }).waitFor();
+  await until(async () => (await page.locator(".word.now").textContent().catch(() => "")) === "Much", "the next word");
+  ok("a word that is clicked is played, and the words light up as they are said");
   await page.getByRole("button", { name: "Cut ends here" }).click();
   await until(async () => (await project()).parts[0].said[1] < 5, "the edge to move");
   await page.getByRole("button", { name: "Much", exact: true }).waitFor();
@@ -45,8 +48,33 @@ await app.run(async () => {
   await until(async () => (await project()).parts[0].said[1] > 5, "the edge to move back");
   ok("an edge moves to the word that was picked");
 
-  await page.getByRole("button", { name: "Play the join" }).click();
-  await page.getByRole("button", { name: "Stop" }).click();
+  const nth = (n) => page.locator(".part").nth(n);
+  assert.equal(await page.getByText("Not heard yet").count(), 3);
+  await nth(1).getByRole("button", { name: "Play as recorded" }).click();
+  await nth(1).locator(".word.now").first().waitFor();
+  await shot("parts-playing");
+  await until(async () => (await project()).parts[1].heard, "the part to be heard", 20);
+  await until(async () => (await page.getByText("Not heard yet").count()) === 2, "the badge to go");
+  await until(async () => (await page.getByRole("button", { name: "Stop" }).count()) === 0, "the end", 10);
+  await nth(0).getByRole("button", { name: "Play with it cut" }).click();
+  await nth(0).locator(".word.now", { hasText: "Hello" }).waitFor();
+  await page.keyboard.press("Space");
+  await until(async () => (await page.getByRole("button", { name: "Stop" }).count()) === 0, "it to stop");
+  assert.equal((await project()).parts[0].heard, false);
+  ok("every part plays as recorded and with it cut, and says until then that it was not heard");
+
+  const wave = await nth(0).locator("canvas").boundingBox();
+  const [part] = (await project()).parts;
+  const x = (t) => wave.x + (t / (part.cut_in + 25)) * wave.width;
+  await page.mouse.move(x(part.cut_in), wave.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(x(17.3), wave.y + 30, { steps: 4 });
+  await page.mouse.up();
+  await until(async () => (await project()).parts[0].cut_in > 16, "the dragged edge");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await until(async () => (await project()).parts[0].cut_in === part.cut_in, "the edge to go back");
+  assert.equal((await project()).parts[1].heard, true, "that stays heard");
+  ok("an edge can be dragged on the waveforms");
   const choose = (n, name) =>
     page.locator(".part").nth(n).getByRole("button", { name, exact: true }).click();
   const choices = async () => (await project()).parts.map((p) => p.choice).join(" ");
@@ -57,6 +85,11 @@ await app.run(async () => {
   await choose(2, "Keep");
   await until(async () => (await choices()) === "cut outtake keep", "the last to stay");
   ok("each part can go, stay, or be saved as an outtake");
+  await nth(2).getByRole("button", { name: "Marker" }).click();
+  await nth(2).getByLabel("Note on the marker").fill("come back here");
+  await page.keyboard.press("Tab");
+  await until(async () => (await project()).parts[2].marker === "come back here", "the marker");
+  await shot("parts-marked");
   const { cuts, parts } = await project();
   assert.ok(cuts.every((c) => parts.slice(0, 2).every((p) => c.cut.cut_in < p.cut_out || c.cut.cut_out > p.cut_in)));
   ok("small cuts inside a part that goes are not asked about");
@@ -79,6 +112,9 @@ await app.run(async () => {
   assert.ok(Math.abs(seconds("Outtakes/Ann.wav") - gone[1]) < 0.01);
   assert.ok(existsSync(join(out, "Outtakes", "Ben.wav")));
   ok("the edit leaves them out, and the outtake is written by itself");
+  const labels = readFileSync(join(out, "Markers (Audacity labels).txt"), "utf8");
+  assert.match(labels, /come back here - After the show, 0:0/);
+  ok("a part that stays can have a marker");
 });
 
 // A stand-in for the person's own language model, which speaks the same protocol. What a real one

@@ -225,7 +225,8 @@ input[type="checkbox"] {
 .fields .wide {
   grid-column: 1/-1;
 }
-.fields label.tick {
+.fields label.tick,
+#tune label.tick {
   display: flex;
   gap: 10px;
   align-items: center;
@@ -342,6 +343,79 @@ dialog::backdrop {
   background: var(--well);
   border-radius: 8px;
   cursor: pointer;
+}
+#desk {
+  display: grid;
+  gap: 6px;
+  align-items: start;
+}
+#desk.tuned {
+  grid-template-columns: minmax(0, 1fr) 330px;
+}
+#bench {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+#tune {
+  position: sticky;
+  top: 8px;
+  max-height: calc(100vh - 90px);
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+#tune details {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+#tune details[open] {
+  display: grid;
+  gap: 8px;
+}
+.impact {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#tune > .impact {
+  font-weight: 600;
+  font-size: 15px;
+}
+.impact:empty,
+.note:empty {
+  display: none;
+}
+.note {
+  color: var(--cut);
+  font-size: 14px;
+}
+.knob {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 10px;
+  align-items: center;
+}
+.knob label {
+  grid-column: 1 / -1;
+  color: var(--soft);
+  font-size: 14px;
+}
+.knob input[type="range"] {
+  width: 100%;
+  accent-color: var(--go);
+}
+.knob input[type="number"] {
+  width: 74px;
+  min-height: 30px;
+}
+.knob .unit span {
+  width: 1em;
+}
+.b.small {
+  justify-self: start;
+  min-height: 30px;
+  font-size: 14px;
 }
 #work {
   display: grid;
@@ -551,7 +625,19 @@ dialog::backdrop {
 .path {
   overflow-wrap: anywhere;
 }
+@media (max-width: 1350px) {
+  .tuned #work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media (max-width: 1000px) {
+  #desk.tuned {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #tune {
+    position: static;
+    max-height: none;
+  }
   #work {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -596,6 +682,25 @@ dialog::backdrop {
   background: var(--ink);
   border-color: var(--ink);
   color: var(--panel);
+}
+.part canvas {
+  display: block;
+  width: 100%;
+  margin: 10px 0 0;
+  background: var(--well);
+  border-radius: 6px;
+  touch-action: pan-y;
+}
+.part > .row {
+  margin-top: 8px;
+}
+.part .row input {
+  flex: 1 1 200px;
+}
+.badge {
+  color: var(--cut);
+  font-size: 13px;
+  font-weight: 500;
 }
 .words {
   max-height: 46vh;

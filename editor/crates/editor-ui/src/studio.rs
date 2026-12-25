@@ -2,8 +2,8 @@ use crate::read;
 use editor_core::{Cut, Decision, Review, Span, SuggestionId};
 use editor_project::{
     Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Progress,
-    Project, ProjectTrack, Result, Setting, ShowStyle, Step, episode, guess_kind, handoff, listen,
-    samples,
+    Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, episode, guess_kind, handoff,
+    listen, samples,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,6 +33,8 @@ struct Desk {
     project: Option<Project>,
     /// The review before each change, the last one at the end.
     past: Vec<Project>,
+    /// The last change was to the settings, so one more is part of the same change.
+    tuning: bool,
     handoff: Option<Value>,
 }
 
@@ -96,6 +98,14 @@ struct Setup {
 struct Stretch {
     from: f64,
     to: f64,
+}
+
+/// How loud the tracks are, over all of the episode if nothing else is said.
+#[derive(Deserialize)]
+struct Overview {
+    steps: usize,
+    from: Option<f64>,
+    to: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +190,11 @@ impl Studio {
                 let (id, choice): (u64, Choice) = read(input)?;
                 self.change(|p| p.choose(id, choice))
             }
+            "mark_part" => {
+                let (id, marker): (u64, Option<String>) = read(input)?;
+                self.change(|p| p.mark_part(id, marker))
+            }
+            "heard" => self.heard(read(input)?),
             "part" => self.part(read(input)?),
             "ask_helper" => {
                 self.ask_helper()?;
@@ -187,6 +202,10 @@ impl Studio {
             }
             "stop" => {
                 self.stop();
+                self.state()
+            }
+            "tune" => {
+                self.tune(read(input)?)?;
                 self.state()
             }
             "adopt" => self.adopt(read(input)?),
@@ -207,6 +226,7 @@ impl Studio {
         let desk = self.desk();
         let project = desk.project.as_ref();
         let mut state = json!({
+            "defaults": ShowStyle::default(),
             "version": env!("CARGO_PKG_VERSION"),
             "preferences": self.library().preferences(),
             "job": self.job(),
@@ -357,10 +377,10 @@ impl Studio {
         let audio = lock(&self.0.audio);
         if let (true, Some(audio)) = (same, audio.as_ref()) {
             let before = project.clone();
-            project.propose(audio.find(&project.style), audio.episode().length())?;
-            project.propose_parts(audio.find_parts(&project.style, &show.phrases));
+            find_again(project, audio, &show)?;
             self.library().keep_project(project)?;
             desk.past.push(before);
+            desk.tuning = false;
             desk.handoff = None;
             drop((audio, desk));
         } else {
@@ -458,6 +478,7 @@ impl Studio {
             return Err(error);
         }
         desk.handoff = None;
+        desk.tuning = false;
         desk.past.push(before);
         if desk.past.len() > UNDO {
             desk.past.remove(0);
@@ -526,6 +547,38 @@ impl Studio {
         })
     }
 
+    /// Takes other settings and finds everything nobody has touched again, while the person moves
+    /// a slider. However many come after each other, undoing takes back all of them.
+    fn tune(&self, style: ShowStyle) -> Result<()> {
+        style.check()?;
+        let mut desk = self.desk();
+        let desk = &mut *desk;
+        let project = desk.project.as_mut().ok_or("nothing is open")?;
+        if project.style.hearing != style.hearing || project.style.prompt != style.prompt {
+            return Err("that needs the recordings to be listened to again".into());
+        }
+        let mut show = self.library().show(&project.show)?;
+        let before = project.clone();
+        project.style = style;
+        let found = {
+            let audio = lock(&self.0.audio);
+            let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
+            find_again(project, audio, &show)
+        };
+        if let Err(error) = found.and_then(|()| self.library().keep_project(project)) {
+            *project = before;
+            return Err(error);
+        }
+        show.style = project.style.clone();
+        self.library().keep_show(&show)?;
+        if !desk.tuning {
+            desk.past.push(before);
+            desk.tuning = true;
+        }
+        desk.handoff = None;
+        Ok(())
+    }
+
     /// Makes a habit the show's setting, for this episode and the next.
     fn adopt(&self, setting: Setting) -> Result<Value> {
         let handoff = self.desk().handoff.clone();
@@ -541,11 +594,31 @@ impl Studio {
         Ok(state)
     }
 
+    /// Remembers that a part was listened to, which is nothing to undo.
+    fn heard(&self, id: u64) -> Result<Value> {
+        let mut desk = self.desk();
+        let project = desk.project.as_mut().ok_or("nothing is open")?;
+        project.hear_part(id)?;
+        self.library().keep_project(project)?;
+        for before in &mut desk.past {
+            // It may not have been there yet.
+            _ = before.hear_part(id);
+        }
+        Ok(json!(null))
+    }
+
     fn undo(&self) -> Result<Value> {
         let mut desk = self.desk();
         if let Some(before) = desk.past.pop() {
             self.library().keep_project(&before)?;
+            // The show has the settings that were chosen last.
+            if (desk.project.as_ref()).is_some_and(|now| now.style != before.style) {
+                let mut show = self.library().show(&before.show)?;
+                show.style = before.style.clone();
+                self.library().keep_show(&show)?;
+            }
             desk.project = Some(before);
+            desk.tuning = false;
             desk.handoff = None;
         }
         drop(desk);
@@ -576,10 +649,13 @@ impl Studio {
         }))
     }
 
-    fn overview(&self, steps: usize) -> Result<Value> {
+    fn overview(&self, wanted: Overview) -> Result<Value> {
         let audio = lock(&self.0.audio);
         let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
-        Ok(json!(audio.overview(steps.clamp(1, 10_000))))
+        let length = audio.episode().length();
+        let at = |seconds: f64| samples(seconds, audio.episode().rate).clamp(0, length);
+        let of = Span::new(wanted.from.map_or(0, at), wanted.to.map_or(length, at));
+        Ok(json!(audio.overview(of, wanted.steps.clamp(1, 10_000))))
     }
 
     /// One track's samples.
@@ -624,6 +700,13 @@ impl Studio {
         desk.handoff = Some(json!(done));
         Ok(())
     }
+}
+
+/// Looks for cuts with the project's settings. What the person has touched stays.
+fn find_again(project: &mut Project, audio: &Audio, show: &Show) -> Result<()> {
+    project.propose(audio.find(&project.style), audio.episode().length())?;
+    project.propose_parts(audio.find_parts(&project.style, &show.phrases));
+    Ok(())
 }
 
 fn name_of_step(step: Step) -> &'static str {
@@ -700,6 +783,8 @@ fn describe_part(part: &Part, rate: u32) -> Value {
         "quoted": part.quoted,
         "confidence": part.confidence,
         "choice": part.choice,
+        "marker": part.marker,
+        "heard": part.heard,
     })
 }
 

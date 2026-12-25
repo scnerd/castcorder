@@ -26,6 +26,9 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **D5** Two accepted cuts never collide. Accepting one that would is refused, naming the other.
 - **D6** Only proposed cuts can be edited. There is no way to draw a new one, except for where the
   show starts and ends (L4).
+- **D7** The app never asks for a choice before the person can see and hear what it does. Setting an
+  episode up asks only what the slow work needs. Everything else is chosen beside the timeline, and
+  what nobody has touched follows at once.
 
 ### Cuts and time
 

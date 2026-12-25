@@ -46,6 +46,12 @@ pub struct Part {
     pub choice: Choice,
     /// Whether the person moved its edges or made it.
     pub moved: bool,
+    /// The person's marker (D3), with a note that may be empty.
+    #[serde(default)]
+    pub marker: Option<String>,
+    /// Whether the person has listened to it.
+    #[serde(default)]
+    pub heard: bool,
 }
 
 impl Part {
@@ -67,10 +73,21 @@ impl Project {
         &self.parts
     }
 
-    /// Takes what was found, leaving every part the person has touched as it is (D4).
+    /// Takes what was found, leaving every part the person has touched as it is (D4). One that is
+    /// found in the same place again is still the same part.
     pub fn propose_parts(&mut self, found: Vec<(FoundPart, Cut)>) {
-        self.parts.retain(|p| p.moved || p.choice != Choice::Open);
+        let touched = |p: &Part| p.moved || p.choice != Choice::Open || p.marker.is_some();
+        let (kept, before): (Vec<_>, Vec<_>) = std::mem::take(&mut self.parts)
+            .into_iter()
+            .partition(touched);
+        self.parts = kept;
         self.add_parts(found);
+        for part in &mut self.parts {
+            let same = |p: &&Part| p.kind == part.kind && p.said == part.said;
+            if let Some(was) = before.iter().find(same) {
+                (part.id, part.heard) = (was.id, was.heard);
+            }
+        }
     }
 
     /// Adds parts that someone else found, where there is none yet.
@@ -95,6 +112,8 @@ impl Project {
             confidence: found.confidence,
             choice: Choice::Open,
             moved,
+            marker: None,
+            heard: false,
         });
         self.parts.sort_by_key(|p| (p.cut.cut_out, p.id));
         id
@@ -128,6 +147,18 @@ impl Project {
             self.check_clear(id, cut)?;
         }
         self.part_mut(id)?.choice = choice;
+        Ok(())
+    }
+
+    /// Puts a marker on a part or takes it away, whatever happens to the part (D3).
+    pub fn mark_part(&mut self, id: u64, marker: Option<String>) -> Result<()> {
+        self.part_mut(id)?.marker = marker;
+        Ok(())
+    }
+
+    /// Remembers that the person has listened to a part.
+    pub fn hear_part(&mut self, id: u64) -> Result<()> {
+        self.part_mut(id)?.heard = true;
         Ok(())
     }
 

@@ -501,5 +501,18 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     // Taking a part back brings its small cuts back.
     project.choose(parts[0].0, Choice::Keep).unwrap();
     project.choose(parts[1].0, Choice::Open).unwrap();
-    assert_eq!(project.cuts().unwrap().as_slice().len(), small);
+    let cuts = project.cuts().unwrap();
+    assert_eq!(cuts.as_slice().len(), small);
+
+    // One that stays can still have a marker where it starts (D3), and is not found away again.
+    project.style.mark_cuts = false;
+    project.style.mark_left = false;
+    project.mark_part(parts[1].0, Some("check".into())).unwrap();
+    project.propose_parts(Vec::new());
+    let marks = handoff::marks(&project, &cuts).unwrap();
+    let marks: Vec<_> = marks.iter().map(|m| (m.at, m.name.as_str())).collect();
+    assert_eq!(marks, [(at(16.6), "check - After the show, 0:01")]);
+    project.choose(parts[1].0, Choice::Cut).unwrap();
+    let marks = handoff::marks(&project, &project.cuts().unwrap()).unwrap();
+    assert!(marks[0].name.starts_with("check - Cut chatter after"));
 }
