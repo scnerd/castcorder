@@ -55,12 +55,13 @@ impl Whisper {
     /// speech, so an um alone in a long pause is not lost. Expect some words
     /// where there are none.
     ///
-    /// `progress` is told how much of `pcm` is done, 0 to 1.
+    /// `progress` is told how much of `pcm` is done, 0 to 1, about every half
+    /// minute of audio. If it answers `false`, this stops with an error.
     pub fn words(
         &mut self,
         pcm: &[f32],
         prompt: &str,
-        mut progress: impl FnMut(f32),
+        mut progress: impl FnMut(f32) -> bool,
     ) -> Result<Vec<Word>, String> {
         if prompt.contains('\0') {
             return Err("the prompt has a NUL character".into());
@@ -71,7 +72,9 @@ impl Whisper {
             let end = start + piece(&pcm[start..]);
             self.piece_words(&pcm[start..end], prompt, start, &mut words)?;
             start = end;
-            progress(start as f32 / pcm.len() as f32);
+            if !progress(start as f32 / pcm.len() as f32) {
+                return Err("stopped".into());
+            }
         }
         Ok(words)
     }
