@@ -445,6 +445,19 @@ export const title = (c) =>
   c.kind !== "um" ? `Pause of ${seconds(c)} s` : `${who(c)}, um${long(c) ? ` in a pause of ${seconds(c)} s` : ""}`;
 export const done = { accepted: "accepted", rejected: "rejected", auto: "accepted automatically", open: "not answered" };
 
+// Which words a cut takes out as ums. Whisper stretches words over the silence beside them, so the
+// time of one alone may point at its neighbour.
+const isUm = (text) => /^(um+|uh+|uhm|erm)$/.test(text.toLowerCase().replace(/[^a-z]/g, ""));
+export function goes(c, words) {
+  const names = [c.who, ...c.also];
+  const middle = ([, , a, b]) => (a + b) / 2;
+  const { cut_out, cut_in } = c.was;
+  const inside = words.filter((w) => middle(w) > cut_out && middle(w) < cut_in);
+  const ums = words.filter((w) => isUm(w[1]) && names.includes(project().tracks[w[0]].name) && w[2] < cut_in && w[3] > cut_out);
+  const sure = ums.filter((w) => inside.includes(w));
+  return sure.length ? sure : ums.length ? ums : inside;
+}
+
 function said() {
   const box = $("said");
   const piece = load(unit());
@@ -454,16 +467,17 @@ function said() {
   }
   box.replaceChildren();
   const mark = (c, text) => el("mark", { class: out().has(c.id) ? "out" : null }, text);
-  const ums = unit().filter((c) => c.kind === "um");
+  const ums = new Map();
+  for (const c of unit()) if (c.kind === "um") for (const word of goes(c, piece.words)) ums.set(word, c);
   const pauses = unit().filter((c) => c.kind !== "um");
   const pause = (before) => {
     while (pauses.length && pauses[0].gap[1] < before) box.append(mark(pauses[0], `${seconds(pauses.shift())} s pause`), " ");
   };
   let last = null;
-  for (const [track, text, a, b] of piece.words) {
-    const middle = (a + b) / 2;
-    const um = ums.find((c) => middle > c.was.cut_out && middle < c.was.cut_in);
-    pause(middle);
+  for (const word of piece.words) {
+    const [track, text, a, b] = word;
+    const um = ums.get(word);
+    pause((a + b) / 2);
     if (track !== last) box.append(el("b", {}, `${project().tracks[track].name}: `));
     last = track;
     box.append(um ? mark(um, text) : text, " ");

@@ -42,6 +42,14 @@ await run(async () => {
   assert.match(await where(), new RegExp(`^Cuts 1 and 2 of ${all}: Ann, um and Pause of 3\\.\\d s`));
   assert.equal(await page.locator("#several input").count(), 2);
   await shot("unit");
+  // Whisper stretches words over silence: the time of the next one may lie in the cut as well.
+  await page.evaluate(async () => {
+    const [pass, { state }] = [await import("/pass.js"), await import("/app.js")];
+    const [c] = state.project.cuts;
+    const words = [[0, "one", 1, 3], [0, "Um,", 3, c.was.cut_out + 0.1], [0, "I'm", c.was.cut_out + 0.1, c.was.cut_in - 0.05]];
+    self.goes = pass.goes(c, words).map((w) => w[1]);
+  });
+  assert.deepEqual(await page.evaluate(() => self.goes), ["Um,"]);
   await page.setViewportSize({ width: 1000, height: 680 });
   await until(() => page.evaluate(() => {
     const side = document.getElementById("side");
