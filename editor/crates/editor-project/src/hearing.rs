@@ -80,7 +80,6 @@ pub fn listen(
         .collect();
     let to_measure: f64 = measured.iter().map(|(_, length)| *length as f64).sum();
     let mut opening = Together::new(files.iter().enumerate().map(|(i, file)| (i, hours(file))));
-    let mut listening = Together::new(new.iter().map(|file| (file.clone(), hours(file))));
     let packed = |file: &&PathBuf| {
         file.extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
@@ -90,16 +89,16 @@ pub fn listen(
     let plan = [
         (Step::Open, unpacked * takes::UNPACKING),
         (
+            Step::Measure,
+            to_measure / f64::from(episode.rate) / 3600.0 * takes::MEASURING,
+        ),
+        (
             Step::Load,
             if new.is_empty() { 0.0 } else { takes::LOADING },
         ),
         (
             Step::Listen,
             new.iter().map(hours).sum::<f64>() * takes::LISTENING,
-        ),
-        (
-            Step::Measure,
-            to_measure / f64::from(episode.rate) / 3600.0 * takes::MEASURING,
         ),
     ];
     let mut tracker = Tracker::new(&plan, &mut tell);
@@ -139,28 +138,6 @@ pub fn listen(
         return Err(STOPPED.into());
     }
 
-    if let (Some(model), false) = (model, new.is_empty()) {
-        if !tracker.tell(Step::Load, "", 0.0) {
-            return Err(STOPPED.into());
-        }
-        // The model takes gigabytes, and it is gone at the end of this block.
-        let mut listener = Listener::load(model)?;
-        for (i, file) in new.iter().enumerate() {
-            let what = match new.len() {
-                1 => short(file),
-                of => format!("{} ({} of {of})", short(file), i + 1),
-            };
-            let mut heard = |done| tracker.tell(Step::Listen, &what, listening.at(file, done));
-            if !heard(0.0) {
-                return Err(STOPPED.into());
-            }
-            let source = sources.get_mut(file).expect("every speech file is open");
-            let written = listener.words(source, prompt, heard)?;
-            library.keep_words(file, prompt, &written)?;
-            words.insert(file.clone(), written);
-        }
-    }
-
     let mut levels = vec![None; episode.reels.len()];
     let mut before = 0;
     for (i, length) in measured {
@@ -178,6 +155,45 @@ pub fn listen(
         }
         before += length;
         levels[i] = Some(own);
+    }
+
+    if let (Some(model), false) = (model, new.is_empty()) {
+        if !tracker.tell(Step::Load, "", 0.0) {
+            return Err(STOPPED.into());
+        }
+        let talk: Vec<_> = (new.iter())
+            .map(|file| {
+                Talk::of(
+                    file,
+                    lengths[file.as_path()],
+                    &episode,
+                    &levels,
+                    &style.hearing,
+                )
+            })
+            .collect();
+        let all: f64 = talk.iter().map(|talk| talk.work(1.0)).sum();
+        let mut before = 0.0;
+        // The model takes gigabytes, and it is gone at the end of this block.
+        let mut listener = Listener::load(model)?;
+        for (i, (file, talk)) in new.iter().zip(&talk).enumerate() {
+            let what = match new.len() {
+                1 => short(file),
+                of => format!("{} ({} of {of})", short(file), i + 1),
+            };
+            let mut heard = |done| {
+                let done = (before + talk.work(done)) / all;
+                tracker.tell(Step::Listen, &what, done as f32)
+            };
+            if !heard(0.0) {
+                return Err(STOPPED.into());
+            }
+            let source = sources.get_mut(file).expect("every speech file is open");
+            let written = listener.words(source, prompt, heard)?;
+            library.keep_words(file, prompt, &written)?;
+            words.insert(file.clone(), written);
+            before += talk.work(1.0);
+        }
     }
 
     let mut speakers = Vec::new();
@@ -202,6 +218,53 @@ pub fn listen(
         levels,
         recordings: HashMap::new(),
     })
+}
+
+/// Where the talk in a file is, because that is what takes Whisper its time.
+struct Talk {
+    /// How long the file is, in samples.
+    length: i64,
+    /// Its loud stretches, in its own samples.
+    loud: Vec<Span>,
+}
+
+impl Talk {
+    /// How long Whisper takes for quiet, compared with talk.
+    const QUIET: f64 = 0.2;
+
+    fn of(
+        file: &Path,
+        length: i64,
+        episode: &Episode,
+        levels: &[Option<Levels>],
+        hearing: &Hearing,
+    ) -> Self {
+        let mut loud = Vec::new();
+        for (reel, levels) in episode.reels.iter().zip(levels) {
+            let clips = reel.clips.iter().filter(|(_, played)| played == file);
+            let clips: Vec<_> = clips.map(|(clip, _)| clip).collect();
+            let Some(levels) = levels.as_ref().filter(|_| !clips.is_empty()) else {
+                continue;
+            };
+            let sounds = levels.sounds(hearing);
+            for clip in clips {
+                let shift = clip.source_start - clip.at.start;
+                loud.extend((sounds.iter()).filter(|s| s.overlaps(clip.at)).map(|s| {
+                    let start = s.start.max(clip.at.start);
+                    Span::new(start + shift, s.end.min(clip.at.end) + shift)
+                }));
+            }
+        }
+        Self { length, loud }
+    }
+
+    /// About how much work the first part of the file is, up to `done` of it, 0 to 1.
+    fn work(&self, done: f32) -> f64 {
+        let to = (self.length as f64 * f64::from(done)) as i64;
+        let loud = (self.loud.iter()).map(|s| (s.end.min(to) - s.start).max(0));
+        // Never nothing, so that it can be divided by.
+        1.0 + to as f64 * Self::QUIET + loud.sum::<i64>() as f64 * (1.0 - Self::QUIET)
+    }
 }
 
 /// A track's name, as far as a file can have it.
@@ -473,5 +536,23 @@ impl Audio {
         let heard = recording(source, hearing, progress)?;
         self.recordings.insert(file.to_owned(), heard.clone());
         Ok(heard)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn talk_takes_whisper_longer_than_quiet() {
+        let talk = |loud: &[(i64, i64)]| Talk {
+            length: 1000,
+            loud: loud.iter().map(|(a, b)| Span::new(*a, *b)).collect(),
+        };
+        let much = talk(&[(0, 400), (500, 700)]);
+        let little = talk(&[(100, 200)]);
+        assert!(much.work(1.0) > 2.0 * little.work(1.0));
+        assert!((much.work(0.55) - (1.0 + 550.0 * 0.2 + 450.0 * 0.8)).abs() < 1.0);
+        assert!(talk(&[]).work(0.0) > 0.0);
     }
 }
