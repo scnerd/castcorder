@@ -877,9 +877,14 @@ label.tick {
 #bar.three .b[aria-pressed="true"] {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
+  color: inherit;
+}
+#bar.three .b.go[aria-pressed="true"] {
+  color: var(--on);
 }
 #bar.three {
-  grid-template-columns: repeat(4, auto) 1fr minmax(110px, 0.5fr) auto minmax(110px, 0.5fr);
+  white-space: nowrap;
+  grid-template-columns: repeat(4, auto) 1fr minmax(max-content, 0.5fr) auto minmax(max-content, 0.5fr);
 }
 .badge {
   color: var(--cut);
@@ -912,30 +917,65 @@ label.tick {
   cursor: ew-resize;
   touch-action: none;
 }
+#words {
+  user-select: none;
+  cursor: text;
+}
+#words:focus-visible {
+  outline: 2px solid var(--line);
+}
 #words p {
   margin: 4px 0;
 }
 .word {
-  border: 0;
-  background: none;
-  padding: 1px 2px;
-  border-radius: 3px;
-  cursor: pointer;
+  padding: 1px 0;
 }
 .word:hover {
   background: var(--well);
 }
-.word.gone {
-  text-decoration: line-through;
-  text-decoration-color: var(--cut);
-  background: color-mix(in srgb, var(--cut) 14%, transparent);
+/* What may go is only tinted, and what goes is struck out. */
+.word.maybe {
+  --mark: color-mix(in srgb, var(--cut) 16%, var(--bg));
+}
+/* Also behind the space after a word, so that words side by side are one stretch. */
+.word:is(.maybe, .sel) {
+  background: var(--mark);
+  box-shadow: 0.3em 0 0 var(--mark);
+}
+.word.gone,
+.word.small {
+  text-decoration: line-through 2px var(--cut);
+  opacity: 0.65;
+}
+.word.sel {
+  --mark: color-mix(in srgb, var(--go) 35%, var(--bg));
+  opacity: 1;
 }
 .word.now {
   background: var(--go);
+  border-radius: 3px;
   color: var(--on);
+  opacity: 1;
 }
-.word[aria-pressed="true"] {
-  outline: 2px solid var(--ink);
+#pop {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px #0006;
+  white-space: nowrap;
+  cursor: default;
+}
+#pop[hidden] {
+  display: none;
+}
+/* The arrows move through the words while some are selected. */
+#bar.words :is(#prev, #skip) small {
+  visibility: hidden;
 }
 
 /* Everything fits the window: the tracks take the room that is left, and only lists scroll. */
@@ -973,9 +1013,6 @@ label.tick {
     flex: 1 1 0;
     min-height: 0;
     max-height: none;
-  }
-  #parts > #done {
-    height: 100%;
   }
   #work,
   #done {

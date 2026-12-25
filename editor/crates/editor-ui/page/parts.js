@@ -1,28 +1,24 @@
-// Longer parts that may not belong in the episode, one at a time: heard as recorded and with it
-// gone, and read as what is said around it (L1 to L6).
+// The transcript, and the longer parts of it that may not belong in the episode, one at a time:
+// heard as recorded and with it gone, and read where they are said (L1 to L7).
 import { ask, attempt, button, change, el, show, state } from "/app.js";
 import { clock, drawPart } from "/draw.js";
 import * as editor from "/editor.js";
 import { key, once, tracks, update } from "/editor.js";
 import { stateOf } from "/scores.js";
+import * as text from "/words.js";
 
 const CHUNK = 40; // seconds of sound asked for at a time
-const BESIDE = 25; // seconds of words shown on either side of a part
+const BESIDE = 25; // seconds of sound shown on either side of a part
 const LONG = 25; // a part longer than this is played as its start and its end
 const START = 10; // seconds of each
 const END = 6;
-const WORDS = 120; // more words than this are folded, down to the ones at either end
-const ENDS = 45;
 
 let root = null; // the tab's part of the page while it is open
 let foot = null; // and what stays at the bottom of the window
 let at = null; // the id of the part on screen, or null once all are answered
 let spot = 0; // where in the episode the last one was
 let view = null; // the picture of its tracks: {key, from, to, peaks, cut_out, cut_in}
-let said = []; // the words around it: [track, text, start, end]
-let hidden = null; // when the words that are folded are said: [from, to]
-let whole = false; // whether nothing is folded
-let picked = null; // the word that was clicked: {from, to}
+let staying = false; // whether the words stay where they are when another part comes up
 let context = null;
 let source = null;
 let turn = 0; // counts plays, so an old one cannot go on
@@ -41,7 +37,7 @@ export function quiet() {
   source?.stop();
   source = null;
   playing = null;
-  root?.querySelectorAll(".now").forEach((w) => w.classList.remove("now"));
+  text.now(null);
   lights();
   picture();
 }
@@ -49,7 +45,9 @@ export function quiet() {
 function lights() {
   if (!root) return;
   for (const which of ["before", "after"]) $(which).setAttribute("aria-pressed", String(playing === which));
-  $("again").firstChild.textContent = playing ? "Stop" : "Play";
+  const chosen = text.selection();
+  const what = !chosen ? "Play" : chosen.count > 1 ? "Play these" : "Play from here";
+  $("again").firstChild.textContent = playing ? "Stop" : what;
 }
 
 function begin(which) {
@@ -61,21 +59,12 @@ function begin(which) {
 
 // Shows where the sound is, at `t` in the recording.
 function moment(t) {
-  if (hidden && t > hidden[0] && t < hidden[1]) {
-    whole = true;
-    words();
-  }
-  const box = $("words");
-  for (const word of box.querySelectorAll(".word")) {
-    const now = +word.dataset.from <= t && +word.dataset.to > t;
-    if (now && !word.classList.contains("now")) reveal(word);
-    word.classList.toggle("now", now);
-  }
+  text.now(t);
   picture(t);
   editor.at(t);
   const part = cur();
   // Half a minute of a long one is enough to know what it is.
-  if (playing !== "after" && !part.heard && t < part.cut_in && t > Math.min(part.cut_in - 0.3, part.cut_out + 30))
+  if (part && playing !== "after" && !part.heard && t < part.cut_in && t > Math.min(part.cut_in - 0.3, part.cut_out + 30))
     listened(part);
 }
 
@@ -203,9 +192,16 @@ async function only(which) {
   if (await (which === "before" ? stream(...around(part), mine) : join(part, mine))) quiet();
 }
 
-async function playFrom(t) {
+async function playFrom(t, to = project().length) {
   const mine = begin("words");
-  if (await stream(Math.max(0, t), view.to, mine)) quiet();
+  if (await stream(Math.max(0, t), to, mine)) quiet();
+}
+
+// Plays the words that are selected, or on from the one that is.
+function playWords() {
+  if (playing) return quiet();
+  const { from, to, count } = text.selection();
+  playFrom(from - 0.1, count > 1 ? to + 0.1 : undefined);
 }
 
 // ---- the tracks
@@ -214,8 +210,7 @@ function picture(head = null) {
   if (!root || !view || !cur()) return;
   // The words get what the tracks leave.
   const room = matchMedia(editor.FIT).matches ? root.clientHeight * 0.42 : 0;
-  const { choice } = cur();
-  drawPart($("tracks"), { ...view, tracks: tracks(), head, room, out: choice === "cut" || choice === "outtake" });
+  drawPart($("tracks"), { ...view, tracks: tracks(), head, room, out: isOut(cur()) });
 }
 
 // Its edges can be dragged. A click plays from there.
@@ -267,13 +262,14 @@ function pull(node) {
 // Shows an edge somewhere else while it is dragged.
 function shift(edge, t) {
   view[edge] = t;
-  strike();
+  text.shift({ [edge]: t });
   picture();
 }
 function back() {
   if (!cur()) return;
-  Object.assign(view, { cut_out: cur().cut_out, cut_in: cur().cut_in });
-  strike();
+  const { cut_out, cut_in } = cur();
+  Object.assign(view, { cut_out, cut_in });
+  text.shift({ cut_out, cut_in });
   picture();
 }
 
@@ -286,109 +282,48 @@ function drop(edge, from, to) {
 
 // ---- the words
 
-const middle = ([, , a, b]) => (a + b) / 2;
-const goes = (t) => t > view.cut_out && t < view.cut_in;
-
-function strike() {
-  for (const word of $("words").querySelectorAll(".word"))
-    word.classList.toggle("gone", goes((+word.dataset.from + +word.dataset.to) / 2));
+// What is done with words does nothing to the part on screen, unless they are in it or beside it.
+function onWords(choice) {
+  const chosen = text.selection();
+  if (!chosen) return;
+  quiet();
+  const { from, to, cuts } = chosen;
+  const keep = choice === "keep";
+  if (keep ? !chosen.goes : !chosen.stays) return;
+  return once(async () => {
+    if (!root) return;
+    const done = keep
+      ? await change("keep_words", { from, to, cuts })
+      : await change("cut_words", { from, to, choice, part: at });
+    if (!done) return;
+    text.clear();
+    const went = parts().find((p) => p.cut_out < to && p.cut_in > from && isOut(p));
+    if (!keep && went) at = went.id;
+    staying = true;
+    await update();
+    staying = false;
+    const near = cur() && cur().cut_out < to + 2 && cur().cut_in > from - 2;
+    if (near && cur().choice !== "keep" && state.preferences.play_after_drag) only("after");
+  });
 }
 
-function reveal(node) {
-  const box = $("words");
-  const top = node.offsetTop - box.scrollTop;
-  if (top < 0 || top + node.offsetHeight * 2 > box.clientHeight) box.scrollTop = node.offsetTop - box.clientHeight / 3;
-}
+const isOut = (p) => p.choice === "cut" || p.choice === "outtake";
 
-// What is said around the part, a line for each time someone starts. Words that go are struck out,
-// between two edges that can be dragged.
-function words() {
-  const box = $("words");
-  const lines = [];
-  const going = said.filter((w) => goes(middle(w)));
-  const fold = !whole && going.length > WORDS ? going.slice(ENDS, -ENDS) : [];
-  const folded = new Set(fold);
-  hidden = fold.length ? [fold[0][2], fold.at(-1)[3]] : null;
-  const edge = (name) => el("span", { class: "edge", "data-edge": name, title: "Drag this through the words" });
-  let line = null;
-  let who = null;
-  let last = 0;
-  for (const word of said) {
-    const [track, text, a, b] = word;
-    if (word === fold[0]) {
-      const open = () => {
-        whole = true;
-        words();
-      };
-      lines.push(el("p", {}, button(`... ${length(hidden[1] - hidden[0])} more`, open, { class: "link" })));
-      who = null;
-    }
-    if (folded.has(word)) continue;
-    if (track !== who || a - last > 4) {
-      line = el("p", {}, el("span", { class: "soft" }, `${clock(a)} ${project().tracks[track].name}`), " ");
-      lines.push(line);
-      who = track;
-    }
-    last = b;
-    const node = el("button", { type: "button", class: `word${goes(middle(word)) ? " gone" : ""}` }, text);
-    Object.assign(node.dataset, { from: a, to: b });
-    if (picked?.from === a && picked.to === b) node.setAttribute("aria-pressed", "true");
-    if (word === going[0]) line.append(edge("cut_out"));
-    line.append(node, " ");
-    if (word === going.at(-1)) line.append(edge("cut_in"), " ");
+// The buttons are about the words while some are selected.
+function chosen() {
+  if (!root) return;
+  const some = Boolean(text.selection());
+  for (const [id, one, words] of [
+    ["rej", "Keep", "Keep words"],
+    ["out", "Cut, save as outtake", "Cut words as outtake"],
+    ["acc", "Cut", "Cut words"],
+  ]) {
+    $(id).firstChild.textContent = some ? words : one;
+    $(id).disabled = !some && !cur();
   }
-  if (!lines.length) lines.push(el("p", { class: "soft" }, "Nothing is said around here."));
-  box.replaceChildren(...lines);
-  fade();
-}
-
-const fade = () => {
-  const box = $("words");
-  box?.classList.toggle("more", box.scrollHeight - box.scrollTop - box.clientHeight > 24);
-};
-
-function read(box) {
-  let edge = null; // the one that is dragged, and the word it is at
-  let word = null;
-  box.addEventListener("scroll", fade);
-  box.addEventListener("click", (e) => {
-    const node = e.target.closest(".word");
-    if (!node) return;
-    box.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
-    node.setAttribute("aria-pressed", "true");
-    picked = { from: +node.dataset.from, to: +node.dataset.to };
-    tools();
-    playFrom(picked.from - 0.1);
-  });
-  box.addEventListener("pointerdown", (e) => {
-    edge = e.target.closest(".edge")?.dataset.edge ?? null;
-    word = null;
-    if (!edge) return;
-    e.preventDefault();
-    quiet();
-    box.setPointerCapture(e.pointerId);
-  });
-  box.addEventListener("pointermove", (e) => {
-    const node = edge && document.elementFromPoint(e.clientX, e.clientY)?.closest("#words .word");
-    if (!node) return;
-    const [from, to] = [+node.dataset.from, +node.dataset.to];
-    if (edge === "cut_out" ? from >= view.cut_in - 0.2 : to <= view.cut_out + 0.2) return;
-    word = [from, to];
-    shift(edge, edge === "cut_out" ? from : to);
-  });
-  box.addEventListener("pointerup", () => {
-    const was = edge;
-    edge = null;
-    if (was && word) drop(was, ...word);
-  });
-  box.addEventListener("pointercancel", () => {
-    if (edge) back();
-    edge = null;
-  });
-}
-
-function tools() {
-  $("first").disabled = $("last").disabled = !picked;
+  $("again").disabled = !some && !cur();
+  $("bar").classList.toggle("words", some);
+  lights();
 }
 
 // ---- doing things
@@ -461,10 +396,16 @@ export async function render(autoplay) {
   const part = cur();
   const count = (...choices) => parts().filter((p) => choices.includes(p.choice)).length;
   const tally = parts().length ? `${count("cut", "outtake")} cut, ${count("keep")} kept, ${count("open")} to go` : "";
-  $("one").hidden = !part;
-  $("done").hidden = Boolean(part);
-  for (const id of ["again", "mark", "rej", "out", "acc"]) $(id).disabled = !part;
+  for (const id of ["about", "tracks", "tools"]) $(id).hidden = !part;
+  $("answered").hidden = Boolean(part);
+  $("mark").disabled = !part;
+  chosen();
+  const now = part && [part.id, part.cut_out, part.cut_in].join(" ");
+  if (view?.key !== now) quiet();
+  await filling;
+  if (!root) return;
   if (!part) {
+    text.draw(null);
     quiet();
     view = null;
     editor.where("", tally);
@@ -474,57 +415,51 @@ export async function render(autoplay) {
   spot = part.cut_out;
   const place = parts().indexOf(part) + 1;
   editor.where(`Part ${place} of ${parts().length}: ${part.title}, ${length(part.cut_in - part.cut_out)}`, tally);
-  const why = part.quoted ? WHY[part.kind](part.why) : sentence(part.why) || "You pointed this out";
+  const why = part.quoted ? WHY[part.kind](part.why) : sentence(part.why) || (part.kind === "picked" ? "You picked these words" : "You pointed this out");
   $("why").textContent = `${why}. ${DONE[part.choice] ? `${DONE[part.choice]} Answering again changes it.` : ""}`;
-  $("unheard").hidden = part.heard;
+  $("unheard").hidden = part.heard || part.kind === "picked";
   $("mark").setAttribute("aria-pressed", String(part.marker !== null));
   $("note").hidden = part.marker === null;
   if (document.activeElement !== $("note")) $("note").value = part.marker || "";
   for (const [id, choice] of [["rej", "keep"], ["out", "outtake"], ["acc", "cut"]])
     $(id).setAttribute("aria-pressed", String(part.choice === choice));
-  const now = [part.id, part.cut_out, part.cut_in].join(" ");
   if (view?.key !== now) await load(part, now);
-  else if (!playing) picture();
+  else {
+    text.draw(part);
+    if (!playing) picture();
+  }
   if (view?.key !== now || !root) return;
   if (!playing) editor.at(part.cut_out);
   if (autoplay) play();
 }
 
+let filling = null; // done once the words are there
 let wanted = null; // the one that is loaded, so that an older one that comes in later is left
 async function load(part, key) {
-  quiet();
   const other = view?.id !== part.id;
   wanted = key;
-  if (other) {
-    whole = false;
-    $("words").replaceChildren();
-  }
-  picked = null;
-  tools();
+  const stay = staying;
   const [from, to] = [Math.max(0, part.cut_out - BESIDE), Math.min(project().length, part.cut_in + BESIDE)];
-  const both = await attempt(() => Promise.all([ask("around", { from, to }), ask("overview", { steps: 1200, from, to })]));
-  if (!both || !root || wanted !== key || at !== part.id) return;
-  said = both[0].words.sort((x, y) => x[2] - y[2]);
-  view = { key, id: part.id, from, to, peaks: both[1], cut_out: part.cut_out, cut_in: part.cut_in };
-  words();
+  const peaks = await attempt(() => ask("overview", { steps: 1200, from, to }));
+  if (!peaks || !root || wanted !== key || at !== part.id) return;
+  view = { key, id: part.id, from, to, peaks, cut_out: part.cut_out, cut_in: part.cut_in };
+  text.draw(part);
   picture();
-  const first = $("words").querySelector(".edge");
-  if (other && first) $("words").scrollTop = first.offsetTop - $("words").clientHeight / 3;
-  fade();
+  if (other && !stay) text.show();
 }
 
 // Every part has an answer, or there are none.
 function finished() {
   const some = parts().length;
   const left = project().cuts.filter((c) => stateOf(c) === "open").length;
-  $("done").replaceChildren(
+  $("answered").replaceChildren(
     el("h2", {}, some ? "Every longer part is answered" : "No longer parts"),
     el(
       "p",
       { class: "soft" },
       some
-        ? "You can still go back to any of them and change it, with Back or on the timeline above. One that was cut comes back whole, with the cuts inside it."
-        : "Nothing was found that sounds like chatter around the show, a retake or production talk.",
+        ? "You can still go back to any of them, with Back or on the timeline above. To cut anything else, select it below."
+        : "Nothing was found that sounds like chatter around the show, a retake or production talk. To cut anything yourself, select it below.",
     ),
     el(
       "div",
@@ -541,7 +476,6 @@ function build() {
     if (hint) node.append(" ", el("small", {}, hint));
     return node;
   };
-  const from = (edge) => () => picked && drop(edge, picked.from, picked.to);
   return el(
     "div",
     { id: "parts" },
@@ -550,7 +484,7 @@ function build() {
       { id: "one", class: "panel" },
       el(
         "div",
-        { class: "row" },
+        { class: "row", id: "about" },
         el("p", { id: "why" }),
         el("span", { id: "unheard", class: "badge" }, "Not heard yet"),
         el("input", {
@@ -573,28 +507,28 @@ function build() {
         small("before", "All of it as recorded", "1", () => only("before")),
         small("after", "With it cut", "2", () => only("after")),
         el("span", { class: "gap" }),
-        el("span", { class: "soft" }, "Click a word to hear it, or drag the red edges."),
-        small("first", "Cut starts here", "", from("cut_out")),
-        small("last", "Cut ends here", "", from("cut_in")),
+        el("span", { class: "soft" }, "Select words to cut, keep or play them, or drag the red edges."),
       ),
-      el("div", { id: "words", role: "group", "aria-label": "What is said" }),
+      el("section", { id: "answered", hidden: true }),
+      el("div", { id: "words", role: "group", tabindex: 0, "aria-label": "The transcript" }),
     ),
-    el("section", { id: "done", class: "panel", hidden: true }),
   );
 }
+
+const reply = (choice) => (text.selection() ? onWords(choice) : answer(choice));
 
 const controls = () =>
   el(
     "div",
     { id: "bar", class: "panel three" },
-    key("again", "Play", "Space", () => (playing ? quiet() : play())),
+    key("again", "Play", "Space", () => (text.selection() ? playWords() : playing ? quiet() : play())),
     key("prev", "Back", "Left", () => go(-1)),
     key("skip", "Next", "Right", () => go(1)),
     key("mark", "Marker", "M", () => mark(), { "aria-pressed": "false" }),
     el("span", { class: "gap" }),
-    key("rej", "Keep", "R", () => answer("keep"), { class: "b no" }),
-    key("out", "Cut, save as outtake", "O", () => answer("outtake")),
-    key("acc", "Cut", "Enter", () => answer("cut"), { class: "b go" }),
+    key("rej", "Keep", "R", () => reply("keep"), { class: "b no" }),
+    key("out", "Cut, save as outtake", "O", () => reply("outtake")),
+    key("acc", "Cut", "Enter", () => reply("cut"), { class: "b go" }),
   );
 
 const KEYS = {
@@ -608,7 +542,7 @@ const KEYS = {
   1: () => only("before"),
   2: () => only("after"),
 };
-addEventListener("keydown", (e) => root && editor.press(e, KEYS));
+addEventListener("keydown", (e) => root && !text.press(e) && editor.press(e, KEYS));
 
 // ---- finding more, which goes with the settings
 
@@ -676,19 +610,20 @@ export function sync() {
 // ---- the tab
 
 export function start(bench, bottom) {
-  root = build();
+  const mine = (root = build());
   foot = bottom;
   bench.replaceChildren(root);
   foot.replaceChildren(controls());
   pull($("tracks"));
-  read($("words"));
+  text.start($("words"), { cut: onWords, keep: () => onWords("keep"), play: playWords, shift, drop, back, quiet, chosen });
+  filling = attempt(() => ask("around", { from: 0, to: project().length })).then((all) => all && root === mine && text.fill(all.words));
   // A click leaves the keys to the part: Enter cuts it and does not press this again.
   root.addEventListener("click", (e) => e.detail && e.target.closest("button")?.blur());
-  tools();
 }
 
 export function stop() {
   if (root) quiet();
+  text.stop();
   root = null;
   foot = null;
   view = null;
@@ -699,7 +634,6 @@ export const pick = (id) => (at = id);
 export function redraw() {
   // While it is played, the next moment draws it.
   if (!playing) picture();
-  fade();
 }
 export function forget() {
   at = null;

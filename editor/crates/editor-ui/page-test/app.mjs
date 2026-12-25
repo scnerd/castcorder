@@ -27,9 +27,11 @@ function record(recordings, name, seconds, said) {
   wav.writeUInt16LE(16, 34);
   wav.write("data", 36);
   wav.writeUInt32LE(n * 2, 40);
+  let next = 0;
   for (let i = 0; i < n; i++) {
     const t = i / RATE;
-    const now = said.find(([, a, b]) => t >= a && t < b);
+    while (said[next]?.[2] <= t) next++;
+    const now = said[next]?.[1] <= t ? said[next] : null;
     const level = now ? 0.3 : 0.0005;
     const pitch = now?.[0] === "um" ? 110 : 330;
     wav.writeInt16LE(Math.round(level * Math.sin(2 * Math.PI * pitch * t) * 32767), 44 + i * 2);

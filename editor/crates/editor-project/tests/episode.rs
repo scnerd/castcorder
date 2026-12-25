@@ -659,3 +659,71 @@ fn a_cut_copy_follows_every_answer() {
     assert_eq!(std::fs::read(&flac).unwrap(), recorded);
     assert_eq!(read("ann.xmp"), "not ours");
 }
+
+#[test]
+fn l7_words_are_cut_and_put_back_like_text() {
+    let desk = Desk::new();
+    // Three words without a pause between them, and one by itself.
+    let path = desk.speaker(
+        "Ann.wav",
+        &[
+            ("one", 2.0, 2.5),
+            ("two", 2.52, 3.0),
+            ("three", 3.02, 3.5),
+            ("four", 3.52, 4.0),
+            ("five", 8.0, 9.0),
+        ],
+    );
+    let files = Input::Files(vec![LooseFile { path, at: 0.0 }]);
+    let (mut project, mut audio) = desk.open(files);
+    let said = |project: &Project| -> Vec<(f64, f64)> {
+        let seconds = |at: i64| (at as f64 / f64::from(RATE) * 100.0).round() / 100.0;
+        let parts = project.parts().iter();
+        parts
+            .map(|p| (seconds(p.cut.cut_out), seconds(p.cut.cut_in)))
+            .collect()
+    };
+    let word = |from, to| Span::new(at(from), at(to));
+
+    let (two, three) = (word(2.52, 3.0), word(3.02, 3.5));
+    project
+        .cut_words(two, Choice::Cut, None, &mut audio)
+        .unwrap();
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.03 && (a.1 - b.1).abs() < 0.03;
+    // Its edges are in the quiet between the words, and the words beside it stay whole.
+    assert!(
+        near(said(&project)[0], (2.51, 3.01)),
+        "{:?}",
+        said(&project)
+    );
+    project
+        .cut_words(three, Choice::Cut, None, &mut audio)
+        .unwrap();
+    assert_eq!(said(&project).len(), 1, "it joins the one beside it");
+    assert!(
+        near(said(&project)[0], (2.51, 3.51)),
+        "{:?}",
+        said(&project)
+    );
+    project.cuts().unwrap();
+    project.keep_words(two, &[], &mut audio).unwrap();
+    assert!(
+        near(said(&project)[0], (3.01, 3.51)),
+        "{:?}",
+        said(&project)
+    );
+    project.keep_words(three, &[], &mut audio).unwrap();
+    assert!(project.parts().is_empty());
+
+    // Some of a suggestion can go by itself, and what is left of it is not asked about again.
+    let all = word(2.0, 4.0);
+    let cut = audio.take_out(all, &project.style);
+    project.point_out(PartKind::Before, all, cut).unwrap();
+    let id = project.parts()[0].id;
+    project
+        .cut_words(two, Choice::Cut, Some(id), &mut audio)
+        .unwrap();
+    let part = &project.parts()[0];
+    assert_eq!((part.id, part.kind, part.said), (id, PartKind::Picked, two));
+    assert_eq!(project.parts().len(), 1);
+}

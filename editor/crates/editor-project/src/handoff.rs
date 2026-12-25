@@ -226,6 +226,7 @@ fn explain_part(part: &Part, rate: u32) -> String {
         PartKind::Retake => "an earlier take",
         PartKind::Talk => "production talk",
         PartKind::Outtake => "an outtake",
+        PartKind::Picked => "words by hand",
     };
     format!("Cut {what}, {}", minutes(part.cut.removed(), rate))
 }

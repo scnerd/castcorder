@@ -16,6 +16,8 @@ pub enum PartKind {
     Talk,
     /// A funny mishap.
     Outtake,
+    /// Words that the person picked out.
+    Picked,
 }
 
 /// A part found in the transcript.

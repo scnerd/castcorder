@@ -75,7 +75,7 @@ const hello = "Hello and welcome to the bread show.".split(" ").map((w, i) => [w
 const longer = await open("Bread 18", 130, { Ann: [...talk(2), ...hello, ...talk(50)], Ben: [], Cat: [] });
 await longer.run(async () => {
   const { page, ok, shot, until } = longer;
-  await page.locator(".word.gone").first().waitFor();
+  await page.locator(".word.maybe").first().waitFor();
   for (const settings of [false, true]) {
     if ((await page.locator("#tune").isVisible()) !== settings) await page.click("#settings");
     for (const [width, height] of [[1000, 680], [1280, 720], [1511, 1095], [2560, 1300]]) {
@@ -90,7 +90,7 @@ await longer.run(async () => {
           }),
         `the longer parts to fit ${size}`,
       );
-      for (const id of ["#acc", "#out", "#before", "#last"]) await page.locator(id).click({ trial: true, force: id === "#last" });
+      for (const id of ["#acc", "#out", "#before"]) await page.locator(id).click({ trial: true });
       await shot(`fit-parts-${width}x${height}${settings ? "-settings" : ""}`);
     }
   }

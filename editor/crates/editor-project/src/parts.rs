@@ -1,5 +1,5 @@
-use crate::{Project, Result, Show};
-use editor_core::{Cut, CutList, Span, Suggestion};
+use crate::{Audio, Project, Result, Show};
+use editor_core::{Cut, CutList, Decision, Span, Suggestion, SuggestionId};
 use editor_find::{FoundPart, PartKind, Phrases};
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,7 @@ impl Part {
             PartKind::Retake => "Said again right after",
             PartKind::Talk => "Production talk",
             PartKind::Outtake => "Maybe an outtake",
+            PartKind::Picked => "Picked by you",
         }
     }
 }
@@ -174,6 +175,131 @@ impl Project {
         Ok(())
     }
 
+    /// Takes out words that the person picked, wherever they are (L7). What goes right beside them
+    /// becomes one part with them, and so does the part `on_screen` if it is not answered yet. Any
+    /// other part that they are in is about just these words from then on.
+    pub fn cut_words(
+        &mut self,
+        picked: Span,
+        choice: Choice,
+        on_screen: Option<u64>,
+        audio: &mut Audio,
+    ) -> Result<()> {
+        if !choice.is_out() || picked.is_empty() {
+            return Err("there is nothing to cut".into());
+        }
+        let style = self.style.clone();
+        let mut said = picked;
+        let mut joined: Vec<u64> = Vec::new();
+        let cut = loop {
+            let cut = audio.take_out_words(said, &style)?;
+            let joins = |p: &&Part| {
+                let open = Some(p.id) == on_screen && p.choice == Choice::Open;
+                p.cut.reach().overlaps(cut.reach())
+                    && !joined.contains(&p.id)
+                    && (p.choice.is_out() || (open && !holds(p.said, picked)))
+            };
+            let Some(part) = self.parts.iter().find(joins) else {
+                break cut;
+            };
+            joined.push(part.id);
+            said = hull(said, part.said);
+        };
+        let under: Vec<u64> = (self.parts.iter())
+            .filter(|p| p.said.overlaps(said) && !joined.contains(&p.id))
+            .map(|p| p.id)
+            .collect();
+        let Some(id) = joined.first().or(under.first()).copied() else {
+            let found = FoundPart {
+                kind: PartKind::Picked,
+                said,
+                why: String::new(),
+                quoted: false,
+                confidence: 1.0,
+            };
+            let id = self.add_part(found, cut, true);
+            return self.choose(id, choice);
+        };
+        let part = self.part_mut(id)?;
+        if !holds(said, part.said) {
+            (part.kind, part.quoted) = (PartKind::Picked, false);
+            part.why.clear();
+        }
+        if !part.choice.is_out() {
+            part.choice = choice;
+        }
+        (part.said, part.cut, part.moved) = (said, cut, true);
+        let gone = |p: &Part| p.id != id && (joined.contains(&p.id) || under.contains(&p.id));
+        self.parts.retain(|p| !gone(p));
+        self.parts.sort_by_key(|p| (p.cut.cut_out, p.id));
+        Ok(())
+    }
+
+    /// Leaves words in that would go: out of every part they are in, which may leave a part on
+    /// either side of them, and `small` cuts are rejected (L7).
+    pub fn keep_words(
+        &mut self,
+        picked: Span,
+        small: &[SuggestionId],
+        audio: &mut Audio,
+    ) -> Result<()> {
+        for id in small {
+            self.answer(*id, Decision::Rejected)?;
+        }
+        let style = self.style.clone();
+        let there = |p: &&Part| p.choice != Choice::Keep && p.said.overlaps(picked);
+        let touched: Vec<Part> = self.parts.iter().filter(there).cloned().collect();
+        for part in touched {
+            let sides = [
+                Span::new(part.said.start, picked.start),
+                Span::new(picked.end, part.said.end),
+            ];
+            let mut left = Vec::new();
+            for side in sides {
+                if let Some(side) = audio.spoken(side) {
+                    left.push((side, audio.take_out_words(side, &style)?));
+                }
+            }
+            let two = left.len() == 2;
+            let Some((said, cut)) = left.first().copied() else {
+                if part.kind == PartKind::Picked {
+                    self.parts.retain(|p| p.id != part.id);
+                } else {
+                    self.part_mut(part.id)?.choice = Choice::Keep;
+                }
+                continue;
+            };
+            let now = self.part_mut(part.id)?;
+            (now.said, now.cut, now.moved) = (said, cut, true);
+            if two {
+                // The show starts after the last of them, and ends before the first.
+                if now.kind == PartKind::Before {
+                    now.kind = PartKind::Picked;
+                }
+                let kind = match part.kind {
+                    PartKind::After => PartKind::Picked,
+                    kind => kind,
+                };
+                let (said, cut) = left[1];
+                let found = FoundPart {
+                    kind,
+                    said,
+                    why: part.why,
+                    quoted: part.quoted,
+                    confidence: part.confidence,
+                };
+                let id = self.add_part(found, cut, true);
+                self.part_mut(id)?.choice = part.choice;
+            }
+        }
+        self.parts.sort_by_key(|p| (p.cut.cut_out, p.id));
+        let gone: Vec<Cut> = self.gone().map(|p| p.cut).collect();
+        if gone.windows(2).any(|w| w[0].reach().overlaps(w[1].reach())) {
+            return Err("there is not enough room for these words between two cuts".into());
+        }
+        Ok(())
+    }
+
     fn check_clear(&self, id: u64, cut: Cut) -> Result<()> {
         let hit = |p: &&Part| p.id != id && p.cut.reach().overlaps(cut.reach());
         match self.gone().find(hit) {
@@ -223,4 +349,13 @@ impl Project {
         let all = self.gone().map(|p| p.cut).chain(small);
         Ok(CutList::new(all).map_err(|e| e.to_string())?)
     }
+}
+
+fn hull(a: Span, b: Span) -> Span {
+    Span::new(a.start.min(b.start), a.end.max(b.end))
+}
+
+/// Whether all of `inner` is in `outer`.
+fn holds(outer: Span, inner: Span) -> bool {
+    outer.start <= inner.start && outer.end >= inner.end
 }

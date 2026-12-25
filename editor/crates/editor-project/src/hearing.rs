@@ -426,6 +426,73 @@ impl Audio {
             .take_out(said, &style.joins, self.episode.length())
     }
 
+    /// The cut that takes out words the person picked, and no others (L7). Where there is no pause
+    /// beside them, its edge is where it is quietest between the last word that stays and the first
+    /// that goes, as word times are loose.
+    pub fn take_out_words(&mut self, said: Span, style: &ShowStyle) -> Result<Cut> {
+        let mut cut = self.take_out(said, style);
+        let length = self.episode.length();
+        let middles = || {
+            let words = self.room.speakers().iter().flat_map(|s| &s.words);
+            words.map(|w| i64::midpoint(w.at.start, w.at.end))
+        };
+        let inside = |at: &i64| *at > said.start && *at < said.end;
+        let first = middles().filter(inside).min().unwrap_or(said.start);
+        let last = middles().filter(inside).max().unwrap_or(said.end);
+        let before = middles().filter(|at| *at <= said.start).max().unwrap_or(0);
+        let after = middles().filter(|at| *at >= said.end).min();
+        let after = after.unwrap_or(length);
+        let mut tight = false;
+        if cut.cut_out < before || cut.cut_out > first {
+            cut.cut_out = self.quietest(Span::new(before, first), said.start)?;
+            tight = true;
+        }
+        if cut.cut_in < last || cut.cut_in > after {
+            cut.cut_in = self.quietest(Span::new(last, after), said.end)?;
+            tight = true;
+        }
+        cut.cut_in = cut.cut_in.max(cut.cut_out + 1);
+        if tight {
+            let shortest = samples(style.joins.min_fade, self.episode.rate);
+            // What is before the start or after the end cannot be faded into.
+            let room = cut.cut_out.min(length - cut.cut_in) * 2;
+            cut.fade = shortest.min(cut.removed()).min(room).max(0);
+        }
+        Ok(cut)
+    }
+
+    /// Where the least is heard in a stretch, all speakers taken together and not far from `near`.
+    fn quietest(&mut self, within: Span, near: i64) -> Result<i64> {
+        let rate = self.episode.rate;
+        let far = samples(0.4, rate);
+        let within = Span::new(within.start.max(near - far), within.end.min(near + far));
+        let step = samples(0.01, rate).max(1);
+        if within.len() < 3 * step {
+            return Ok(near.clamp(within.start, within.end.max(within.start)));
+        }
+        let seconds = |at: i64| at as f64 / f64::from(rate);
+        let mut loud = vec![0.0; usize::try_from(within.len() / step).unwrap_or(0)];
+        for reel in self.speakers.clone() {
+            let heard = self.play(reel, seconds(within.start), seconds(within.end))?;
+            for (sum, part) in loud.iter_mut().zip(heard.chunks(step as usize)) {
+                *sum += part.iter().map(|s| f64::from(s * s)).sum::<f64>();
+            }
+        }
+        let quiet = |i: &usize| loud[i - 1] + loud[*i] + loud[i + 1];
+        let best = (1..loud.len() - 1).min_by(|a, b| quiet(a).total_cmp(&quiet(b)));
+        Ok(best.map_or(near, |i| within.start + i as i64 * step + step / 2))
+    }
+
+    /// From the first word said in a stretch to the last, or nothing if none is.
+    pub fn spoken(&self, span: Span) -> Option<Span> {
+        let words = self.room.speakers().iter().flat_map(|s| &s.words);
+        let inside = words.map(|w| w.at).filter(|at| {
+            let middle = i64::midpoint(at.start, at.end);
+            middle > span.start && middle < span.end
+        });
+        inside.reduce(|a, b| Span::new(a.start.min(b.start), a.end.max(b.end)))
+    }
+
     /// How the episode starts and ends, by the words said between two moments.
     pub fn phrases(&self, starts: i64, ends: i64) -> Phrases {
         phrases(self.room.speakers(), starts, ends)

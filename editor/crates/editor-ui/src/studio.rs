@@ -161,6 +161,21 @@ struct PartEdges {
     to: f64,
 }
 
+/// Words the person picked in the transcript.
+#[derive(Deserialize)]
+struct Picked {
+    from: f64,
+    to: f64,
+    /// What becomes of them, if they go.
+    #[serde(default)]
+    choice: Choice,
+    /// The part on screen.
+    part: Option<u64>,
+    /// The small cuts that take some of them out.
+    #[serde(default)]
+    cuts: Vec<SuggestionId>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Which {
@@ -250,6 +265,18 @@ impl Studio {
             }
             "heard" => self.heard(read(input)?),
             "part" => self.part(read(input)?),
+            "cut_words" => {
+                let words: Picked = read(input)?;
+                self.change_words(&words, |p, said, audio| {
+                    p.cut_words(said, words.choice, words.part, audio)
+                })
+            }
+            "keep_words" => {
+                let words: Picked = read(input)?;
+                self.change_words(&words, |p, said, audio| {
+                    p.keep_words(said, &words.cuts, audio)
+                })
+            }
             "ask_helper" => {
                 self.ask_helper()?;
                 self.state()
@@ -631,13 +658,26 @@ impl Studio {
             return Err("a part has to end after it starts".into());
         }
         let cut = {
-            let audio = lock(&self.0.audio);
-            let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
-            audio.take_out(said, &project.style)
+            let mut audio = lock(&self.0.audio);
+            let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+            audio.take_out_words(said, &project.style)?
         };
         self.change(|p| match edges.part {
             Which::There(id) => p.move_part(id, said, cut),
             Which::New(kind) => p.point_out(kind, said, cut),
+        })
+    }
+
+    fn change_words(
+        &self,
+        words: &Picked,
+        change: impl FnOnce(&mut Project, Span, &mut Audio) -> Result<()>,
+    ) -> Result<Value> {
+        self.change(|p| {
+            let said = Span::new(samples(words.from, p.rate), samples(words.to, p.rate));
+            let mut audio = lock(&self.0.audio);
+            let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+            change(p, said, audio)
         })
     }
 

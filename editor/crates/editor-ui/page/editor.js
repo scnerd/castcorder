@@ -1,4 +1,4 @@
-// The editor: one view of the episode with tabs for its longer parts, its cuts and writing it.
+// The editor: one view of the episode with tabs for its transcript with the longer parts, its cuts and writing it.
 // They can be gone through in any order, and whatever was answered can be changed on any of them.
 import { ask, attempt, button, change, el, episode, say, show, state } from "/app.js";
 import { clock, drawOver, overAt } from "/draw.js";
@@ -11,7 +11,7 @@ import * as write from "/write.js";
 // Where the page is as high as the window, and never scrolls. As in app.css.
 export const FIT = "(min-width: 1000px) and (min-height: 600px)";
 
-const TABS = { parts: "Longer parts", cuts: "Cuts", write: "Write the edit" };
+const TABS = { parts: "Transcript", cuts: "Cuts", write: "Write the edit" };
 const VIEWS = { parts, cuts: pass, write };
 
 let root = null; // the editor while it is on the page

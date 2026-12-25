@@ -33,7 +33,7 @@ const answers = async () => (await project()).cuts.filter((c) => c.decision !== 
 
 await app.run(async () => {
   await here("parts");
-  await page.waitForSelector(".word.gone");
+  await page.waitForSelector(".word.maybe");
   const all = (await project()).cuts.length;
   assert.equal(await count("parts"), "2 to go");
   assert.equal(await count("cuts"), `${all} to go`);
@@ -102,7 +102,7 @@ await app.run(async () => {
   await tab("cuts");
   await tab("parts");
   assert.match(await page.textContent("#again"), /^Play/);
-  await page.waitForSelector(".word.gone");
+  await page.waitForSelector(".word.maybe");
   assert.equal(await page.locator(".word.now").count(), 0);
   ok("leaving a tab stops what it was playing");
 
@@ -114,7 +114,7 @@ await app.run(async () => {
   await here("cuts");
   await tab("parts");
   await page.keyboard.press("z");
-  await page.locator(".word.gone").first().waitFor();
+  await page.locator(".word.maybe").first().waitFor();
   ok("a setting shows what it does on the tab that is open");
 
   const before = readdirSync(folder).sort();

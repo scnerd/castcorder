@@ -140,14 +140,19 @@ Rules carry an id so tests can name them. Never reuse an id.
   that is the surest sign.
 - **L4** Each longer part stays in until the person says otherwise. It can be cut, or cut and saved
   as an outtake. They come up one at a time like the cuts, and play as recorded and then without
-  the part; of a long one, its start and its end. Its edges are moved by picking a word, or dragged
-  on the tracks or through the words. It is faded like any other cut, never shorter
+  the part; of a long one, its start and its end. Its edges are dragged on the tracks or through the
+  words. It is faded like any other cut, never shorter
   than the style's shortest fade even where there is no pause. The person can also say where the show starts
   and ends.
 - **L5** Small cuts inside a part that goes no longer count and are not asked about. They come back
   with the part.
 - **L6** A language model of the person's own choice can look for more. It is asked only when they
   say so, and is sent words, never sound.
+- **L7** The whole transcript is there to be edited as text: words are selected with the mouse or the
+  keys, played, cut and put back, wherever they are. What goes is struck out, accepted ums too, and
+  what is only suggested is tinted. A cut takes the words that were picked and no others: without a
+  pause beside them, its edge is where it is quietest between two words. Words right beside a cut
+  join it, and putting some back can leave a cut on either side.
 
 ### The fast pass
 
