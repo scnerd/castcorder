@@ -78,8 +78,8 @@ function impact({ cuts, left, parts }) {
 
 // The panel. `tune(style)` is called while a slider moves, `rest()` when it is let go, `find(kind)`
 // to show a cut of that kind, `episode()` to change the episode's name and tracks,
-// and `more` is shown below the rest.
-export function panel(state, { tune, rest, find, episode, more }) {
+// `finder` goes with the longer parts, and `more` is shown below the rest.
+export function panel(state, { tune, rest, find, episode, finder, more }) {
   let style = structuredClone(state.project.style);
   const session = state.project.session;
   const opened = impact(state.project);
@@ -169,6 +169,7 @@ export function panel(state, { tune, rest, find, episode, more }) {
       texts[title],
       ...ticks.map(tick),
       ...numbers.map(number),
+      title === "Longer parts" ? finder : null,
       kind ? button(`Show ${kind === "um" ? "an um" : "a pause"}`, () => find(kind), { class: "b small" }) : null,
     );
   };

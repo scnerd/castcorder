@@ -2,7 +2,7 @@
 import { ask, attempt, button, change, el, say, state } from "/app.js";
 import { drawAfter, drawBefore, grab, layout, readColours } from "/draw.js";
 import * as editor from "/editor.js";
-import { go as open, once, shows, tracks, tuner, update } from "/editor.js";
+import { FIT, go as open, key, once, shows, tracks, tuner, update } from "/editor.js";
 import { panel, stateOf } from "/scores.js";
 
 let root = null; // the tab's part of the page while it is open
@@ -16,8 +16,6 @@ let playing = null; // {which, source, begun, from, map}
 let turn = 0; // counts plays, so an old one cannot go on
 const pieces = new Map(); // what is loaded around each cut
 
-// Where the page is as high as the window, and never scrolls. As in app.css.
-const FIT = "(min-width: 1000px) and (min-height: 600px)";
 const $ = (id) => root?.querySelector(`#${id}`) || foot?.querySelector(`#${id}`);
 const project = () => state.project;
 const likes = () => state.preferences;
@@ -648,11 +646,6 @@ export const listening = () =>
 
 // What stays at the bottom of the window.
 function controls() {
-  const key = (name, text, hint, act, more) => {
-    const node = button(text, act, { id: name, ...more });
-    node.append(el("small", {}, hint));
-    return node;
-  };
   return [
     el(
       "div",
@@ -731,20 +724,7 @@ const KEYS = {
   1: () => play("before"),
   2: () => play("after"),
 };
-addEventListener("keydown", (e) => {
-  if (!root || document.querySelector("dialog[open]")) return;
-  const typing = e.target.matches("input:not([type=checkbox],[type=range]),select");
-  const key = e.key.toLowerCase();
-  // The arrows move a slider, and everything else goes on as usual: it can be moved and played.
-  if (e.target.matches("input[type=range]") && key.startsWith("arrow")) return;
-  if (e.ctrlKey || e.metaKey || e.altKey || typing || e.target.matches("summary")) return;
-  // A button that was tabbed to does its own thing.
-  if (e.target.matches("button") && (key === "enter" || key === " ") && !e.target.closest("#bar"))
-    return;
-  if (!KEYS[key]) return;
-  e.preventDefault();
-  if (!e.repeat) KEYS[key]();
-});
+addEventListener("keydown", (e) => root && editor.press(e, KEYS));
 
 // ---- the tab
 

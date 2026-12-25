@@ -21,49 +21,70 @@ const app = await open("Bread 13", LONG, {
   ],
   Ben: [...speak(6, "Much better, thank you."), ...speak(40, "It does, it really does.")],
 });
-const { page, ok, shot, project, until, folder } = app;
+const { page, lit, ok, shot, project, until, folder } = app;
 await app.run(async () => {
-  await page.waitForSelector("#parts .part");
-  const titles = await page.locator("#parts .open b").allTextContents();
-  assert.deepEqual(
-    titles.map((t) => t.split(",")[0]),
-    ["Before the show", "Said again right after", "After the show"],
-  );
-  ok("the longer parts are shown first");
+  const where = () => page.textContent("#where");
+  const at = (n, title) => until(async () => (await where()).startsWith(`Part ${n} of 3: ${title}`), title);
+  const stopped = () => until(async () => (await page.textContent("#again")).startsWith("Play"), "the end", 15);
+  const word = (name) => page.locator("#words").getByRole("button", { name, exact: true });
+  const saying = async (...words) => {
+    const said = [];
+    await until(async () => said.push(...(await lit())) && words.every((w) => said.includes(w)), words.join(" "), 8);
+  };
+  await at(1, "Before the show");
   await page.waitForSelector(".word.gone");
   await shot("parts");
   assert.equal(await page.locator(".word.gone").count(), 10);
+  assert.equal(await page.locator(".edge").count(), 2);
+  ok("the longer parts are shown first, one at a time");
 
   // The question belongs in the show after all: the part ends before Ben answers.
-  await page.getByRole("button", { name: "now?", exact: true }).click();
-  await page.locator(".word.now", { hasText: "now?" }).waitFor();
-  await until(async () => (await page.locator(".word.now").textContent().catch(() => "")) === "Much", "the next word");
+  await word("now?").click();
+  await saying("now?", "Much");
   ok("a word that is clicked is played, and the words light up as they are said");
   await page.getByRole("button", { name: "Cut ends here" }).click();
   await until(async () => (await project()).parts[0].said[1] < 5, "the edge to move");
-  await page.getByRole("button", { name: "Much", exact: true }).waitFor();
   await until(async () => (await page.locator(".word.gone").count()) === 6, "the words to follow");
-  await page.getByRole("button", { name: "thank", exact: true }).click();
-  await page.getByRole("button", { name: "Cut ends here" }).click();
+  await page.locator("#after[aria-pressed=true]").waitFor();
+  await page.keyboard.press("Space");
+  await stopped();
+  const edge = await page.locator('.edge[data-edge="cut_in"]').boundingBox();
+  const to = await word("thank").boundingBox();
+  await page.mouse.move(edge.x + 3, edge.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 4 });
+  await until(async () => (await page.locator(".word.gone").count()) > 7, "the words to follow the edge");
+  await page.mouse.up();
   await until(async () => (await project()).parts[0].said[1] > 5, "the edge to move back");
-  ok("an edge moves to the word that was picked");
+  await page.locator("#after[aria-pressed=true]").waitFor();
+  await page.keyboard.press("Space");
+  await stopped();
+  ok("an edge moves to the word that was picked, or is dragged through the words");
 
-  const nth = (n) => page.locator(".part").nth(n);
-  assert.equal(await page.getByText("Not heard yet").count(), 3);
-  await nth(1).getByRole("button", { name: "Play as recorded" }).click();
-  await nth(1).locator(".word.now").first().waitFor();
+  assert.ok(await page.locator("#unheard").isVisible());
+  await page.keyboard.press("2");
+  await saying("Hello");
+  await page.keyboard.press("Space");
+  await stopped();
+  assert.equal((await project()).parts[0].heard, false);
+  await page.keyboard.press("ArrowRight");
+  await at(2, "Said again right after");
+  await page.locator("#before[aria-pressed=true]").waitFor();
+  await page.locator(".word.now").first().waitFor();
   await shot("parts-playing");
   await until(async () => (await project()).parts[1].heard, "the part to be heard", 20);
-  await until(async () => (await page.getByText("Not heard yet").count()) === 2, "the badge to go");
-  await until(async () => (await page.getByRole("button", { name: "Stop" }).count()) === 0, "the end", 10);
-  await nth(0).getByRole("button", { name: "Play with it cut" }).click();
-  await nth(0).locator(".word.now", { hasText: "Hello" }).waitFor();
+  await page.locator("#after[aria-pressed=true]").waitFor();
+  await page.locator("#unheard").waitFor({ state: "hidden" });
+  await stopped();
+  ok("the next one plays by itself, as recorded and then with it cut");
+  await page.keyboard.press("ArrowLeft");
+  await at(1, "Before the show");
+  assert.ok(await page.locator("#unheard").isVisible());
+  await page.locator("#before[aria-pressed=true]").waitFor();
   await page.keyboard.press("Space");
-  await until(async () => (await page.getByRole("button", { name: "Stop" }).count()) === 0, "it to stop");
-  assert.equal((await project()).parts[0].heard, false);
-  ok("every part plays as recorded and with it cut, and says until then that it was not heard");
+  await stopped();
 
-  const wave = await nth(0).locator("canvas").boundingBox();
+  const wave = await page.locator("#tracks").boundingBox();
   const [part] = (await project()).parts;
   const x = (t) => wave.x + (t / (part.cut_in + 25)) * wave.width;
   await page.mouse.move(x(part.cut_in), wave.y + 30);
@@ -75,21 +96,30 @@ await app.run(async () => {
   await until(async () => (await project()).parts[0].cut_in === part.cut_in, "the edge to go back");
   assert.equal((await project()).parts[1].heard, true, "that stays heard");
   ok("an edge can be dragged on the waveforms");
-  const choose = (n, name) =>
-    page.locator(".part").nth(n).getByRole("button", { name, exact: true }).click();
   const choices = async () => (await project()).parts.map((p) => p.choice).join(" ");
-  await choose(0, "Cut");
+  await page.keyboard.press("Enter");
   await until(async () => (await choices()) === "cut open open", "the first cut");
-  await choose(1, "Cut, save as outtake");
+  await at(2, "Said again right after");
+  await page.keyboard.press("o");
   await until(async () => (await choices()) === "cut outtake open", "the outtake");
-  await choose(2, "Keep");
-  await until(async () => (await choices()) === "cut outtake keep", "the last to stay");
-  ok("each part can go, stay, or be saved as an outtake");
-  await nth(2).getByRole("button", { name: "Marker" }).click();
-  await nth(2).getByLabel("Note on the marker").fill("come back here");
+  await at(3, "After the show");
+  await page.keyboard.press("m");
+  await page.getByLabel("Note on the marker").fill("come back here");
   await page.keyboard.press("Tab");
   await until(async () => (await project()).parts[2].marker === "come back here", "the marker");
   await shot("parts-marked");
+  await page.click("#rej");
+  await until(async () => (await choices()) === "cut outtake keep", "the last to stay");
+  await page.getByText("Every longer part is answered").waitFor();
+  await shot("parts-done");
+  ok("each part can go, stay, or be saved as an outtake, and the next one follows");
+  await page.keyboard.press("ArrowLeft");
+  await at(3, "After the show");
+  await page.getByText("You kept this one.").waitFor();
+  await page.keyboard.press("ArrowLeft");
+  await at(2, "Said again right after");
+  await page.locator('#out[aria-pressed="true"]').waitFor();
+  ok("an answered one can be gone back to, and says what was answered");
   const { cuts, parts } = await project();
   assert.ok(cuts.every((c) => parts.slice(0, 2).every((p) => c.cut.cut_in < p.cut_out || c.cut.cut_out > p.cut_in)));
   ok("small cuts inside a part that goes are not asked about");
@@ -144,16 +174,18 @@ const helped = await open("Bread 14", 40, {
 await helped.run(async () => {
   const { page, ok, shot, project, until } = helped;
   await page.click("#tab-parts");
+  await page.getByText("No longer parts").waitFor();
+  await shot("no-parts");
   await page.getByText("Have a language model look for more").click();
   await page.fill("#helper-url", "http://127.0.0.1:1/v1");
-  await page.getByRole("button", { name: "Look for more" }).click();
+  await page.getByRole("button", { name: "Look for more", exact: true }).click();
   await page.locator("#say", { hasText: "cannot be reached" }).waitFor();
   ok("a model that is not there is explained");
   await page.getByText("Have a language model look for more").click();
   await page.fill("#helper-url", `http://127.0.0.1:${model.address().port}/v1/`);
   await page.fill("#helper-model", "mine");
   await page.fill("#helper-key", "secret");
-  await page.getByRole("button", { name: "Look for more" }).click();
+  await page.getByRole("button", { name: "Look for more", exact: true }).click();
   await page.getByText("Ann sneezes into the flour").waitFor();
   await shot("helper");
   assert.deepEqual(asked.map((a) => [a.body.model, a.path, a.key]), [["mine", "/v1/chat/completions", "Bearer secret"]]);
@@ -162,5 +194,41 @@ await helped.run(async () => {
   assert.ok(part.cut_out > 3 && part.cut_out < 12 && part.cut_in > 14 && part.cut_in < 25);
   ok("what a language model finds is shown like the rest");
   await until(async () => (await project()).parts.length === 1, "one part");
+  if (!(await page.locator("#tune").isVisible())) await page.click("#settings");
+  await page.getByRole("button", { name: "Say where the show starts" }).click();
+  await until(async () => (await page.textContent("#where")).startsWith("Part 1 of 2: Before the show"), "it to be shown");
+  assert.ok(await page.getByRole("button", { name: "Say where the show starts" }).isHidden());
+  ok("the person can say where the show starts");
 });
 model.close();
+
+// Six minutes of chatter before the show.
+const chat = Array.from({ length: 180 }, (_, i) => [`chat${i}`, 2 + i * 1.8, 2.5 + i * 1.8]);
+const long = await open("Bread 16", 400, { Ann: [...chat, ...speak(340, "Hello and welcome to the bread show."), ...speak(350, "Rye.")] });
+await long.run(async () => {
+  const { page, lit, ok, shot, ask, project, until } = long;
+  // The person has pointed out where the show starts.
+  await page.waitForSelector("#wave");
+  await ask("part", { part: { new: "before" }, from: 0, to: 325 });
+  await page.reload();
+  await page.click("#tab-parts");
+  await page.locator(".word.gone").first().waitFor();
+  const [part] = (await project()).parts;
+  assert.ok(part.cut_in - part.cut_out > 300);
+  assert.equal(await page.locator(".word.gone").count(), 90);
+  await shot("long-part");
+  await page.keyboard.press("Space");
+  const said = [];
+  await until(async () => {
+    said.push(...(await lit()));
+    return (await page.textContent("#again")).startsWith("Play") && said.length > 2;
+  }, "its start, its end and the episode without it", 40);
+  assert.ok(said.includes("chat2") && said.includes("chat179") && said.includes("Hello"), said.join(" "));
+  assert.ok(!said.includes("chat90"));
+  assert.equal(await page.locator(".word.gone").count(), 90, "the middle stays folded");
+  assert.equal((await project()).parts[0].heard, true);
+  ok("of a long part, the start and the end are played");
+  await page.getByRole("button", { name: /^\.\.\. 2 min .* more$/ }).click();
+  assert.equal(await page.locator(".word.gone").count(), 180);
+  ok("the words in the middle of it are folded until they are asked for");
+});

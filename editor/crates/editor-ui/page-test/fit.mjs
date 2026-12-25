@@ -68,3 +68,31 @@ await run(async () => {
   await shot("fit-done");
   ok("nothing is under the settings once every cut is answered");
 });
+
+// The longer parts too: only their words scroll.
+const talk = (from) => Array.from({ length: 60 }, (_, i) => [`chat${i}`, from + i * 0.5, from + i * 0.5 + 0.4]);
+const hello = "Hello and welcome to the bread show.".split(" ").map((w, i) => [w, 40 + i * 0.4, 40.36 + i * 0.4]);
+const longer = await open("Bread 18", 130, { Ann: [...talk(2), ...hello, ...talk(50)], Ben: [], Cat: [] });
+await longer.run(async () => {
+  const { page, ok, shot, until } = longer;
+  await page.locator(".word.gone").first().waitFor();
+  for (const settings of [false, true]) {
+    if ((await page.locator("#tune").isVisible()) !== settings) await page.click("#settings");
+    for (const [width, height] of [[1000, 680], [1280, 720], [1511, 1095], [2560, 1300]]) {
+      const size = `${width} x ${height}${settings ? " with settings" : ""}`;
+      await page.setViewportSize({ width, height });
+      await until(
+        () =>
+          page.evaluate(() => {
+            const past = (node) => node.scrollHeight - node.clientHeight;
+            const all = [document.documentElement, ...["bench", "one"].map((id) => document.getElementById(id))];
+            return Math.max(...all.map(past)) <= 0 && document.getElementById("words").clientHeight > 100;
+          }),
+        `the longer parts to fit ${size}`,
+      );
+      for (const id of ["#acc", "#out", "#before", "#last"]) await page.locator(id).click({ trial: true, force: id === "#last" });
+      await shot(`fit-parts-${width}x${height}${settings ? "-settings" : ""}`);
+    }
+  }
+  ok("the longer parts fit windows of every size");
+});

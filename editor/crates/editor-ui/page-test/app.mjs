@@ -76,6 +76,15 @@ export async function open(episode, seconds, tracks, finding = true) {
     }
     throw new Error(`gave up waiting: ${what}`);
   };
+  // Every word that lit up since the last time this was asked. One can be over in a moment.
+  const lit = () => page.evaluate(() => self.lit.splice(0));
+  await page.addInitScript(() => {
+    self.lit = [];
+    new MutationObserver((all) => {
+      for (const { target } of all)
+        if (target.matches(".word.now") && self.lit.at(-1) !== target.textContent) self.lit.push(target.textContent);
+    }).observe(document, { subtree: true, attributeFilter: ["class"] });
+  });
   await page.goto(address);
   if (finding) {
     await ask("open", [recordings]);
@@ -100,5 +109,5 @@ export async function open(episode, seconds, tracks, finding = true) {
     server.kill();
     rmSync(folder, { recursive: true, force: true });
   };
-  return { page, ok, shot, ask, project, until, folder, recordings, run };
+  return { page, lit, ok, shot, ask, project, until, folder, recordings, run };
 }

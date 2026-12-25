@@ -8,6 +8,9 @@ import { stateOf } from "/scores.js";
 import { panel } from "/tune.js";
 import * as write from "/write.js";
 
+// Where the page is as high as the window, and never scrolls. As in app.css.
+export const FIT = "(min-width: 1000px) and (min-height: 600px)";
+
 const TABS = { parts: "Longer parts", cuts: "Cuts", write: "Write the edit" };
 const VIEWS = { parts, cuts: pass, write };
 
@@ -31,9 +34,31 @@ export const tracks = () =>
 
 export const shows = (name) => Boolean(root) && tab === name;
 
+// A button at the bottom of a tab, with the key that does the same.
+export function key(id, text, hint, act, more) {
+  const node = button(text, act, { id, ...more });
+  node.append(el("small", {}, hint));
+  return node;
+}
+
+// Does what a key stands for on the open tab, unless it is meant for what has the focus.
+export function press(e, keys) {
+  if (document.querySelector("dialog[open]")) return;
+  const typing = e.target.matches("input:not([type=checkbox],[type=range]),select");
+  const name = e.key.toLowerCase();
+  // The arrows move a slider, and everything else goes on as usual: it can be moved and played.
+  if (e.target.matches("input[type=range]") && name.startsWith("arrow")) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || typing || e.target.matches("summary")) return;
+  // A button that was tabbed to does its own thing.
+  if (e.target.matches("button") && (name === "enter" || name === " ") && !e.target.closest("#bar")) return;
+  if (!keys[name]) return;
+  e.preventDefault();
+  if (!e.repeat) keys[name]();
+}
+
 // ---- what is on screen
 
-// Shows everything as it is now. `autoplay` is for a cut that has just come up.
+// Shows everything as it is now. `autoplay` is for a cut or part that has just come up.
 export function update(autoplay = false) {
   if (!root) return;
   if (!project()?.cuts) return show();
@@ -50,6 +75,7 @@ export function update(autoplay = false) {
   }
   $("undo").disabled = !state.undo;
   tuner.sync(state, pass.tuning());
+  parts.sync();
   whole();
   return VIEWS[tab].render(autoplay);
 }
@@ -92,7 +118,7 @@ function jump(e) {
   const { length, cuts, parts: longer } = project();
   const { t, reach, marks } = overAt($("over"), e, length);
   const on = longer.find((p) => t > p.cut_out - reach && t < p.cut_in + reach);
-  if (on && !marks) return go("parts", on.id);
+  if (on && !marks) return go("parts", on.id, true);
   const far = (c) => Math.abs(c.cut.cut_out - t);
   const nearest = [...cuts].sort((a, b) => far(a) - far(b))[0];
   if (nearest) go("cuts", nearest.id, true);
@@ -128,7 +154,7 @@ const undo = () =>
     for (const name of ["parts", "cuts"]) {
       const before = new Map(was[name].map((one) => [one.id, said[name](one)]));
       const back = now[name].find((one) => before.has(one.id) && before.get(one.id) !== said[name](one));
-      if (back) return go(name, back.id, name === "cuts");
+      if (back) return go(name, back.id, true);
       // One that was pointed out, or found by a language model, is gone again.
       if (name === "parts" && now.parts.length !== was.parts.length) return go("parts");
     }
@@ -218,6 +244,7 @@ export async function start(app, wanted) {
     rest: pass.rest,
     find: pass.find,
     more: pass.listening(),
+    finder: parts.finder(),
     episode: () => {
       stop();
       episode();

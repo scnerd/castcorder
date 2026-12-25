@@ -274,9 +274,11 @@ export function drawAfter(cv, view) {
 }
 
 // A longer part and what is around it: what goes is dimmed, between two edges that can be dragged.
-export function drawPart(cv, { peaks, tracks, from, to, cut_out, cut_in, out, head }) {
+export function drawPart(cv, { peaks, tracks, from, to, cut_out, cut_in, out, head, room }) {
   const shown = tracks.filter((t) => peaks[t.index]);
-  const each = shown.length > 3 ? 30 : 40;
+  // The tracks share `room` pixels, if that is given.
+  const fair = room ? Math.min(90, room / shown.length - 4) : shown.length > 3 ? 30 : 40;
+  const each = Math.max(20, Math.floor(fair));
   const h = shown.length * (each + 4) + 4;
   const [g, w] = canvas(cv, h);
   const x = across({ from, to }, w);

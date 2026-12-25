@@ -56,11 +56,12 @@ await app.run(async () => {
 
   const inside = (await project()).cuts.filter((c) => c.cut.cut_out < 14).length;
   assert.ok(inside > 0, "there are cuts in the chatter");
-  const first = page.locator(".part").first();
-  await first.getByRole("button", { name: "Cut", exact: true }).click();
+  await page.click("#acc");
   await until(async () => (await project()).cuts.length === all - inside, "the cuts in it to go");
   await shot("tab-parts");
-  await first.getByRole("button", { name: "Keep", exact: true }).click();
+  await page.keyboard.press("ArrowLeft");
+  await until(async () => /^Part 1/.test(await page.textContent("#where")), "the first part to be back");
+  await page.click("#rej");
   await until(async () => (await project()).cuts.length === all, "the cuts in it to come back");
   assert.equal(await answers(), 1, "with their answers");
   ok("a part that is kept after all brings the cuts in it back");
@@ -86,8 +87,7 @@ await app.run(async () => {
   const click = (t, y) => page.mouse.click(over.x + (t / 100) * over.width, over.y + y);
   await click(94, 10);
   await here("parts");
-  await page.locator(".part").nth(1).locator("canvas").waitFor();
-  assert.match(await page.textContent("#where"), /^After the show/);
+  await until(async () => /^Part 2 of 2: After the show/.test(await page.textContent("#where")), "the part that was clicked");
   await click(32.2, over.height - 6);
   await here("cuts");
   const at = (await project()).cuts.findIndex((c) => c.kind === "um" && c.cut.cut_out > 26);
@@ -96,11 +96,11 @@ await app.run(async () => {
 
   // Sound belongs to the tab it was started on.
   await tab("parts");
-  await page.getByRole("button", { name: "Play as recorded" }).first().click();
+  await page.click("#before");
   await page.locator(".word.now").first().waitFor();
   await tab("cuts");
   await tab("parts");
-  assert.equal(await page.getByRole("button", { name: "Stop" }).count(), 0);
+  assert.match(await page.textContent("#again"), /^Play/);
   await page.waitForSelector(".word.gone");
   assert.equal(await page.locator(".word.now").count(), 0);
   ok("leaving a tab stops what it was playing");
@@ -113,7 +113,7 @@ await app.run(async () => {
   await here("cuts");
   await tab("parts");
   await page.keyboard.press("z");
-  await page.locator(".part").first().waitFor();
+  await page.locator(".word.gone").first().waitFor();
   ok("a setting shows what it does on the tab that is open");
 
   const before = readdirSync(folder).sort();

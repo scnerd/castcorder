@@ -132,7 +132,9 @@ Rules carry an id so tests can name them. Never reuse an id.
   takes up again what they were saying, it goes from the first time they said it to the second, and
   that is the surest sign.
 - **L4** Each longer part stays in until the person says otherwise. It can be cut, or cut and saved
-  as an outtake. Its edges are moved by picking a word. It is faded like any other cut, never shorter
+  as an outtake. They come up one at a time like the cuts, and play as recorded and then without
+  the part; of a long one, its start and its end. Its edges are moved by picking a word, or dragged
+  on the tracks or through the words. It is faded like any other cut, never shorter
   than the style's shortest fade even where there is no pause. The person can also say where the show starts
   and ends.
 - **L5** Small cuts inside a part that goes no longer count and are not asked about. They come back
