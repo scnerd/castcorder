@@ -73,7 +73,11 @@ fn every_word_comes_with_its_place_and_a_prompt_keeps_the_ums() {
     }
     let mut whisper = Whisper::load_for_words(&path, Device::Auto).unwrap();
     let mut done = Vec::new();
-    let all = whisper.words(&pcm, PROMPT, |p| done.push(p)).unwrap();
+    let tell = |p| {
+        done.push(p);
+        true
+    };
+    let all = whisper.words(&pcm, PROMPT, tell).unwrap();
     let shown = show(&all);
     eprintln!("{shown}");
     assert!(done.is_sorted() && done.last() == Some(&1.0), "{done:?}");
@@ -120,10 +124,24 @@ fn every_word_comes_with_its_place_and_a_prompt_keeps_the_ums() {
 fn silence_has_no_words() {
     let Some(path) = model() else { return };
     let mut whisper = Whisper::load_for_words(&path, Device::Auto).unwrap();
-    let words = whisper.words(&vec![0.0; 80_000], PROMPT, |_| ()).unwrap();
+    let words = whisper.words(&vec![0.0; 80_000], PROMPT, |_| true).unwrap();
     assert_eq!(words, []);
-    assert_eq!(whisper.words(&[], PROMPT, |_| ()).unwrap(), []);
-    assert!(whisper.words(&[0.1], "a\0b", |_| ()).is_err());
+    assert_eq!(whisper.words(&[], PROMPT, |_| true).unwrap(), []);
+    assert!(whisper.words(&[0.1], "a\0b", |_| true).is_err());
+}
+
+#[test]
+fn it_stops_when_told_to() {
+    let Some(path) = model() else { return };
+    let mut whisper = Whisper::load_for_words(&path, Device::Auto).unwrap();
+    let mut asked = 0;
+    let stop = |_| {
+        asked += 1;
+        false
+    };
+    let minute = vec![0.0; 60 * SAMPLE_RATE as usize];
+    assert_eq!(whisper.words(&minute, PROMPT, stop), Err("stopped".into()));
+    assert_eq!(asked, 1);
 }
 
 #[test]
