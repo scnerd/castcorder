@@ -1,49 +1,62 @@
 // The fast pass: hear each cut before and after, move its edges, accept or reject.
-import { ask, attempt, button, change, cover, el, episode, say, show, state } from "/app.js";
-import { panel } from "/tune.js";
-import { clock, drawAfter, drawBefore, drawOver, grab, layout, readColours } from "/draw.js";
+import { ask, attempt, button, change, el, say, state } from "/app.js";
+import { drawAfter, drawBefore, grab, layout, readColours } from "/draw.js";
+import * as editor from "/editor.js";
+import { go as open, once, shows, tracks, tuner, update } from "/editor.js";
+import { panel, stateOf } from "/scores.js";
 
-let root = null; // the page while a pass is on it
-let at = null; // the id of the cut on screen, or null at the end
-let started = false; // sound needs a first click
+let root = null; // the tab's part of the page while it is open
+let foot = null; // and what stays at the bottom of the window
+let at = null; // the id of the cut on screen, or null once all are answered
+let scores = null; // the scores of all cuts, under the timeline
+let spot = 0; // where in the episode the last one was
 let drag = null; // {part, cut} while an edge is dragged
-let peaks = [];
 let context = null;
 let playing = null; // {which, source, begun, from, map}
 let turn = 0; // counts plays, so an old one cannot go on
 const pieces = new Map(); // what is loaded around each cut
-let tuner = null; // the settings beside the timeline
-let tuned = null; // whether they are shown, once that is known
 
-const $ = (id) => root?.querySelector(`#${id}`);
+const $ = (id) => root?.querySelector(`#${id}`) || foot?.querySelector(`#${id}`);
 const project = () => state.project;
 const likes = () => state.preferences;
 const cuts = () => project().cuts;
 const cur = () => cuts().find((c) => c.id === at);
-const tracks = () =>
-  project()
-    .tracks.map((t, index) => ({ ...t, index, colour: index % 6 }))
-    .filter((t) => t.kind !== "music");
 const percent = (c) => Math.round(c.score * 100);
 
 // ---- which cut is next
 
 function queue() {
-  const open = cuts().filter((c) => c.decision === "open");
+  const open = cuts().filter((c) => stateOf(c) === "open");
   if (likes().order === "sure") open.sort((a, b) => b.score - a.score);
   if (likes().order === "unsure")
     open.sort((a, b) => Math.abs(a.score - 0.5) - Math.abs(b.score - 0.5));
   return open;
 }
 
+let walk = null; // the state whose cuts are gone through, if it is not the ones to go
+
 function next() {
-  const open = queue();
   const now = cur();
-  const later =
-    likes().order === "episode" && now
-      ? open.find((c) => c.cut.cut_out > now.cut.cut_out)
-      : undefined;
-  at = (later || open[0])?.id ?? null;
+  const after = (of) => of.find((c) => now && c.cut.cut_out > now.cut.cut_out);
+  const same = walk && after(cuts().filter((c) => stateOf(c) === walk));
+  if (!same) walk = null;
+  const open = queue();
+  const later = likes().order === "episode" ? after(open) : undefined;
+  at = (same || later || open[0])?.id ?? null;
+}
+
+// Goes through every cut of a state, from here on. Doing it again ends that.
+export function through(state) {
+  if (walk === state) {
+    walk = null;
+    return update();
+  }
+  const of = cuts().filter((c) => stateOf(c) === state);
+  const to = of.find((c) => c.id !== at && c.cut.cut_out >= spot) || of[0];
+  if (!to) return;
+  walk = state === "open" ? null : state;
+  at = to.id;
+  update(true);
 }
 
 // ---- the sound around a cut
@@ -126,7 +139,7 @@ function stopSound() {
 
 async function play(only) {
   const c = cur();
-  if (!c || !started) return;
+  if (!c || !root) return;
   stopSound();
   const mine = turn;
   const piece = load(c);
@@ -193,13 +206,11 @@ function tick() {
 let wanted = null; // settings that are still to be sent, only ever the last ones
 let taken = null; // the cut on screen when a slider was taken
 
-function tune(style) {
+export const tuning = () => wanted !== null;
+
+export function tune(style) {
   stopSound();
   taken ??= JSON.stringify([at, cur()?.cut]);
-  if (!started) {
-    started = true;
-    $("begin").hidden = true;
-  }
   const waiting = wanted !== null;
   wanted = structuredClone(style);
   if (waiting) return;
@@ -208,28 +219,28 @@ function tune(style) {
     const style = wanted;
     wanted = null;
     await change("tune", style);
-    if (!root) return;
+    if (!project()?.cuts) return;
     const now = cur();
-    tuner.say(now && now.decision !== "open" ? `You ${now.decision} this cut, so it stays as it is.` : "");
+    tuner.say(root && now && now.decision !== "open" ? `You ${now.decision} this cut, so it stays as it is.` : "");
     // Unless the person went elsewhere meanwhile.
     if (was && !now && at === was.id) {
       const far = (c) => Math.abs(c.cut.cut_out - was.cut.cut_out);
       at = [...cuts()].sort((a, b) => far(a) - far(b))[0]?.id ?? null;
-      if (at !== null) tuner.say("The cut you were at is not proposed any more. This is the nearest one.");
+      if (root && at !== null) tuner.say("The cut you were at is not proposed any more. This is the nearest one.");
     }
-    render(false);
+    update();
   });
 }
 
 // The slider was let go: the cut on screen is played if it changed, as after a drag.
-const rest = () =>
+export const rest = () =>
   once(async () => {
     const changed = taken !== JSON.stringify([at, cur()?.cut]);
     taken = null;
     if (root && changed && cur() && likes().play_after_drag) play("after");
   });
 
-function find(kind) {
+export function find(kind) {
   const of = cuts().filter((c) => (c.kind === "um") === (kind === "um"));
   const near = cur()?.cut.cut_out ?? 0;
   const to =
@@ -237,16 +248,8 @@ function find(kind) {
     of.find((c) => c.decision === "open") ||
     of[0];
   if (!to) return say(`No ${kind} is proposed with these settings.`);
-  at = to.id;
   tuner.say("");
-  render(started);
-}
-
-function showSettings(on) {
-  tuned = on;
-  tuner.node.hidden = !on;
-  $("desk").classList.toggle("tuned", on);
-  $("settings").setAttribute("aria-expanded", String(on));
+  open("cuts", to.id, true);
 }
 
 // ---- pictures
@@ -285,7 +288,7 @@ function draw() {
     const v = picture();
     drawBefore($("wave"), v);
     drawAfter($("res"), v);
-    $("clock").textContent = clock(v.head ?? v.cut.cut_out);
+    editor.at(v.head ?? v.cut.cut_out);
     meters(v);
   });
 }
@@ -330,17 +333,12 @@ function heads() {
   }
 }
 
-function drawWhole() {
-  if (!root) return;
-  drawOver($("over"), { peaks, tracks: tracks(), length: project().length, cuts: cuts(), at });
-}
-
 // ---- words
 
 const kind = (c) => (c.kind === "um" ? "um" : "pause");
 const who = (c) => [c.who, ...c.also].filter(Boolean).join(" and ");
-const title = (c) => (c.kind === "um" ? `${who(c)}, um` : "Pause");
-const done = { accepted: "accepted", rejected: "rejected", open: "not answered" };
+export const title = (c) => (c.kind === "um" ? `${who(c)}, um` : "Pause");
+export const done = { accepted: "accepted", rejected: "rejected", auto: "accepted automatically", open: "not answered" };
 
 function said(c) {
   const box = $("said");
@@ -376,6 +374,11 @@ function judge(c) {
     : c.unsure
       ? "The transcript is not sure this is an um."
       : "";
+  if (c.auto) {
+    const { line } = project().auto[c.kind];
+    box.textContent = `Accepted automatically: it scores ${percent(c)} and the line is at ${Math.round(line * 100)}. Accept or reject it to decide yourself.`;
+    return;
+  }
   if (c.decision !== "open") {
     box.textContent = `${c.unheard ? "Answered unheard: " : "You "}${done[c.decision]}${c.unheard ? "" : " this one"}. Answering again changes it.`;
     return;
@@ -400,49 +403,10 @@ function numbers() {
   $("takes").textContent = `Takes out ${(cut_in - cut_out).toFixed(2)} s`;
 }
 
-function offer() {
-  const o = project().offer;
-  const box = $("offer");
-  box.hidden = !o || !likes().offers || declined === o.kind + o.answers || !at;
-  if (box.hidden) return;
-  const accept = o.decision === "accepted";
-  const score = Math.round(o.score * 100);
-  const n = o.ids.length;
-  const them = n === 1 ? "it" : `those ${n}`;
-  box.replaceChildren(
-    el(
-      "p",
-      {},
-      `You ${o.decision} all ${o.answers} ${o.kind}s you heard scoring ${score} or ${accept ? "more" : "less"}. ` +
-        `The ${n === 1 ? "" : `${n} `}clearest still to come score${n === 1 ? "s" : ""} that ${accept ? "high" : "low"} too.`,
-    ),
-    button(
-      `${accept ? "Accept" : "Reject"} ${them} unheard`,
-      async () => {
-        const wanted = { ids: o.ids, decision: o.decision, unheard: true };
-        if (await change("answer", wanted)) step();
-      },
-      { class: "b go", id: "yes" },
-    ),
-    button("Keep playing every cut", () => {
-      declined = o.kind + o.answers;
-      offer();
-    }),
-  );
-}
-let declined = "";
-
 // ---- doing things
 
-function step() {
-  if (cur()?.decision !== "open") next();
-  render(true);
-}
-
-// One thing at a time, in the order it was asked for. What was meant for a cut is dropped if
-// another one has come up since: nobody has seen that one yet.
-let line = Promise.resolve();
-const once = (work) => (line = line.then(work, work));
+// What was meant for a cut is dropped if another one has come up since: nobody has seen that one
+// yet.
 function here(work) {
   const meant = at;
   return once(async () => {
@@ -453,11 +417,10 @@ function here(work) {
 
 const answer = (decision) =>
   here(async (c) => {
-    if (!started) return;
     stopSound();
-    if (await change("answer", { ids: [c.id], decision })) {
+    if (await change("answer", { id: c.id, decision })) {
       next();
-      render(true);
+      update(true);
     }
   });
 
@@ -465,37 +428,23 @@ const move = (cut, replay = true) =>
   here(async (c) => {
     const ok = await change("adjust", { id: c.id, ...cut });
     drag = null;
-    render(false);
+    update();
     if (ok && replay && likes().play_after_drag) play("after");
   });
 
 const mark = (text) =>
   here(async (c) => {
     const marker = text === undefined ? (c.marker === null ? "" : null) : text;
-    if (await change("mark", { id: c.id, marker })) render(false);
-  });
-
-const undo = () =>
-  once(async () => {
-    stopSound();
-    const before = new Map(cuts().map((c) => [c.id, JSON.stringify(c)]));
-    if (!(await change("undo"))) return;
-    const back = cuts()?.find((c) => {
-      const was = JSON.parse(before.get(c.id) || "null");
-      const now = [c.cut, c.decision, c.marker];
-      return JSON.stringify(now) !== JSON.stringify(was && [was.cut, was.decision, was.marker]);
-    });
-    if (back) at = back.id;
-    render(true);
+    if (await change("mark", { id: c.id, marker })) update();
   });
 
 function go(by) {
-  const all = cuts();
+  const all = cuts().filter((c) => !walk || c.id === at || stateOf(c) === walk);
   const i = at === null ? all.length : all.findIndex((c) => c.id === at);
   const to = all[i + by];
   if (!to) return;
   at = to.id;
-  render(true);
+  update(true);
 }
 
 async function like(name, value) {
@@ -505,184 +454,35 @@ async function like(name, value) {
     document.documentElement.dataset.theme = value;
     readColours();
   }
-  render(false);
-}
-
-// ---- the end
-
-// What is written besides the cuts.
-function handing({ session, style }) {
-  const marks = [style.mark_cuts && "cuts", style.mark_left && "ums that stay"].filter(Boolean);
-  const place = !session ? "in a file of labels" : style.markers_in_files ? "on the clips" : "on the session";
-  return (
-    (session
-      ? style.soften_edges
-        ? `Clips start and end ${style.edges.extend} s wider, ${style.edges.fade} s of it faded. `
-        : "Clips keep their edges. "
-      : "") + (marks.length ? `Markers for ${marks.join(" and ")}, ${place}.` : "Only your own markers.")
-  );
-}
-
-function finish() {
-  const p = project();
-  const yes = cuts().filter((c) => c.decision === "accepted");
-  const open = cuts().filter((c) => c.decision === "open").length;
-  const gone = p.parts.filter((part) => part.choice === "cut" || part.choice === "outtake");
-  const saved = gone.filter((part) => part.choice === "outtake").length;
-  const shorter =
-    yes.reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0) +
-    gone.reduce((t, part) => t + part.cut_in - part.cut_out, 0);
-  const length = shorter >= 60 ? `${(shorter / 60).toFixed(1)} minutes` : `${shorter.toFixed(1)} seconds`;
-  const given = state.handoff;
-  const to = el("input", { type: "text", id: "to", value: p.suggested, "aria-label": "Write to" });
-  const write = button(
-    p.session ? "Write the cut copy" : "Write the edited tracks",
-    async () => {
-      write.disabled = true;
-      if (await change("hand_over", to.value.trim()))
-        await cover(p.session ? "Writing the cut copy" : "Writing the edited tracks");
-      render(false);
-    },
-    { class: "b go", id: "write" },
-  );
-  const choose = button("Choose where", async () => {
-    try {
-      const path = await ask("pick", { what: p.session ? "save_session" : "save_folder", path: to.value });
-      if (path?.length) to.value = path[0];
-    } catch {
-      to.focus();
-      to.select();
-    }
-  });
-  const written = () => [
-    el(
-      "p",
-      { id: "written" },
-      `Written: ${given.cuts} cut${given.cuts === 1 ? "" : "s"} and ${given.markers} marker${given.markers === 1 ? "" : "s"}.`,
-    ),
-    el("p", { class: "path" }, given.path),
-    given.outtakes ? el("p", { class: "path" }, `Outtakes: ${given.outtakes}`) : "",
-    el(
-      "div",
-      { class: "row" },
-      button("Show the file", async () => {
-        try {
-          await ask("reveal", given.path);
-        } catch (error) {
-          say(error.status === 404 ? "This only works in the app's own window." : error.message);
-        }
-      }),
-      button("Open another episode", async () => (await change("close")) && show()),
-    ),
-  ];
-  const HABITS = {
-    fade_share: (more) => [`made the fade ${more ? "longer" : "shorter"}`, "Fade length", ""],
-    max_fade: (more) => [`made the fade ${more ? "longer" : "shorter"}`, "Longest fade", " s"],
-    um_pause: (more) => [`left ${more ? "more" : "less"} time`, "Pause left where an um was", " s"],
-    longest_pause: (more) => [`left ${more ? "more" : "less"} time`, "Shortened pauses", " s"],
-  };
-  const habits = p.habits.map((h) => {
-    const [did, name, unit] = HABITS[h.setting](h.to > h.from);
-    return el(
-      "div",
-      { class: "row habit" },
-      el(
-        "p",
-        {},
-        `You ${did} on ${h.changed} of ${h.accepted} cuts. ` +
-          `${name}: ${h.from.toFixed(2)}${unit} now, ${h.to.toFixed(2)}${unit} would match that.`,
-      ),
-      button("Use it from now on", async () => (await change("adopt", h.setting)) && render(false)),
-    );
-  });
-  $("done").replaceChildren(
-    el("h2", {}, `${length[0] === "0" && !yes.length && !gone.length ? "Nothing cut yet" : `${length} shorter`}`),
-    el(
-      "p",
-      {},
-      `${yes.length} of ${cuts().length} cuts accepted` +
-        (open ? `, and ${open} not answered. Those stay in the recording.` : "."),
-    ),
-    p.parts.length
-      ? el(
-          "p",
-          {},
-          `${gone.length} of ${p.parts.length} longer part${p.parts.length === 1 ? "" : "s"} taken out` +
-            (saved ? `, ${saved} saved as ${saved === 1 ? "an outtake" : "outtakes"}.` : "."),
-        )
-      : "",
-    ...(given
-      ? written()
-      : [
-          el(
-            "p",
-            { class: "soft" },
-            p.session
-              ? "Writes a new session beside the old one, which stays as it is."
-              : "Writes one new WAV for each track, all the same length.",
-          ),
-          el("div", { class: "row" }, to, choose, write),
-          el(
-            "div",
-            { class: "row" },
-            el("p", { class: "soft" }, handing(p)),
-            button("Change that", () => {
-              showSettings(true);
-              tuner.written();
-            }),
-          ),
-        ]),
-    ...habits,
-    el(
-      "ul",
-      {},
-      ...cuts().map((c) =>
-        el(
-          "li",
-          {},
-          button(
-            `${clock(c.cut.cut_out)} ${title(c)}, ${done[c.decision]}${c.marker !== null ? ", marked" : ""}`,
-            () => {
-              at = c.id;
-              render(true);
-              scrollTo(0, 0);
-            },
-            { class: "" },
-          ),
-        ),
-      ),
-    ),
-  );
+  update();
 }
 
 // ---- putting it on the page
 
-function render(autoplay) {
+export function render(autoplay) {
   if (!root) return;
-  if (!project()?.cuts) return show();
+  // The last one may have gone with a longer part, or a new one may have come.
+  if (!cur()) at = nearest();
   const c = cur();
   stopSound();
   lights();
-  const count = (d) => cuts().filter((x) => x.decision === d).length;
-  $("tally").textContent =
-    `${count("accepted")} accepted, ${count("rejected")} rejected, ${count("open")} to go`;
+  const count = (d) => cuts().filter((x) => stateOf(x) === d).length;
+  const auto = count("auto") ? `, ${count("auto")} automatically` : "";
+  const tally = `${count("accepted")} accepted${auto}, ${count("rejected")} rejected, ${count("open")} to go`;
   $("work").hidden = !c;
   $("done").hidden = Boolean(c);
-  for (const id of ["again", "mark", "rej", "acc"]) $(id).disabled = !c || !started;
-  $("undo").disabled = !state.undo;
-  $("end").hidden = !c;
-  $("clock").hidden = !c;
-  $("longer").textContent = `Longer parts${project().parts.length ? ` (${project().parts.length})` : ""}`;
-  tuner.sync(state, wanted !== null);
-  drawWhole();
-  offer();
+  for (const id of ["again", "mark", "rej", "acc"]) $(id).disabled = !c;
+  scores.sync();
   if (!c) {
-    $("where").textContent = "";
-    finish();
+    editor.at(null);
+    editor.where("", tally);
+    finished();
     return;
   }
+  spot = c.cut.cut_out;
   const place = cuts().findIndex((x) => x.id === at) + 1;
-  $("where").textContent = `Cut ${place} of ${cuts().length}: ${title(c)}`;
+  editor.where(`Cut ${place} of ${cuts().length}: ${title(c)}`, tally);
+  editor.at(c.cut.cut_out);
   $("mark").setAttribute("aria-pressed", String(c.marker !== null));
   $("note").hidden = c.marker === null;
   if (document.activeElement !== $("note")) $("note").value = c.marker || "";
@@ -702,6 +502,26 @@ function render(autoplay) {
   const soon = queue().find((x) => x.id !== c.id && x.cut.cut_out > c.cut.cut_out);
   if (soon) load(soon);
   if (autoplay) play();
+}
+
+// The first cut without an answer from where the person was, or null if there is none.
+function nearest() {
+  const open = queue();
+  return (open.find((c) => c.cut.cut_out >= spot) || open[0])?.id ?? null;
+}
+
+// Every cut has an answer, or there are none.
+function finished() {
+  $("done").replaceChildren(
+    el("h2", {}, cuts().length ? "No cuts left to go through" : "No cuts are proposed"),
+    el(
+      "p",
+      { class: "soft" },
+      cuts().length
+        ? "You can still go back to any of them and change it: with Back, on the timeline above, on the scores below, or from the list when you write the edit."
+        : "The settings decide what is proposed.",
+    ),
+  );
 }
 
 const choice = (name, text, options) =>
@@ -726,9 +546,6 @@ const toggle = (name, text) =>
   );
 
 function build() {
-  const key = (name, text, hint, act, more) =>
-    button("", act, { id: name, ...more }).appendChild(el("span", {}, text, el("small", {}, hint)))
-      .parentElement;
   const field = (id, text, part) => [
     el("label", { for: id }, text),
     el("input", {
@@ -745,141 +562,104 @@ function build() {
   ];
   return el(
     "div",
-    { id: "pass", style: "display:contents" },
+    { id: "pass" },
     el(
-      "header",
-      { id: "head", class: "panel" },
-      el("h1", {}, project().name),
-      el("p", { id: "clock" }),
-      el("p", { id: "where" }),
-      el("p", { id: "tally", "aria-live": "polite" }),
-      button("", () => show("parts"), { id: "longer" }),
-      button("Settings", () => showSettings(!tuned), { id: "settings", "aria-controls": "tune" }),
-      button("Finish", () => {
-        at = null;
-        render(false);
-      }, { id: "end" }),
-      button("Close", async () => (await change("close")) && show()),
-    ),
-    el("canvas", {
-      id: "over",
-      role: "img",
-      "aria-label": "The whole episode, with a mark for each cut. Click to go to the nearest one.",
-    }),
-    el(
-      "div",
-      { id: "desk" },
+      "main",
+      { id: "work" },
       el(
         "div",
-        { id: "bench" },
+        { id: "stage", class: "panel" },
         el(
-          "main",
-          { id: "work" },
-          el(
-            "div",
-            { id: "stage", class: "panel" },
-            el(
-              "div",
-              { class: "lane", id: "l1" },
-              el("div", { class: "heads" }),
-              el("canvas", {
-                id: "wave",
-                role: "img",
-                "aria-label":
-                  "The tracks as recorded. Drag the cut-out, cut-in and fade handles, or use the number fields.",
-              }),
-            ),
-            el(
-              "div",
-              { class: "lane", id: "l2" },
-              el("div", { class: "heads" }),
-              el("canvas", { id: "res", role: "img", "aria-label": "The tracks as cut" }),
-            ),
-            el(
-              "div",
-              { id: "begin", hidden: started },
-              button(
-                "Start the pass",
-                () => {
-                  started = true;
-                  $("begin").hidden = true;
-                  document.activeElement?.blur();
-                  render(true);
-                },
-                { class: "b go" },
-              ),
-            ),
-          ),
-          el(
-            "aside",
-            { id: "side", class: "panel" },
-            el("p", { id: "said" }),
-            el("p", { id: "check" }),
-            el("p", { id: "score" }),
-            el(
-              "div",
-              { id: "nums" },
-              ...field("nout", "Cut out", "cut_out"),
-              ...field("nback", "Cut in", "cut_in"),
-              ...field("nfade", "Fade", "fade"),
-              el("span", { id: "takes" }),
-              button("Reset", () => move({ ...cur().was }), { id: "reset" }),
-            ),
-            el("input", {
-              id: "note",
-              type: "text",
-              hidden: true,
-              placeholder: "Note on the marker (optional)",
-              "aria-label": "Note on the marker",
-              onchange: (e) => mark(e.target.value.trim()),
-            }),
-          ),
+          "div",
+          { class: "lane", id: "l1" },
+          el("div", { class: "heads" }),
+          el("canvas", {
+            id: "wave",
+            role: "img",
+            "aria-label":
+              "The tracks as recorded. Drag the cut-out, cut-in and fade handles, or use the number fields.",
+          }),
         ),
-        el("section", { id: "done", class: "panel", hidden: true }),
         el(
-          "details",
-          { id: "likes", class: "panel" },
-          el("summary", {}, "How the pass plays"),
-          el(
-            "div",
-            {},
-            choice("around", "Seconds around each cut", [1, 1.5, 2, 3].map((n) => [n, `${n} s`])),
-            choice("order", "Order", [
-              ["episode", "Episode order"],
-              ["sure", "Highest score first"],
-              ["unsure", "Least sure first"],
-            ]),
-            choice("theme", "Colours", [
-              ["system", "As the system"],
-              ["dark", "Dark"],
-              ["light", "Light"],
-            ]),
-            toggle("play_before", "Play it before the cut too"),
-            toggle("play_after_drag", "Play again after I drag"),
-            toggle("tape", "Tape measure"),
-            toggle("offers", "Offer to answer clear cases unheard"),
-          ),
+          "div",
+          { class: "lane", id: "l2" },
+          el("div", { class: "heads" }),
+          el("canvas", { id: "res", role: "img", "aria-label": "The tracks as cut" }),
         ),
       ),
-      tuner.node,
+      el(
+        "aside",
+        { id: "side", class: "panel" },
+        el("p", { id: "said" }),
+        el("p", { id: "check" }),
+        el("p", { id: "score" }),
+        el(
+          "div",
+          { id: "nums" },
+          ...field("nout", "Cut out", "cut_out"),
+          ...field("nback", "Cut in", "cut_in"),
+          ...field("nfade", "Fade", "fade"),
+          el("span", { id: "takes" }),
+          button("Reset", () => move({ ...cur().was }), { id: "reset" }),
+        ),
+        el("input", {
+          id: "note",
+          type: "text",
+          hidden: true,
+          placeholder: "Note on the marker (optional)",
+          "aria-label": "Note on the marker",
+          onchange: (e) => mark(e.target.value.trim()),
+        }),
+      ),
     ),
+    el("section", { id: "done", class: "panel", hidden: true }),
+    scores.node,
     el(
-      "div",
-      { id: "foot" },
-      el("div", { id: "offer", class: "panel", hidden: true }),
+      "details",
+      { id: "likes", class: "panel" },
+      el("summary", {}, "How cuts are played"),
       el(
         "div",
-        { id: "bar", class: "panel" },
-        key("again", "Replay", "Space", () => play()),
-        key("prev", "Back", "Left", () => go(-1)),
-        key("undo", "Undo", "Z", undo),
-        key("mark", "Marker", "M", () => mark(), { "aria-pressed": "false" }),
-        el("span", { class: "gap" }),
-        key("rej", "Reject", "R", () => answer("rejected"), { class: "b no" }),
-        key("acc", "Accept", "Enter", () => answer("accepted"), { class: "b go" }),
+        {},
+        choice("around", "Seconds around each cut", [1, 1.5, 2, 3].map((n) => [n, `${n} s`])),
+        choice("order", "Order", [
+          ["episode", "Episode order"],
+          ["sure", "Highest score first"],
+          ["unsure", "Least sure first"],
+        ]),
+        choice("theme", "Colours", [
+          ["system", "As the system"],
+          ["dark", "Dark"],
+          ["light", "Light"],
+        ]),
+        toggle("play_before", "Play it before the cut too"),
+        toggle("play_after_drag", "Play again after I drag"),
+        toggle("tape", "Tape measure"),
       ),
     ),
   );
+}
+
+// What stays at the bottom of the window.
+function controls() {
+  const key = (name, text, hint, act, more) => {
+    const node = button(text, act, { id: name, ...more });
+    node.append(el("small", {}, hint));
+    return node;
+  };
+  return [
+    el(
+      "div",
+      { id: "bar", class: "panel" },
+      key("again", "Play", "Space", () => play()),
+      key("prev", "Back", "Left", () => go(-1)),
+      key("skip", "Next", "Right", () => go(1)),
+      key("mark", "Marker", "M", () => mark(), { "aria-pressed": "false" }),
+      el("span", { class: "gap" }),
+      key("rej", "Reject", "R", () => answer("rejected"), { class: "b no" }),
+      key("acc", "Accept", "Enter", () => answer("accepted"), { class: "b go" }),
+    ),
+  ];
 }
 
 function pull() {
@@ -932,15 +712,6 @@ function pull() {
     numbers();
     draw();
   });
-  $("over").addEventListener("click", (e) => {
-    const box = $("over").getBoundingClientRect();
-    const t = ((e.clientX - box.left) / box.width) * project().length;
-    const far = (c) => Math.abs(c.cut.cut_out - t);
-    const nearest = [...cuts()].sort((a, b) => far(a) - far(b))[0];
-    if (!nearest) return;
-    at = nearest.id;
-    render(true);
-  });
 }
 
 const KEYS = {
@@ -948,7 +719,6 @@ const KEYS = {
   r: () => answer("rejected"),
   m: () => mark(),
   " ": () => play(),
-  z: undo,
   arrowleft: () => go(-1),
   arrowright: () => go(1),
   t: () => like("tape", !likes().tape),
@@ -961,13 +731,7 @@ addEventListener("keydown", (e) => {
   const key = e.key.toLowerCase();
   // The arrows move a slider, and everything else goes on as usual: it can be moved and played.
   if (e.target.matches("input[type=range]") && key.startsWith("arrow")) return;
-  if ((e.ctrlKey || e.metaKey) && key === "z" && !typing) {
-    e.preventDefault();
-    undo();
-    return;
-  }
   if (e.ctrlKey || e.metaKey || e.altKey || typing || e.target.matches("summary")) return;
-  if (!started) return;
   // A button that was tabbed to does its own thing.
   if (e.target.matches("button") && (key === "enter" || key === " ") && !e.target.closest("#bar"))
     return;
@@ -976,48 +740,62 @@ addEventListener("keydown", (e) => {
   if (!e.repeat) KEYS[key]();
 });
 
-export function redraw() {
-  if (!root) return;
-  drawWhole();
-  draw();
-}
+// ---- the tab
 
-const size = new ResizeObserver(() => {
-  if (!root) return;
-  heads();
-  redraw();
-});
-
-export async function start(app) {
-  pieces.clear();
-  peaks = [];
-  declined = "";
-  if (!cuts().some((c) => c.id === at)) at = queue()[0]?.id ?? null;
-  tuner = panel(state, {
-    tune,
-    rest,
-    find,
-    episode: () => {
-      stopSound();
-      root = null;
-      episode();
+export function start(bench, bottom) {
+  scores = panel({
+    place,
+    pick: (id) => open("cuts", id, true),
+    through,
+    walking: () => walk,
+    fold: (on) => like("scores", on),
+    strict: async (share) => {
+      await like("wrong", share);
+      if (await change("state")) update();
     },
   });
-  taken = null;
-  tuned ??= cuts().every((c) => c.decision === "open");
   root = build();
-  showSettings(tuned);
-  app.replaceChildren(root);
-  scrollTo(0, 0);
+  foot = bottom;
+  bench.replaceChildren(root);
+  foot.replaceChildren(...controls());
   pull();
-  size.observe(app);
-  render(false);
-  peaks = (await attempt(() => ask("overview", { steps: 1600 }))) || [];
-  drawWhole();
 }
 
 export function stop() {
-  stopSound();
-  size.disconnect();
+  quiet();
+  drag = null;
   root = null;
+  foot = null;
+}
+
+export const place = () => at;
+export function pick(id) {
+  at = id;
+  walk = null;
+}
+
+export function quiet() {
+  stopSound();
+  if (root) lights();
+}
+
+export function redraw() {
+  if (!root) return;
+  scores.draw();
+  if (!cur()) return;
+  heads();
+  draw();
+}
+
+// The tracks may be something else now.
+export function reload() {
+  pieces.clear();
+  taken = null;
+}
+
+export function forget() {
+  reload();
+  at = null;
+  spot = 0;
+  walk = null;
 }

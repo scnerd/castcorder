@@ -1,0 +1,239 @@
+// The editor: one view of the episode with tabs for its longer parts, its cuts and writing it.
+// They can be gone through in any order, and whatever was answered can be changed on any of them.
+import { ask, attempt, button, change, el, episode, show, state } from "/app.js";
+import { clock, drawOver, overAt } from "/draw.js";
+import * as parts from "/parts.js";
+import * as pass from "/pass.js";
+import { stateOf } from "/scores.js";
+import { panel } from "/tune.js";
+import * as write from "/write.js";
+
+const TABS = { parts: "Longer parts", cuts: "Cuts", write: "Write the edit" };
+const VIEWS = { parts, cuts: pass, write };
+
+let root = null; // the editor while it is on the page
+let tab = null; // which tab is open, once that is known
+let tuned = null; // whether the settings are shown, once that is known
+let peaks = [];
+export let tuner = null; // the settings beside the timeline
+
+const $ = (id) => root?.querySelector(`#${id}`);
+const project = () => state.project;
+
+// One thing at a time, in the order it was asked for.
+let line = Promise.resolve();
+export const once = (work) => (line = line.then(work, work));
+
+export const tracks = () =>
+  project()
+    .tracks.map((t, index) => ({ ...t, index, colour: index % 6 }))
+    .filter((t) => t.kind !== "music");
+
+export const shows = (name) => Boolean(root) && tab === name;
+
+// ---- what is on screen
+
+// Shows everything as it is now. `autoplay` is for a cut that has just come up.
+export function update(autoplay = false) {
+  if (!root) return;
+  if (!project()?.cuts) return show();
+  const waiting = {
+    parts: project().parts.filter((p) => p.choice === "open").length,
+    cuts: project().cuts.filter((c) => stateOf(c) === "open").length,
+  };
+  for (const name of Object.keys(TABS)) {
+    const node = $(`tab-${name}`);
+    node.setAttribute("aria-current", String(name === tab));
+    const all = name !== "write" && project()[name].length;
+    node.lastElementChild.textContent =
+      name === "write" ? "" : !all ? "none" : waiting[name] ? `${waiting[name]} to go` : "none to go";
+  }
+  $("undo").disabled = !state.undo;
+  tuner.sync(state, pass.tuning());
+  whole();
+  return VIEWS[tab].render(autoplay);
+}
+
+// Opens a tab, at the part or cut with this id if there is one.
+export function go(name, id, autoplay = false) {
+  if (id !== undefined) VIEWS[name].pick(id);
+  if (name !== tab || !$("bench").firstElementChild) {
+    VIEWS[tab].stop();
+    tab = name;
+    $("foot").replaceChildren();
+    VIEWS[tab].start($("bench"), $("foot"));
+    scrollTo(0, 0);
+  }
+  return update(autoplay);
+}
+
+// Where the open tab is in the episode, and how far along it is.
+export function where(text, tally) {
+  if (!root) return;
+  $("where").textContent = text;
+  $("tally").textContent = `${tally ? `${tally}. ` : ""}Every answer is saved.`;
+}
+export function at(seconds) {
+  $("clock").hidden = seconds === null;
+  if (seconds !== null) $("clock").textContent = clock(seconds);
+}
+
+function whole() {
+  if (!root) return;
+  const { length, cuts, parts: longer } = project();
+  const now = { cut: tab === "cuts" ? pass.place() : null, part: tab === "parts" ? parts.place() : null };
+  drawOver($("over"), { peaks, tracks: tracks(), length, cuts, parts: longer, ...now });
+}
+
+// A click on the whole episode goes to a longer part if it is on one, and to the nearest cut if
+// not. The marks along the bottom are always the cuts.
+function jump(e) {
+  const { length, cuts, parts: longer } = project();
+  const { t, reach, marks } = overAt($("over"), e, length);
+  const on = longer.find((p) => t > p.cut_out - reach && t < p.cut_in + reach);
+  if (on && !marks) return go("parts", on.id);
+  const far = (c) => Math.abs(c.cut.cut_out - t);
+  const nearest = [...cuts].sort((a, b) => far(a) - far(b))[0];
+  if (nearest) go("cuts", nearest.id, true);
+}
+
+export function settings(on) {
+  tuned = on;
+  tuner.node.hidden = !on;
+  $("desk").classList.toggle("tuned", on);
+  $("settings").setAttribute("aria-expanded", String(on));
+}
+
+// ---- undo
+
+// Takes the last change back, and goes to where it was made so that it is seen.
+const undo = () =>
+  once(async () => {
+    if (!root || !state.undo) return;
+    VIEWS[tab].quiet();
+    const { style, auto, ...was } = structuredClone(project());
+    if (!(await change("undo")) || !root) return;
+    const now = project();
+    if (!now?.cuts || JSON.stringify(now.style) !== JSON.stringify(style)) return update();
+    const lines = (of) => JSON.stringify([of.um.line, of.pause.line, of.crossing]);
+    if (lines(now.auto) !== lines(auto)) {
+      const same = (a, b) => a.every((one, i) => one.decision === b[i]?.decision);
+      if (same(was.cuts, now.cuts) && same(was.parts, now.parts)) return go("cuts");
+    }
+    const said = {
+      parts: (p) => JSON.stringify([p.choice, p.marker, p.cut_out, p.cut_in]),
+      cuts: (c) => JSON.stringify([c.decision, c.marker, c.cut]),
+    };
+    for (const name of ["parts", "cuts"]) {
+      const before = new Map(was[name].map((one) => [one.id, said[name](one)]));
+      const back = now[name].find((one) => before.has(one.id) && before.get(one.id) !== said[name](one));
+      if (back) return go(name, back.id, name === "cuts");
+      // One that was pointed out, or found by a language model, is gone again.
+      if (name === "parts" && now.parts.length !== was.parts.length) return go("parts");
+    }
+    update();
+  });
+
+// ---- putting it on the page
+
+function build() {
+  // A click leaves the keys to the tab: Enter accepts a cut and does not press this again.
+  const plain = (text, act, more) =>
+    button(text, (e) => {
+      if (e.detail) e.currentTarget.blur();
+      act();
+    }, { ...more, class: `b ${more?.class || ""}` });
+  const tabs = Object.entries(TABS).map(([name, text]) => {
+    const node = plain(text, () => go(name), { id: `tab-${name}`, class: "tab" });
+    node.append(" ", el("span", {}));
+    return node;
+  });
+  return el(
+    "div",
+    { id: "editor", style: "display:contents" },
+    el(
+      "header",
+      { id: "head", class: "panel" },
+      el("h1", {}, project().name),
+      el("nav", { "aria-label": "The edit" }, ...tabs),
+      el(
+        "div",
+        { class: "row" },
+        plain("Undo", undo, { id: "undo", title: "Z" }),
+        plain("Settings", () => settings(!tuned), { id: "settings", "aria-controls": "tune" }),
+        plain("Close", async () => (await change("close")) && show()),
+      ),
+    ),
+    el("canvas", {
+      id: "over",
+      role: "img",
+      "aria-label":
+        "The whole episode, with its longer parts as blocks and a mark for each cut. Click to go to one.",
+      onclick: jump,
+    }),
+    el(
+      "div",
+      { id: "status" },
+      el("p", { id: "clock" }),
+      el("p", { id: "where" }),
+      el("p", { id: "tally", "aria-live": "polite" }),
+    ),
+    el("div", { id: "desk" }, el("div", { id: "bench" }), tuner.node),
+    el("div", { id: "foot" }),
+  );
+}
+
+addEventListener("keydown", (e) => {
+  if (!root || document.querySelector("dialog[open]")) return;
+  if (e.key.toLowerCase() !== "z" || e.altKey || e.shiftKey || e.repeat) return;
+  if (e.target.matches("input:not([type=checkbox],[type=range]),select")) return;
+  e.preventDefault();
+  undo();
+});
+
+export function redraw() {
+  if (!root) return;
+  whole();
+  VIEWS[tab].redraw();
+}
+const size = new ResizeObserver(redraw);
+
+export async function start(app, wanted) {
+  // Longer parts are suggested first, as the small cuts in one need no answer once it is gone.
+  const untouched = project().cuts.every((c) => c.decision === "open");
+  const waiting = project().parts.some((p) => p.choice === "open");
+  tab = wanted ?? tab ?? (untouched && waiting ? "parts" : "cuts");
+  tuned ??= untouched;
+  tuner = panel(state, {
+    tune: pass.tune,
+    rest: pass.rest,
+    find: pass.find,
+    episode: () => {
+      stop();
+      episode();
+    },
+  });
+  pass.reload();
+  root = build();
+  settings(tuned);
+  app.replaceChildren(root);
+  go(tab);
+  size.observe(app);
+  size.observe($("bench"));
+  peaks = (await attempt(() => ask("overview", { steps: 1600 }))) || [];
+  whole();
+}
+
+export function stop() {
+  if (root) VIEWS[tab].stop();
+  size.disconnect();
+  root = null;
+}
+
+// Another episode starts from the beginning.
+export function forget() {
+  tab = null;
+  tuned = null;
+  peaks = [];
+  for (const one of Object.values(VIEWS)) one.forget();
+}

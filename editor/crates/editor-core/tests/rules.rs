@@ -2,6 +2,7 @@
 
 use editor_core::*;
 use proptest::prelude::*;
+use std::collections::BTreeSet;
 
 const LENGTH: i64 = 100_000;
 
@@ -512,9 +513,9 @@ fn j4_a_clip_alone_gets_all_of_it() {
 #[test]
 fn q2_the_gap_follows_the_edit_on_screen() {
     let (mut review, ids) = review(&[cut(1000, 1500, 0)]);
-    assert_eq!(review.gap(ids[0]), Ok((700, 200)));
+    assert_eq!(review.gap(ids[0], &BTreeSet::new()), Ok((700, 200)));
     review.adjust(ids[0], cut(1000, 1300, 0)).unwrap();
-    assert_eq!(review.gap(ids[0]), Ok((700, 400)));
+    assert_eq!(review.gap(ids[0], &BTreeSet::new()), Ok((700, 400)));
 }
 
 #[test]
@@ -610,44 +611,87 @@ fn f3_answers_change_what_is_expected() {
 }
 
 #[test]
-fn f3_an_offer_goes_only_as_far_as_the_answers() {
-    let (review, ids) = review(&[cut(1000, 1500, 0), cut(3000, 3500, 0), cut(5000, 5500, 0)]);
-    assert_eq!(review.suggestions().len(), 3);
-    let open: Vec<_> = ids.iter().copied().zip([0.95, 0.7, 0.2]).collect();
-    let heard = |answers: &[(f64, bool)]| -> Vec<Heard> {
-        (answers.iter())
-            .map(|(score, accepted)| Heard {
-                score: *score,
-                accepted: *accepted,
-            })
-            .collect()
+fn f3_what_scores_above_the_line_is_accepted_and_nothing_is_decided() {
+    let (mut review, ids) = review(&[
+        cut(1000, 1500, 0),
+        cut(3000, 3500, 0),
+        cut(3400, 3900, 0),
+        cut(5000, 5500, 0),
+    ]);
+    let scores = [0.9, 0.7, 0.8, 0.95];
+    let above = |review: &Review, line: f64| -> Vec<_> {
+        let score = |s: &Suggestion| scores[ids.iter().position(|id| *id == s.id()).unwrap()];
+        let auto = review.above(|s| Some(score(s)).filter(|score| *score >= line));
+        auto.into_iter().collect()
     };
-    let yes = [(0.9, true), (0.8, true), (0.85, true), (0.92, true)];
+    assert_eq!(above(&review, 0.85), [ids[0], ids[3]]);
+    assert_eq!(above(&review, 0.99), []);
+    // Two that run into each other cannot both go. The one that scores less waits for an answer.
+    assert_eq!(above(&review, 0.1), [ids[0], ids[2], ids[3]]);
+    assert!((review.suggestions().iter()).all(|s| s.decision() == Decision::Open));
+    // The person's own answers win, on either side of the line.
+    review.decide(ids[3], Decision::Rejected).unwrap();
+    review.decide(ids[1], Decision::Accepted).unwrap();
+    assert_eq!(above(&review, 0.1), [ids[0]]);
+}
+
+/// Answers with falling scores, 0.99 and down. `no` are the places of the rejections.
+fn heard(n: usize, no: &[usize]) -> Vec<Heard> {
+    let one = |i| Heard {
+        score: 0.99 - i as f64 / 1000.0,
+        accepted: !no.contains(&i),
+    };
+    (0..n).map(one).collect()
+}
+
+#[test]
+fn f3_a_line_is_suggested_once_the_answers_vouch_for_it() {
+    // By the exact bound, 59 answers without a wrong one leave less than 5% possible.
+    assert_eq!(trusted(&[], 0.05), Err(59));
+    assert_eq!(trusted(&heard(40, &[]), 0.05), Err(19));
+    let made = trusted(&heard(59, &[]), 0.05).unwrap();
     assert_eq!(
-        offer(Kind::Um, &heard(&yes), 0, &open),
-        None,
-        "four are too few"
+        (made.score, made.heard, made.rejected),
+        (0.99 - 0.058, 59, 0)
     );
-    let more = [&yes[..], &[(0.8, true)]].concat();
-    let made = offer(Kind::Um, &heard(&more), 0, &open).unwrap();
-    assert_eq!(
-        (made.decision, made.ids, made.answers),
-        (Decision::Accepted, vec![ids[0]], 5)
-    );
-    // One rejection above the rest ends it.
-    let no = [&more[..], &[(0.93, false)]].concat();
-    assert_eq!(offer(Kind::Um, &heard(&no), 0, &open), None);
-    let low = [(0.3, false); 5];
-    let made = offer(Kind::Um, &heard(&low), 0, &open).unwrap();
-    assert_eq!(
-        (made.decision, made.ids),
-        (Decision::Rejected, vec![ids[2]])
-    );
-    // Five answers stand for the 25 clearest of many, not for all of them.
-    let many: Vec<_> = (0..60)
-        .map(|i| (ids[0], 0.9 + f64::from(i) / 1000.0))
-        .collect();
-    let made = offer(Kind::Um, &heard(&more), 0, &many).unwrap();
-    assert_eq!((made.ids.len(), made.score), (25, 0.8));
-    assert_eq!(offer(Kind::Um, &heard(&more), 25, &many), None, "used up");
+    assert!(made.wrong > 0.049 && made.wrong <= 0.05);
+    assert_eq!(trusted(&heard(100, &[]), 0.01), Err(199));
+    // Rejections further down keep the line above them.
+    let made = trusted(&heard(200, &[80, 81, 90, 95, 100, 105]), 0.05).unwrap();
+    assert_eq!((made.heard, made.rejected), (80, 0));
+    // One near the top takes more answers to outweigh, 93 in all.
+    assert_eq!(trusted(&heard(60, &[3]), 0.05), Err(33));
+    assert_eq!(trusted(&heard(93, &[3]), 0.05).unwrap().rejected, 1);
+    // Cuts that score the same are on the same side of the line.
+    let mut same = heard(60, &[59]);
+    same[58].score = same[59].score;
+    assert_eq!(trusted(&same, 0.05).map(|t| t.heard), Err(1));
+}
+
+#[test]
+fn f3_a_suggested_line_is_as_sure_as_it_says() {
+    // People whose taste gets surer with the score, simulated with a small generator of numbers.
+    let mut seed = 7_u64;
+    let mut random = move || {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) as f64 / (1_u64 << 31) as f64
+    };
+    let wrong = |score: f64| 1.0 / (1.0 + (12.0 * (score - 0.35)).exp());
+    let (mut made, mut broken) = (0, 0);
+    for _ in 0..1000 {
+        let answers: Vec<Heard> = (0..150)
+            .map(|_| {
+                let score = random();
+                let accepted = random() >= wrong(score);
+                Heard { score, accepted }
+            })
+            .collect();
+        if let Ok(line) = trusted(&answers, 0.05) {
+            made += 1;
+            let above = (0..100).map(|i| line.score + (1.0 - line.score) * f64::from(i) / 100.0);
+            broken += usize::from(above.map(wrong).sum::<f64>() / 100.0 > 0.05);
+        }
+    }
+    assert!(made > 200, "{made} lines were suggested");
+    assert!(broken as f64 <= 1000.0 * DOUBT, "{broken} let in too many");
 }

@@ -47,7 +47,7 @@ await run(async () => {
   for (const name of ["Ann", "Ben", "Cat"]) assert.ok(heard.has(`Measuring the sound: ${name}`));
   ok("one bar goes from start to end while it listens, and names the track at hand");
 
-  await page.getByRole("button", { name: "Finish" }).click();
+  await page.click("#tab-write");
   await page.fill("#to", recordings);
   await page.click("#write");
   await page.waitForSelector("#say:not([hidden])");

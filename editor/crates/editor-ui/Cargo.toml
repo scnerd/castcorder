@@ -23,7 +23,6 @@ editor-find.workspace = true
 editor-words.workspace = true
 hound.workspace = true
 tempfile.workspace = true
-tiny_http = "0.12"
 
 [lints]
 workspace = true

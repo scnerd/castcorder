@@ -1,9 +1,10 @@
 use crate::{Episode, Input, Left, Library, Part, Result, Setting, Show, ShowStyle, TrackKind};
 use editor_core::{
-    Cut, Decision, Heard, Kind, Offer, Review, Suggestion, SuggestionId, Taste, offer,
+    Cut, Decision, Heard, Kind, Review, Suggestion, SuggestionId, Taste, Trusted, trusted,
 };
 use editor_find::Found;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A track of the episode and what the person says it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,7 +24,8 @@ pub struct Answer {
     pub decision: Decision,
     /// The score it had when it was answered.
     pub score: f64,
-    /// Whether it was answered along with others and not played. Nothing is learned from those.
+    /// Whether it was answered along with others and not played, as an earlier version offered.
+    /// Nothing is learned from those.
     pub unheard: bool,
 }
 
@@ -51,6 +53,12 @@ pub struct Project {
     /// What the show had taught before this episode.
     before: Taste,
     answers: Vec<Answer>,
+    /// From which score cuts of each kind are accepted unheard. No line, no such cuts.
+    #[serde(default)]
+    lines: BTreeMap<Kind, f64>,
+    /// What scores went by when the first line was set, or when they were last brought up to date.
+    #[serde(default)]
+    scale: Option<Taste>,
     #[serde(default)]
     pub(crate) parts: Vec<Part>,
     #[serde(default)]
@@ -81,6 +89,8 @@ impl Project {
             left: Vec::new(),
             before: show.taste.carried_over(),
             answers: Vec::new(),
+            lines: BTreeMap::new(),
+            scale: None,
             parts: Vec::new(),
             next_part: 0,
             adopted: Vec::new(),
@@ -135,29 +145,16 @@ impl Project {
         Ok(self.review()?.get(id).ok_or("no such cut")?)
     }
 
-    /// Answers one suggestion that was played, or several that were not. Either all of them are
-    /// answered or none.
-    pub fn answer(
-        &mut self,
-        ids: &[SuggestionId],
-        decision: Decision,
-        unheard: bool,
-    ) -> Result<()> {
-        let taste = self.taste();
-        let mut review = self.review()?.clone();
-        let mut answers = self.answers.clone();
-        for id in ids {
-            let score = taste.score(self.get(*id)?.proposal());
-            review.decide(*id, decision)?;
-            answers.push(Answer {
-                id: *id,
-                decision,
-                score,
-                unheard,
-            });
-        }
-        self.review = Some(review);
-        self.answers = answers;
+    /// Answers a suggestion that was played.
+    pub fn answer(&mut self, id: SuggestionId, decision: Decision) -> Result<()> {
+        let score = self.taste().score(self.get(id)?.proposal());
+        self.review_mut()?.decide(id, decision)?;
+        self.answers.push(Answer {
+            id,
+            decision,
+            score,
+            unheard: false,
+        });
         Ok(())
     }
 
@@ -188,40 +185,91 @@ impl Project {
         taste
     }
 
-    /// An offer to answer clear cases unheard, if the answers so far allow one.
-    pub fn offer(&self) -> Option<Offer> {
-        let all = self.review.as_ref()?.suggestions();
-        let taste = self.taste();
-        let of_kind = |kind| {
-            let is = |id| self.get(id).is_ok_and(|s| s.proposal().kind == kind);
-            let heard: Vec<Heard> = (self.answers().iter())
-                .filter(|a| !a.unheard && is(a.id))
-                .map(|a| Heard {
-                    score: a.score,
-                    accepted: a.decision == Decision::Accepted,
-                })
-                .collect();
-            let open: Vec<_> = (all.iter())
-                .filter(|s| {
-                    s.decision() == Decision::Open && !self.is_moot(s) && s.proposal().kind == kind
-                })
-                .map(|s| (s.id(), taste.score(s.proposal())))
-                .collect();
-            let unheard = self.answers();
-            let unheard = unheard.iter().filter(|a| a.unheard && is(a.id)).count();
-            offer(kind, &heard, unheard, &open)
+    /// What the scores go by. Once a line is set they keep still, so that nothing crosses it unseen.
+    pub fn scale(&self) -> Taste {
+        self.scale.clone().unwrap_or_else(|| self.taste())
+    }
+
+    /// The score from which cuts of a kind are accepted without being heard, if there is one (F3).
+    pub fn line(&self, kind: Kind) -> Option<f64> {
+        self.lines.get(&kind).copied()
+    }
+
+    /// Moves that line, or with `None` takes it away.
+    pub fn set_line(&mut self, kind: Kind, score: Option<f64>) -> Result<()> {
+        match score {
+            Some(score) if !score.is_finite() => return Err("a line needs a score".into()),
+            Some(score) => {
+                self.scale.get_or_insert(self.scale());
+                self.lines.insert(kind, score);
+            }
+            None => {
+                self.lines.remove(&kind);
+            }
+        }
+        if self.lines.is_empty() {
+            self.scale = None;
+        }
+        Ok(())
+    }
+
+    /// Has the scores go by every answer so far. Cuts may cross a line, see [`Self::crossing`].
+    pub fn rescore(&mut self) {
+        if self.scale.is_some() {
+            self.scale = Some(self.taste());
+        }
+    }
+
+    /// The cuts that are accepted because they score above their line. They are not answers: the
+    /// person's own always win, nothing is learned from these, and another line changes them.
+    pub fn auto(&self) -> BTreeSet<SuggestionId> {
+        self.above(&self.scale())
+    }
+
+    fn above(&self, scale: &Taste) -> BTreeSet<SuggestionId> {
+        let (Some(review), false) = (&self.review, self.lines.is_empty()) else {
+            return BTreeSet::new();
         };
-        [Kind::Um, Kind::Pause]
-            .into_iter()
-            .filter_map(of_kind)
-            .max_by_key(|o| o.ids.len())
+        review.above(|s| {
+            let line = self.line(s.proposal().kind)?;
+            let score = scale.score(s.proposal());
+            (score >= line && !self.is_moot(s)).then_some(score)
+        })
+    }
+
+    /// How many cuts would be accepted unheard after [`Self::rescore`] that are not now, and how
+    /// many would no longer be.
+    pub fn crossing(&self) -> (usize, usize) {
+        if self.scale.is_none() {
+            return (0, 0);
+        }
+        let (now, then) = (self.auto(), self.above(&self.taste()));
+        (then.difference(&now).count(), now.difference(&then).count())
+    }
+
+    /// Where a line for cuts of a kind would let in at most a share `most` of ones the person would
+    /// reject, or how many more they have to accept before that can be said.
+    pub fn trusted(&self, kind: Kind, most: f64) -> std::result::Result<Trusted, usize> {
+        let scale = self.scale();
+        let heard = self.answers().into_iter().filter(|a| !a.unheard);
+        let heard: Vec<Heard> = heard
+            .filter_map(|a| Some((a, self.get(a.id).ok()?.proposal())))
+            .filter(|(_, proposal)| proposal.kind == kind)
+            .map(|(a, proposal)| Heard {
+                score: scale.score(proposal),
+                accepted: a.decision == Decision::Accepted,
+            })
+            .collect();
+        trusted(&heard, most)
     }
 
     /// How many cuts are proposed, and how many are answered. One in a part that goes needs none.
     pub fn progress(&self) -> (usize, usize) {
         let all = self.review.as_ref().map_or(&[][..], Review::suggestions);
         let all: Vec<_> = all.iter().filter(|s| !self.is_moot(s)).collect();
-        let answered = all.iter().filter(|s| s.decision() != Decision::Open);
+        let auto = self.auto();
+        let answered =
+            (all.iter()).filter(|s| s.decision() != Decision::Open || auto.contains(&s.id()));
         (all.len(), answered.count())
     }
 

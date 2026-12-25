@@ -1,5 +1,5 @@
 use crate::read;
-use editor_core::{Cut, Decision, Review, Span, SuggestionId};
+use editor_core::{Cut, Decision, Kind, Review, Span, SuggestionId};
 use editor_project::{
     Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Progress,
     Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, episode, guess_kind, handoff,
@@ -28,13 +28,22 @@ struct Shared {
     job: Mutex<Job>,
 }
 
+/// Changes that come in many small steps while something is dragged.
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    /// Of the settings.
+    Tune,
+    /// Of the line from which cuts of a kind are accepted.
+    Line(Kind),
+}
+
 #[derive(Default)]
 struct Desk {
     project: Option<Project>,
     /// The review before each change, the last one at the end.
     past: Vec<Project>,
-    /// The last change was to the settings, so one more is part of the same change.
-    tuning: bool,
+    /// What the last change was a step of, so one more of those is part of the same change.
+    run: Option<Run>,
     handoff: Option<Value>,
 }
 
@@ -66,11 +75,16 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[derive(Deserialize)]
-struct Ids {
-    ids: Vec<SuggestionId>,
+struct Said {
+    id: SuggestionId,
     decision: Decision,
-    #[serde(default)]
-    unheard: bool,
+}
+
+/// The score from which cuts of a kind are accepted unheard, or none.
+#[derive(Deserialize)]
+struct Line {
+    kind: Kind,
+    score: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -168,9 +182,17 @@ impl Studio {
             "show" => self.choose_show(&read::<String>(input)?),
             "setup" => self.set_up(read(input)?),
             "answer" => {
-                let answer: Ids = read(input)?;
-                self.change(|p| p.answer(&answer.ids, answer.decision, answer.unheard))
+                let said: Said = read(input)?;
+                self.change(|p| p.answer(said.id, said.decision))
             }
+            "line" => {
+                let line: Line = read(input)?;
+                self.change_on(Run::Line(line.kind), |p| p.set_line(line.kind, line.score))
+            }
+            "rescore" => self.change(|p| {
+                p.rescore();
+                Ok(())
+            }),
             "adjust" => {
                 let edges: Edges = read(input)?;
                 self.change(|p| {
@@ -223,6 +245,7 @@ impl Studio {
     }
 
     fn state(&self) -> Result<Value> {
+        let wrong = self.library().preferences().wrong.clamp(0.001, 0.5);
         let desk = self.desk();
         let project = desk.project.as_ref();
         let mut state = json!({
@@ -232,7 +255,7 @@ impl Studio {
             "job": self.job(),
             "undo": desk.past.len(),
             "handoff": desk.handoff,
-            "project": project.map(describe).transpose()?,
+            "project": project.map(|p| describe(p, wrong)).transpose()?,
         });
         if project.is_none_or(|p| p.review.is_none()) {
             let shows = self.library().shows()?;
@@ -380,7 +403,7 @@ impl Studio {
             find_again(project, audio, &show)?;
             self.library().keep_project(project)?;
             desk.past.push(before);
-            desk.tuning = false;
+            desk.run = None;
             desk.handoff = None;
             drop((audio, desk));
         } else {
@@ -470,6 +493,23 @@ impl Studio {
 
     /// Changes the project, saves it, and makes the change something that can be undone.
     fn change(&self, change: impl FnOnce(&mut Project) -> Result<()>) -> Result<Value> {
+        self.change_in(None, change)
+    }
+
+    /// The same for one step of many. Undoing takes back all that came after each other.
+    fn change_on(
+        &self,
+        run: Run,
+        change: impl FnOnce(&mut Project) -> Result<()>,
+    ) -> Result<Value> {
+        self.change_in(Some(run), change)
+    }
+
+    fn change_in(
+        &self,
+        run: Option<Run>,
+        change: impl FnOnce(&mut Project) -> Result<()>,
+    ) -> Result<Value> {
         let mut desk = self.desk();
         let project = desk.project.as_mut().ok_or("nothing is open")?;
         let before = project.clone();
@@ -478,8 +518,10 @@ impl Studio {
             return Err(error);
         }
         desk.handoff = None;
-        desk.tuning = false;
-        desk.past.push(before);
+        if run.is_none() || desk.run != run {
+            desk.past.push(before);
+        }
+        desk.run = run;
         if desk.past.len() > UNDO {
             desk.past.remove(0);
         }
@@ -571,9 +613,9 @@ impl Studio {
         }
         show.style = project.style.clone();
         self.library().keep_show(&show)?;
-        if !desk.tuning {
+        if desk.run != Some(Run::Tune) {
             desk.past.push(before);
-            desk.tuning = true;
+            desk.run = Some(Run::Tune);
         }
         desk.handoff = None;
         Ok(())
@@ -618,7 +660,7 @@ impl Studio {
                 self.library().keep_show(&show)?;
             }
             desk.project = Some(before);
-            desk.tuning = false;
+            desk.run = None;
             desk.handoff = None;
         }
         drop(desk);
@@ -739,7 +781,7 @@ fn name_of(input: &Input) -> String {
 }
 
 /// A project as the page shows it, in seconds.
-fn describe(project: &Project) -> Result<Value> {
+fn describe(project: &Project, wrong: f64) -> Result<Value> {
     let review = project.review.as_ref();
     let cuts = review.map(|review| cuts(project, review)).transpose()?;
     let files = match &project.input {
@@ -763,7 +805,11 @@ fn describe(project: &Project) -> Result<Value> {
         "length": review.map(|r| r.length() as f64 / f64::from(project.rate)),
         "cuts": cuts,
         "parts": project.parts().iter().map(|p| describe_part(p, project.rate)).collect::<Vec<_>>(),
-        "offer": project.offer(),
+        "auto": {
+            "um": auto(project, Kind::Um, wrong),
+            "pause": auto(project, Kind::Pause, wrong),
+            "crossing": project.crossing(),
+        },
         "habits": project.habits(),
     }))
 }
@@ -788,6 +834,22 @@ fn describe_part(part: &Part, rate: u32) -> Value {
     })
 }
 
+/// The line for one kind of cut, and where the answers so far say it could be.
+fn auto(project: &Project, kind: Kind, wrong: f64) -> Value {
+    let trusted = project.trusted(kind, wrong);
+    json!({
+        "line": project.line(kind),
+        // Either where it could be, or how many answers are missing.
+        "missing": trusted.err(),
+        "trusted": trusted.ok().map(|t| json!({
+            "score": t.score,
+            "heard": t.heard,
+            "rejected": t.rejected,
+            "wrong": t.wrong,
+        })),
+    })
+}
+
 fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
     let seconds = |samples: i64| samples as f64 / f64::from(project.rate);
     let edges = |cut: Cut| {
@@ -797,7 +859,8 @@ fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
             "fade": seconds(cut.fade),
         })
     };
-    let taste = project.taste();
+    let scale = project.scale();
+    let auto = project.auto();
     let answers = project.answers();
     let described = review
         .suggestions()
@@ -806,7 +869,6 @@ fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
         .map(|s| {
             let p = s.proposal();
             let answer = answers.iter().find(|a| a.id == s.id());
-            let score = answer.map_or_else(|| taste.score(p), |a| a.score);
             Ok(json!({
                 "id": s.id(),
                 "cut": edges(s.cut()),
@@ -817,7 +879,8 @@ fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
                 "gap": [seconds(p.gap.start), seconds(p.gap.end)],
                 "takes_sound": p.takes_sound,
                 "unsure": p.is_unsure(),
-                "score": score,
+                "score": scale.score(p),
+                "auto": auto.contains(&s.id()),
                 "decision": s.decision(),
                 "unheard": answer.is_some_and(|a| a.unheard),
                 "marker": s.marker(),

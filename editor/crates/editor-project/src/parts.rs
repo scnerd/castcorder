@@ -212,10 +212,13 @@ impl Project {
         self.gone().any(|p| p.cut.reach().overlaps(reach))
     }
 
-    /// The edit as it stands: the parts that go, and every accepted cut outside them (L5).
+    /// The edit as it stands: the parts that go, and every accepted cut outside them (L5),
+    /// whether the person accepted it or its score did (F3).
     pub fn cuts(&self) -> Result<CutList> {
+        let auto = self.auto();
         let small = (self.review()?.suggestions().iter())
-            .filter(|s| s.decision() == editor_core::Decision::Accepted && !self.is_moot(s))
+            .filter(|s| s.decision() == editor_core::Decision::Accepted || auto.contains(&s.id()))
+            .filter(|s| !self.is_moot(s))
             .map(Suggestion::cut);
         let all = self.gone().map(|p| p.cut).chain(small);
         Ok(CutList::new(all).map_err(|e| e.to_string())?)

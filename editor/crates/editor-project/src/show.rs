@@ -124,8 +124,10 @@ pub struct Preferences {
     pub tape: bool,
     /// The language model that may be asked about longer parts.
     pub helper: Helper,
-    /// Offer to answer clear cases unheard.
-    pub offers: bool,
+    /// Show how all cuts score, and the lines to accept from.
+    pub scores: bool,
+    /// The share of wrong ones that a suggested line may let in.
+    pub wrong: f64,
     /// `system`, `dark` or `light`.
     pub theme: String,
 }
@@ -139,7 +141,8 @@ impl Default for Preferences {
             play_after_drag: true,
             tape: true,
             helper: Helper::default(),
-            offers: true,
+            scores: true,
+            wrong: 0.05,
             theme: "system".into(),
         }
     }

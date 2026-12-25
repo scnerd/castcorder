@@ -94,10 +94,10 @@ await app.run(async () => {
   assert.ok(cuts.every((c) => parts.slice(0, 2).every((p) => c.cut.cut_in < p.cut_out || c.cut.cut_out > p.cut_in)));
   ok("small cuts inside a part that goes are not asked about");
 
-  await page.click("#cuts");
+  await page.click("#tab-cuts");
   await page.waitForSelector("#wave");
   await shot("after-parts");
-  await page.getByRole("button", { name: "Finish" }).click();
+  await page.click("#tab-write");
   await page.click("#write");
   await page.waitForSelector("#written");
   await shot("parts-written");
@@ -143,7 +143,7 @@ const helped = await open("Bread 14", 40, {
 });
 await helped.run(async () => {
   const { page, ok, shot, project, until } = helped;
-  await page.click("#longer");
+  await page.click("#tab-parts");
   await page.getByText("Have a language model look for more").click();
   await page.fill("#helper-url", "http://127.0.0.1:1/v1");
   await page.getByRole("button", { name: "Look for more" }).click();

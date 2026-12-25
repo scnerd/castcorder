@@ -1,7 +1,6 @@
-// Opening an episode, setting it up and waiting for it. The fast pass is in pass.js.
+// Opening an episode, setting it up and waiting for it. The editor itself is in editor.js.
 import { readColours } from "/draw.js";
-import * as parts from "/parts.js";
-import * as pass from "/pass.js";
+import * as editor from "/editor.js";
 
 const app = document.getElementById("app");
 export let state = null;
@@ -236,7 +235,7 @@ function setup() {
         { class: "row" },
         el("button", { class: "b go", type: "submit" }, again ? "Use these" : "Find cuts"),
         again
-          ? button("Back to the pass", () => show("cuts"))
+          ? button("Back", () => show())
           : button("Open something else", async () => (await change("close")) && show()),
       ),
     ),
@@ -356,22 +355,19 @@ function blame() {
 }
 
 export function show(first) {
-  pass.stop();
-  parts.stop();
+  editor.stop();
   const { project, job, preferences } = state;
   document.documentElement.dataset.theme = preferences.theme;
   readColours();
   document.title = project ? `${project.name} - Podcast editor` : "Podcast editor";
-  if (!project) return home();
+  if (!project) {
+    editor.forget();
+    return home();
+  }
   if (job.running) return wait(first);
   blame();
   if (!project.cuts) return setup();
-  // Longer parts come first, because the small cuts in them need no answer once they are gone.
-  const untouched = project.cuts.every((c) => c.decision === "open");
-  const waiting = project.parts.some((p) => p.choice === "open");
-  if (first === "parts" || (first !== "cuts" && untouched && waiting))
-    return parts.start(app, () => show("cuts"));
-  pass.start(app);
+  editor.start(app, first);
 }
 
 // Files dropped on the app's window. An episode that is open stays: it may be a slip of the hand.
@@ -383,6 +379,6 @@ addEventListener("given", (e) => {
 const dark = matchMedia("(prefers-color-scheme:dark)");
 dark.addEventListener("change", () => {
   readColours();
-  pass.redraw();
+  editor.redraw();
 });
 if (await change("state")) show();

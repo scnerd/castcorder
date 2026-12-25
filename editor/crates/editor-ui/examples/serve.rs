@@ -11,8 +11,9 @@ use editor_project::{Library, samples};
 use editor_ui::Studio;
 use editor_words::PROMPT;
 use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use tiny_http::{Header, Response, Server};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -27,24 +28,38 @@ fn main() {
     }
     let model = given.clone().filter(|path| path.is_file());
     let studio = Studio::open(folder, model).unwrap();
-    let server = Server::http(format!("127.0.0.1:{port}")).unwrap();
-    println!("http://{}", server.server_addr());
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                for request in server.incoming_requests() {
-                    let url = request.url().to_owned();
-                    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-                    let answer = studio.answer(path, query);
-                    let kind = Header::from_bytes("Content-Type", answer.kind).unwrap();
-                    let response = Response::from_data(answer.body)
-                        .with_status_code(answer.status)
-                        .with_header(kind);
-                    let _ = request.respond(response);
-                }
-            });
-        }
-    });
+    let server = TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+    println!("http://{}", server.local_addr().unwrap());
+    for page in server.incoming().flatten() {
+        let studio = studio.clone();
+        // A browser may well hang up halfway.
+        std::thread::spawn(move || _ = answer(&studio, page));
+    }
+}
+
+/// Answers one request and hangs up, so that no other one ever waits for this connection.
+fn answer(studio: &Studio, mut page: TcpStream) -> std::io::Result<()> {
+    let mut lines = BufReader::new(page.try_clone()?).lines();
+    let first = lines.next().transpose()?.unwrap_or_default();
+    // What else the browser says about itself does not matter, but it wants to be heard out.
+    while lines
+        .next()
+        .transpose()?
+        .is_some_and(|line| !line.is_empty())
+    {}
+    let Some(url) = first.split(' ').nth(1) else {
+        return Ok(());
+    };
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let answer = studio.answer(path, query);
+    write!(
+        page,
+        "HTTP/1.1 {} -\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        answer.status,
+        answer.kind,
+        answer.body.len()
+    )?;
+    page.write_all(&answer.body)
 }
 
 fn write_down(recordings: &Path, library: &Library) {

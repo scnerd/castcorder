@@ -1,5 +1,6 @@
 use crate::{Cut, CutError, CutList, Span};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use thiserror::Error;
 
 /// Identifies a suggestion for as long as the review exists. Never reused.
@@ -19,7 +20,7 @@ pub enum Decision {
 }
 
 /// What a suggestion takes out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// An um or an uh.
@@ -237,17 +238,43 @@ impl Review {
     }
 
     /// How long the gap around a suggestion is as recorded, and how long with this edit and every
-    /// other accepted cut made (Q2). The edit itself counts whether it is accepted or not, so the
-    /// second number follows the edges as they are dragged.
-    pub fn gap(&self, id: SuggestionId) -> Result<(i64, i64), ReviewError> {
+    /// other accepted cut made (Q2), those in `auto` included. The edit itself counts whether it is
+    /// accepted or not, so the second number follows the edges as they are dragged.
+    pub fn gap(
+        &self,
+        id: SuggestionId,
+        auto: &BTreeSet<SuggestionId>,
+    ) -> Result<(i64, i64), ReviewError> {
         let this = self.get(id).ok_or(ReviewError::Unknown)?;
         let gap = this.proposal.gap;
-        let others = self
-            .accepted()
+        let others = (self.suggestions.iter())
+            .filter(|s| s.decision == Decision::Accepted || auto.contains(&s.id))
             .filter(|s| s.id != id && !s.cut.reach().overlaps(this.cut.reach()))
             .map(|s| s.cut);
         let cuts = CutList::new(others.chain([this.cut]))?;
         Ok((gap.len(), cuts.length(gap)))
+    }
+
+    /// The open suggestions that are accepted without being heard, because they score at or above
+    /// the line (F3). `score` gives how far above it one is, or `None` for one that is not. Nothing
+    /// is decided by this: with another line they are open again. The highest go first, and one
+    /// that would run into an accepted cut stays open (D5).
+    pub fn above(&self, score: impl Fn(&Suggestion) -> Option<f64>) -> BTreeSet<SuggestionId> {
+        let mut found: Vec<_> = (self.suggestions.iter())
+            .filter(|s| s.decision == Decision::Open)
+            .filter_map(|s| Some((score(s)?, s)))
+            .collect();
+        found.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        let mut taken: Vec<Span> = self.accepted().map(|s| s.cut.reach()).collect();
+        let mut auto = BTreeSet::new();
+        for (_, suggestion) in found {
+            let reach = suggestion.cut.reach();
+            if !taken.iter().any(|other| other.overlaps(reach)) {
+                taken.push(reach);
+                auto.insert(suggestion.id);
+            }
+        }
+        auto
     }
 
     /// Markers with their place in the edited episode.

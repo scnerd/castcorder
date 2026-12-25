@@ -1,12 +1,14 @@
 // Longer parts that may not belong in the episode, shown as what is said in them (L1 to L4).
 import { ask, attempt, button, change, el, show, state } from "/app.js";
 import { clock, drawPart } from "/draw.js";
+import * as editor from "/editor.js";
+import { tracks, update } from "/editor.js";
 
 const CHUNK = 40; // seconds of sound asked for at a time
 const BESIDE = 25; // seconds of words shown on either side of a part
 
 let root = null;
-let leave = null; // what to do when the person is done here
+let shown = ""; // what the page was made from, so that it is only made again if that changed
 let open = null; // the id of the part that is unfolded
 let heard = null; // the word that was picked: {from, to, node}
 let context = null;
@@ -18,14 +20,10 @@ let screen = null; // the picture of the part that is unfolded: {part, node, vie
 
 const project = () => state.project;
 const parts = () => project().parts;
-const tracks = () =>
-  project()
-    .tracks.map((t, index) => ({ ...t, index, colour: index % 6 }))
-    .filter((t) => t.kind !== "music");
 
 // ---- sound
 
-function quiet() {
+export function quiet() {
   turn++;
   if (source) source.stop();
   source = null;
@@ -55,6 +53,7 @@ function begin(id, which, again) {
 function moment(id, t) {
   root?.querySelectorAll(".word").forEach((w) => w.classList.toggle("now", +w.dataset.from <= t && +w.dataset.to > t));
   picture(t);
+  editor.at(t);
   const part = parts().find((p) => p.id === id);
   // Half a minute of a long one is enough to know what it is.
   if (part && !part.heard && t < part.cut_in && t > Math.min(part.cut_in - 0.3, part.cut_out + 30)) listened(part);
@@ -162,7 +161,7 @@ async function press(part, which) {
   if (open !== part.id) {
     quiet();
     open = part.id;
-    await render();
+    await update();
   }
   await (which === "before" ? playPart(part) : playJoin(part));
 }
@@ -186,7 +185,7 @@ const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1).replace(
 
 async function move(part, from, to) {
   quiet();
-  if (await change("part", { part, from, to })) await render();
+  if (await change("part", { part, from, to })) await update();
 }
 
 // What is said around a part, a line for each time someone starts. Words that go are struck out.
@@ -279,7 +278,7 @@ function picture(head) {
   if (!screen?.node.isConnected) return;
   drawPart(screen.node, { ...screen.view, head });
 }
-addEventListener("resize", () => root && picture(null));
+export const redraw = () => picture(null);
 
 async function unfold(part) {
   const [words, shown] = await Promise.all([transcript(part), waves(part)]);
@@ -314,16 +313,18 @@ async function card(part) {
     if (!(await change("choose", [part.id, part.choice === choice ? "open" : choice]))) return;
     // On to the next one that is not answered.
     if (open === part.id) open = parts().find((p) => p.choice === "open")?.id ?? null;
-    await render();
+    await update();
   };
   const isOpen = open === part.id;
   const mark = async (marker) => {
     const playedOn = playing;
     if (!(await change("mark_part", [part.id, marker]))) return;
-    if (!playedOn) return render();
+    if (!playedOn) return update();
     // The sound goes on, so only this changes.
     Object.assign(part, { marker });
     row.replaceWith((row = marking()));
+    shown = made();
+    update();
   };
   const marking = () =>
     el(
@@ -353,7 +354,7 @@ async function card(part) {
         onclick: async () => {
           quiet();
           open = isOpen ? null : part.id;
-          await render();
+          await update();
         },
       },
       el("b", {}, `${part.title}, ${length(part.cut_in - part.cut_out)}`),
@@ -387,7 +388,7 @@ function pointOut(kind, text) {
     const [from, to] = kind === "before" ? [0, Math.min(5, end / 2)] : [Math.max(end - 5, end / 2), end];
     if (!(await change("part", { part: { new: kind }, from, to }))) return;
     open = parts().find((p) => p.kind === kind)?.id ?? null;
-    await render();
+    await update();
   });
 }
 
@@ -432,34 +433,38 @@ function helper() {
   );
 }
 
+const made = () => JSON.stringify([open, parts().map((p) => ({ ...p, heard: false }))]);
+
 let drawn = 0;
-async function render() {
+export async function render() {
+  if (!root) return;
+  const part = parts().find((p) => p.id === open);
+  const count = (...choices) => parts().filter((p) => choices.includes(p.choice)).length;
+  const tally = `${count("cut", "outtake")} cut, ${count("keep")} kept, ${count("open")} to go`;
+  editor.where(part ? `${part.title}, ${length(part.cut_in - part.cut_out)}` : "", parts().length ? tally : "");
+  if (!playing) editor.at(part?.cut_out ?? null);
+  if (shown === made()) return;
+  shown = made();
   const mine = ++drawn;
   const top = scrollY;
   const cards = await Promise.all(parts().map(card));
   if (!root || mine !== drawn) return;
   root.replaceChildren(
-    el("h1", {}, "Longer parts"),
     el(
       "p",
       { class: "soft" },
       cards.length
-        ? "These may not belong in the episode, going by what is said. Play them to be sure. Each one stays in unless you cut it."
+        ? "These may not belong in the episode, going by what is said. Play them to be sure. Each one stays in unless you cut it, and comes back whole, with the cuts inside it, if you change your mind."
         : "Nothing was found that sounds like chatter around the show, a retake or production talk.",
     ),
     el("ul", { class: "parts" }, ...cards),
-    helper(),
     el(
       "div",
       { class: "row" },
-      button("Go to the cuts", () => leave(), { class: "b go", id: "cuts" }),
-      button("Undo", async () => {
-        quiet();
-        if (await change("undo")) await render();
-      }, { disabled: !state.undo }),
       pointOut("before", "Say where the show starts"),
       pointOut("after", "Say where the show ends"),
     ),
+    helper(),
   );
   scrollTo(0, top);
   labels();
@@ -476,17 +481,22 @@ addEventListener("keydown", (e) => {
   else last.again();
 });
 
-export async function start(app, done) {
-  root = el("main", { class: "sheet panel", id: "parts" });
-  leave = done;
+export function start(bench) {
+  root = el("main", { class: "panel", id: "parts" });
   last = null;
-  open = parts().find((p) => p.choice === "open")?.id ?? null;
-  app.replaceChildren(root);
-  await render();
+  shown = "";
+  if (!parts().some((p) => p.id === open)) open = parts().find((p) => p.choice === "open")?.id ?? null;
+  bench.replaceChildren(root);
 }
 
 export function stop() {
   if (root) quiet();
   root = null;
   screen = null;
+}
+
+export const place = () => open;
+export const pick = (id) => (open = id);
+export function forget() {
+  open = null;
 }

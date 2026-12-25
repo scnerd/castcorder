@@ -17,5 +17,5 @@ pub use review::{
     DOUBTFUL, Decision, Kind, Proposal, Review, ReviewError, Suggestion, SuggestionId,
 };
 pub use style::{JoinStyle, Surroundings, propose_cut};
-pub use taste::{Heard, Offer, Taste, offer};
+pub use taste::{DOUBT, Heard, Taste, Trusted, trusted};
 pub use timeline::{Clip, ClipKind, Edge, Fades, Piece, TimelineError, arrange};

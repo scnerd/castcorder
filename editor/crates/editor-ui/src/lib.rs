@@ -58,9 +58,21 @@ fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../page/app.js"),
         ),
+        "/editor.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../page/editor.js"),
+        ),
         "/pass.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../page/pass.js"),
+        ),
+        "/scores.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../page/scores.js"),
+        ),
+        "/write.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../page/write.js"),
         ),
         "/parts.js" => (
             "text/javascript; charset=utf-8",

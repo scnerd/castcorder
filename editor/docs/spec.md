@@ -29,6 +29,9 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **D7** The app never asks for a choice before the person can see and hear what it does. Setting an
   episode up asks only what the slow work needs. Everything else is chosen beside the timeline, and
   what nobody has touched follows at once.
+- **D8** Longer parts, cuts and writing the edit are tabs of one view, open in any order. Every answer
+  can be changed on any of them, before and after the edit is written, and undo shows what it took
+  back.
 
 ### Cuts and time
 
@@ -105,9 +108,12 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **F3** How many are proposed depends on strictness, per speaker and episode, which the person's
   answers adjust during the pass. A decided cut is never changed by this (see D4). A show's next
-  episode starts from what the last one taught, held a little less firmly. After enough equal
-  answers in a row above or below a score, the app offers to give the same answer to other cuts of
-  that kind, the clearest first and no more than five for each answer. It never does so by itself, and nothing is learned from cuts nobody heard.
+  episode starts from what the last one taught, held a little less firmly. The person can set a
+  line for each kind of cut, and what scores at or above it is accepted without being heard. That is
+  a rule and no answer: another line changes it at once, the person's own answers win, and
+  nothing is learned from it. Scores keep still while there is a line, until the person has them
+  brought up to date. The app suggests the lowest line above which, with 95% confidence, no more than a
+  share of the person's choice is wrong, going only by cuts they heard. It never sets one by itself.
 
 - **F4** A change made to most accepted cuts, always the same way, is offered as the setting that
   would have made it.

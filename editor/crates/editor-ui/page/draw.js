@@ -7,7 +7,7 @@ probe.hidden = true;
 document.documentElement.append(probe);
 let colours = {};
 export function readColours() {
-  const names = ["cut", "ink", "soft", "line", "well", "on"];
+  const names = ["cut", "ink", "soft", "line", "well", "on", "go"];
   for (let i = 0; i < 6; i++) names.push(`t${i}`, `t${i}body`, `t${i}wave`);
   for (const name of names) {
     probe.style.color = `var(--${name})`;
@@ -294,12 +294,25 @@ export function drawPart(cv, { peaks, tracks, from, to, cut_out, cut_in, out, he
   if (head !== null) needle(g, x(head), h);
 }
 
-// The whole episode, with a mark for each cut.
-export function drawOver(cv, { peaks, tracks, length, cuts, at }) {
+const FOOT = 16; // the strip along the bottom where the cuts are marked
+
+// Where in the episode a click on it is, how close counts as on something, and whether it is on the
+// strip of marks.
+export function overAt(cv, e, length) {
+  const box = cv.getBoundingClientRect();
+  return {
+    t: ((e.clientX - box.left) / box.width) * length,
+    reach: (5 / box.width) * length,
+    marks: e.clientY > box.bottom - FOOT,
+  };
+}
+
+// The whole episode, with its longer parts as blocks and a mark for each cut. `cut` and `part` are
+// the ones on screen.
+export function drawOver(cv, { peaks, tracks, length, cuts, parts, cut, part }) {
   const shown = tracks.filter((t) => peaks[t.index]);
   const each = shown.length > 3 ? 14 : 20;
-  const foot = 16;
-  const h = shown.length * (each + 3) + 3 + foot;
+  const h = shown.length * (each + 3) + 3 + FOOT;
   const [g, w] = canvas(cv, h);
   shown.forEach((track, i) => {
     const y = 3 + i * (each + 3);
@@ -311,14 +324,38 @@ export function drawOver(cv, { peaks, tracks, length, cuts, at }) {
     shape(g, peaks[track.index], 0, w, mid, each / 2 - 1, colours[`t${track.colour}wave`]);
   });
   const x = (t) => (t / length) * w;
-  const y = h - foot;
+  const y = h - FOOT;
+  // A part that goes is dimmed. One that stays, or has no answer yet, only has an outline.
+  for (const p of parts) {
+    const a = Math.floor(x(p.cut_out));
+    const wide = Math.max(4, Math.ceil(x(p.cut_in)) - a);
+    const now = p.id === part;
+    if (p.choice === "cut" || p.choice === "outtake") {
+      g.globalAlpha = 0.75;
+      g.fillStyle = colours.well;
+      g.fillRect(a, 0, wide, y - 1);
+    }
+    g.globalAlpha = p.choice === "keep" && !now ? 0.45 : 1;
+    g.strokeStyle = now ? colours.cut : p.choice === "open" ? colours.ink : colours.soft;
+    g.lineWidth = now ? 2 : 1;
+    g.strokeRect(a + 1, 1, wide - 2, y - 3);
+    if (p.marker !== null) {
+      g.fillStyle = colours.cut;
+      g.beginPath();
+      g.moveTo(a - 1, 0);
+      g.lineTo(a + 9, 0);
+      g.lineTo(a + 4, 8);
+      g.fill();
+    }
+  }
+  g.globalAlpha = 1;
   for (const pass of [false, true]) {
     for (const c of cuts) {
-      const now = c.id === at;
+      const now = c.id === cut;
       if (now !== pass) continue;
       const px = x(c.cut.cut_out);
       g.globalAlpha = c.decision === "open" || now ? 1 : 0.6;
-      g.fillStyle = now ? colours.cut : c.decision === "open" ? colours.soft : colours.ink;
+      g.fillStyle = now ? colours.cut : c.auto ? colours.go : c.decision === "open" ? colours.soft : colours.ink;
       if (now) g.fillRect(px - 1, 0, 2, h);
       if (c.decision === "rejected" && !now) g.fillRect(px - 1, y + 9, 2, 4);
       else g.fillRect(px - (now ? 2 : 1), y + 2, now ? 4 : 2, 11);
@@ -333,6 +370,100 @@ export function drawOver(cv, { peaks, tracks, length, cuts, at }) {
     }
   }
   g.globalAlpha = 1;
+}
+
+// A dot for each cut, stacked where it scores, and the line from which they are accepted unheard.
+// The shapes differ as well as the colours. Gives back where each dot is.
+export function drawDots(cv, { dots, from, to, line, trusted, ticks }) {
+  const high = 58;
+  const [g, w] = canvas(cv, high + 14);
+  // The slider under it has a round handle, whose middle does not reach the ends.
+  const edge = 8;
+  const x = (at) => edge + ((at - from) / (to - from)) * (w - 2 * edge);
+  const order = ["accepted", "auto", "open", "rejected"];
+  const sorted = [...dots].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state));
+  // The largest dots with which the highest stack still fits.
+  let size = 10;
+  let stacks;
+  for (; ; size--) {
+    stacks = new Map();
+    for (const dot of sorted) {
+      const column = Math.floor(x(dot.at) / size);
+      stacks.set(column, [...(stacks.get(column) || []), dot]);
+    }
+    if (size <= 3 || Math.max(...[...stacks.values()].map((s) => s.length)) * size <= high) break;
+  }
+  if (line !== null) {
+    g.globalAlpha = 0.14;
+    g.fillStyle = colours.go;
+    g.fillRect(x(line), 0, w - x(line), high);
+    g.globalAlpha = 1;
+    g.fillRect(x(line) - 1, 0, 2, high);
+  }
+  if (trusted) {
+    g.strokeStyle = colours.ink;
+    g.lineWidth = 1.5;
+    g.setLineDash([4, 3]);
+    g.beginPath();
+    g.moveTo(x(trusted), 0);
+    g.lineTo(x(trusted), high);
+    g.stroke();
+    g.setLineDash([]);
+    font(g, 11);
+    g.fillStyle = colours.ink;
+    const right = x(trusted) > w - 70;
+    g.textAlign = right ? "right" : "left";
+    g.fillText("suggested", x(trusted) + (right ? -4 : 4), 9);
+    g.textAlign = "left";
+  }
+  const spots = [];
+  let now = null;
+  for (const [column, stack] of stacks) {
+    // A stack that is still too high is pushed together.
+    const step = Math.min(size, (high - size) / Math.max(1, stack.length - 1));
+    stack.forEach((dot, i) => {
+      const spot = { x: (column + 0.5) * size, y: high - size / 2 - i * step, id: dot.id };
+      spots.push(spot);
+      if (dot.now) now = spot;
+      const r = size / 2 - 0.7;
+      g.fillStyle = dot.state === "open" ? colours.soft : colours.go;
+      g.strokeStyle = dot.state === "rejected" ? colours.cut : colours.go;
+      g.lineWidth = Math.min(1.8, size / 4);
+      g.beginPath();
+      if (dot.state === "rejected") {
+        const d = r * 0.75;
+        g.moveTo(spot.x - d, spot.y - d);
+        g.lineTo(spot.x + d, spot.y + d);
+        g.moveTo(spot.x + d, spot.y - d);
+        g.lineTo(spot.x - d, spot.y + d);
+        g.stroke();
+      } else if (dot.state === "auto") {
+        g.arc(spot.x, spot.y, r - g.lineWidth / 2, 0, 7);
+        g.stroke();
+      } else {
+        g.arc(spot.x, spot.y, r, 0, 7);
+        g.fill();
+      }
+    });
+  }
+  if (now) {
+    g.strokeStyle = colours.ink;
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(now.x, now.y, size / 2 + 2, 0, 7);
+    g.stroke();
+  }
+  font(g, 11);
+  g.fillStyle = colours.soft;
+  g.textAlign = "center";
+  let last = -30;
+  for (const [at, text] of ticks) {
+    if (at < from || at > to || x(at) - last < 26) continue;
+    last = x(at);
+    g.fillText(text, Math.max(8, Math.min(w - 8, last)), high + 12);
+  }
+  g.textAlign = "left";
+  return spots;
 }
 
 // What the pointer is over: an edge, a fade handle, or nothing.

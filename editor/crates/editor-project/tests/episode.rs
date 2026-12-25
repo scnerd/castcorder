@@ -164,12 +164,8 @@ fn loose_files_become_edited_tracks() {
     assert!(loudest(0, 7900) > 0.25 && loudest(8100, 16000) < 0.01);
 
     let all = ids(&project);
-    project
-        .answer(&all[..1], Decision::Accepted, false)
-        .unwrap();
-    project
-        .answer(&all[1..2], Decision::Rejected, false)
-        .unwrap();
+    project.answer(all[0], Decision::Accepted).unwrap();
+    project.answer(all[1], Decision::Rejected).unwrap();
     let review = project.review_mut().unwrap();
     review.mark(all[1], Some("listen again".into())).unwrap();
     let to = handoff::suggested(&project);
@@ -212,9 +208,7 @@ fn answers_are_there_again_after_closing() {
     let input = desk.files();
     let (mut project, _) = desk.open(input.clone());
     let all = ids(&project);
-    project
-        .answer(&all[..1], Decision::Accepted, false)
-        .unwrap();
+    project.answer(all[0], Decision::Accepted).unwrap();
     let own = project.review().unwrap().get(all[1]).unwrap().cut();
     let dragged = Cut {
         cut_in: own.cut_in + 160,
@@ -245,6 +239,62 @@ fn answers_are_there_again_after_closing() {
     assert!(desk.path("Ann.wav").exists());
 }
 
+/// Puts both lines below every score.
+fn accept_unheard(project: &mut Project) {
+    for kind in [Kind::Um, Kind::Pause] {
+        project.set_line(kind, Some(0.0)).unwrap();
+    }
+}
+
+#[test]
+fn f3_a_line_accepts_unheard_and_gives_everything_back() {
+    let desk = Desk::new();
+    let (mut project, _) = desk.open(desk.files());
+    let all = ids(&project);
+    let cuts = |project: &Project| project.cuts().unwrap().as_slice().len();
+    accept_unheard(&mut project);
+    assert_eq!(cuts(&project), all.len());
+    assert_eq!(project.progress(), (all.len(), all.len()));
+    // They are no answers: nothing is learned from them, and the person's own win.
+    assert_eq!(project.taste().answers, 0);
+    project.answer(all[0], Decision::Rejected).unwrap();
+    assert_eq!(
+        (cuts(&project), project.taste().answers),
+        (all.len() - 1, 1)
+    );
+
+    // Every score is lower after that answer, but nothing crosses a line unasked.
+    let proposal = project.review().unwrap().get(all[1]).unwrap().proposal();
+    let (now, then) = (
+        project.scale().score(proposal),
+        project.taste().score(proposal),
+    );
+    assert!(then < now);
+    let line = (now + then) / 2.0;
+    let kind = proposal.kind;
+    project.set_line(kind, Some(line)).unwrap();
+    assert!(project.auto().contains(&all[1]));
+    let (_, fewer) = project.crossing();
+    assert!(fewer >= 1);
+    let before = project.auto().len();
+    desk.library.keep_project(&project).unwrap();
+    let mut project = desk.library.project(&project.id).unwrap().unwrap();
+    assert_eq!(
+        (project.auto().len(), project.line(kind)),
+        (before, Some(line))
+    );
+    project.rescore();
+    assert_eq!(
+        (project.auto().len(), project.crossing()),
+        (before - fewer, (0, 0))
+    );
+
+    for kind in [Kind::Um, Kind::Pause] {
+        project.set_line(kind, None).unwrap();
+    }
+    assert_eq!((cuts(&project), project.progress()), (0, (all.len(), 1)));
+}
+
 #[test]
 fn a_show_remembers_what_an_episode_taught() {
     let desk = Desk::new();
@@ -254,19 +304,12 @@ fn a_show_remembers_what_an_episode_taught() {
     let proposal = proposal.clone();
     let first = project.taste().score(&proposal);
     for id in &all {
-        project.answer(&[*id], Decision::Rejected, false).unwrap();
+        project.answer(*id, Decision::Rejected).unwrap();
     }
     assert!(project.taste().score(&proposal) < first);
     // Changing one's mind counts once, as the last answer.
-    project
-        .answer(&all[..1], Decision::Accepted, false)
-        .unwrap();
+    project.answer(all[0], Decision::Accepted).unwrap();
     assert_eq!(project.taste().answers, all.len());
-    // Nothing is learned from what was not heard.
-    project
-        .answer(&all[1..2], Decision::Accepted, true)
-        .unwrap();
-    assert_eq!(project.taste().answers, all.len() - 1);
 
     let mut show = desk.library.show("Bread").unwrap();
     project.style.joins.pause = 0.5;
@@ -325,7 +368,7 @@ fn a_session_becomes_a_cut_copy() {
     assert_eq!(first_um.1.at.start, at(3.6));
 
     let all = ids(&project);
-    project.answer(&all, Decision::Accepted, true).unwrap();
+    accept_unheard(&mut project);
     let to = handoff::suggested(&project);
     assert_eq!(to, desk.path("show - tightened.sesx"));
     let done = desk.hand_over(&project, &mut audio, &to, &[Step::Edges, Step::Copy]);
@@ -399,7 +442,7 @@ fn accepted(change: impl Fn(usize, Cut) -> Cut) -> Project {
     for (i, id) in ids(&project).into_iter().enumerate() {
         let cut = change(i, project.review().unwrap().get(id).unwrap().cut());
         project.adjust(id, cut).unwrap();
-        project.answer(&[id], Decision::Accepted, false).unwrap();
+        project.answer(id, Decision::Accepted).unwrap();
     }
     project
 }
@@ -456,8 +499,7 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     let (path, _) = session(&desk);
     let (mut project, mut audio) = desk.open(Input::Session(path));
     project.style.soften_edges = false;
-    let all = ids(&project);
-    project.answer(&all, Decision::Accepted, true).unwrap();
+    accept_unheard(&mut project);
     let small = project.cuts().unwrap().as_slice().len();
 
     // The show runs from "yes" to "then".

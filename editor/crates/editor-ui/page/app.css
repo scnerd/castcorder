@@ -309,7 +309,7 @@ dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-/* The fast pass */
+/* The editor */
 #head {
   display: flex;
   flex-wrap: wrap;
@@ -320,6 +320,39 @@ dialog::backdrop {
 #head h1 {
   font-size: 16px;
   line-height: 1.2;
+}
+#head nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1;
+}
+.tab {
+  border-color: transparent;
+  background: none;
+}
+.tab span {
+  color: var(--soft);
+  font-size: 13px;
+  font-weight: 400;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.tab span:empty {
+  display: none;
+}
+.tab[aria-current="true"] {
+  background: var(--bg);
+  border-color: var(--line);
+  box-shadow: inset 0 -3px var(--go);
+}
+#status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 18px;
+  padding: 0 14px;
+  min-height: 28px;
 }
 #clock {
   font-size: 26px;
@@ -352,7 +385,8 @@ dialog::backdrop {
 #desk.tuned {
   grid-template-columns: minmax(0, 1fr) 330px;
 }
-#bench {
+#bench,
+#pass {
   display: grid;
   gap: 6px;
   min-width: 0;
@@ -491,17 +525,6 @@ dialog::backdrop {
 #wave {
   touch-action: pan-y;
 }
-#begin {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: color-mix(in srgb, var(--well) 60%, transparent);
-}
-#begin .b {
-  font-size: 17px;
-  padding: 10px 22px;
-}
 #side {
   padding: 12px 14px;
   display: flex;
@@ -552,16 +575,97 @@ dialog::backdrop {
   gap: 6px;
   z-index: 2;
 }
-#offer {
-  padding: 10px 14px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  border: 1px solid var(--go);
+#scores {
+  padding: 6px 14px 10px;
 }
-#offer p {
-  flex: 1 1 280px;
+#scores[open] {
+  display: grid;
+  gap: 6px;
+}
+#scores .row {
+  gap: 2px 14px;
+  font-size: 14px;
+}
+.plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 6px 24px;
+}
+.plot .impact {
+  font-weight: 500;
+}
+.plot canvas {
+  display: block;
+  width: 100%;
+}
+.plot input[type="range"] {
+  display: block;
+  width: 100%;
+  margin: 0;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  background: linear-gradient(var(--line), var(--line)) center / 100% 3px no-repeat;
+}
+.plot input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--panel);
+  background: var(--go);
+  cursor: ew-resize;
+}
+#scores select {
+  min-height: 26px;
+  font-size: 13px;
+}
+#scores .link {
+  padding: 0;
+}
+.state {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.state:hover,
+.state[aria-pressed="true"] {
+  border-color: var(--ink);
+}
+.state:disabled {
+  opacity: 0.45;
+  border-color: transparent;
+  cursor: default;
+}
+.state::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--go);
+}
+.state.auto::before {
+  background: none;
+  border: 2px solid var(--go);
+}
+.state.open::before {
+  background: var(--soft);
+}
+.state.rejected::before {
+  content: "\d7";
+  width: auto;
+  height: auto;
+  background: none;
+  color: var(--cut);
+  font-weight: 700;
+  line-height: 1;
 }
 #bar {
   padding: 8px;
@@ -592,16 +696,18 @@ dialog::backdrop {
   min-height: 38px;
   color: var(--ink);
 }
+.done,
 #done {
   padding: 24px 28px;
   display: grid;
   gap: 16px;
 }
+.done h2,
 #done h2 {
   font-size: 32px;
   line-height: 1.1;
 }
-#done ul {
+.done ul {
   list-style: none;
   padding: 0;
   margin: 0;
@@ -609,7 +715,7 @@ dialog::backdrop {
   grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
   gap: 0 24px;
 }
-#done li button {
+.done li button {
   width: 100%;
   text-align: left;
   background: none;
@@ -619,8 +725,11 @@ dialog::backdrop {
   cursor: pointer;
   padding: 0;
 }
-#done li button:hover {
+.done li button:hover {
   border-color: var(--ink);
+}
+.done .link {
+  min-height: 0;
 }
 .path {
   overflow-wrap: anywhere;
@@ -665,6 +774,9 @@ dialog::backdrop {
   #tally {
     margin-left: 0;
   }
+}
+#parts {
+  padding: 16px 20px 20px;
 }
 .parts {
   list-style: none;

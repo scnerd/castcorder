@@ -1,4 +1,4 @@
-use crate::{Decision, Kind, Proposal, SuggestionId};
+use crate::Proposal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -88,78 +88,95 @@ impl Taste {
 /// One answer the person gave after hearing the cut.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Heard {
-    /// What was thought of it before they answered, 0 to 1.
+    /// What is thought of it, 0 to 1.
     pub score: f64,
     /// What they said.
     pub accepted: bool,
 }
 
-/// An offer to answer the rest of the clear cases without playing them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Offer {
-    /// Which kind of cut. Answers about ums say nothing about pauses.
-    pub kind: Kind,
-    /// What to do with them.
-    pub decision: Decision,
-    /// The open suggestions it is about.
-    pub ids: Vec<SuggestionId>,
-    /// The score that all of them reach, or for a rejection stay under.
+/// A line above which few cuts are ones the person would not accept, going by what they heard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Trusted {
+    /// The line.
     pub score: f64,
-    /// How many answers it goes by. Every one of them was the same.
-    pub answers: usize,
+    /// How many above it they heard.
+    pub heard: usize,
+    /// How many of those they rejected.
+    pub rejected: usize,
+    /// The largest share above it that they would reject, as sure as [`DOUBT`] allows.
+    pub wrong: f64,
 }
 
-/// Fewer unanimous answers than this are no reason to offer anything.
-const ENOUGH: usize = 5;
+/// How likely the share of wrong ones may be to be larger than is said: one in twenty.
+pub const DOUBT: f64 = 0.05;
 
-/// How many cuts one answer can stand for, so that trust grows with the answers: five of them do
-/// not settle hundreds of cuts.
-const EACH: usize = 5;
+/// The chance of `most` or fewer wrong ones among `n`, if a share `p` of all are wrong.
+fn chance(most: usize, n: usize, p: f64) -> f64 {
+    let mut term = (1.0 - p).powi(n as i32);
+    let mut sum = term;
+    for i in 0..most {
+        term *= (n - i) as f64 / (i + 1) as f64 * p / (1.0 - p);
+        sum += term;
+    }
+    sum
+}
 
-/// Offers to accept every open cut that scores as high as ones the person has always accepted, or
-/// to reject those as low as ones always rejected. Trust is earned, so it only ever offers.
+/// The largest share of wrong ones that hearing `wrong` among `n` leaves possible, by Clopper and
+/// Pearson's exact bound.
+fn bound(wrong: usize, n: usize) -> f64 {
+    let (mut low, mut high) = (0.0, 1.0);
+    if wrong >= n {
+        return high;
+    }
+    for _ in 0..40 {
+        let middle = (low + high) / 2.0;
+        if chance(wrong, n, middle) > DOUBT {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high
+}
+
+/// The lowest line above which at most a share `most` of the cuts are ones the person would reject
+/// (F3), or if they have not heard enough for that, how many more they would have to accept.
 ///
-/// Both lists are of one `kind`, as are the `unheard` ones that earlier offers answered.
-pub fn offer(
-    kind: Kind,
-    heard: &[Heard],
-    unheard: usize,
-    open: &[(SuggestionId, f64)],
-) -> Option<Offer> {
-    let of = |accepted| (heard.iter().filter(move |h| h.accepted == accepted)).map(|h| h.score);
-    // The clearest ones, as many as the answers can stand for.
-    let clearest = |mut fit: Vec<(SuggestionId, f64)>, answers: usize| {
-        fit.truncate((answers * EACH).saturating_sub(unheard));
-        fit.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+/// This is about whether they accept a cut, which is not quite whether it is an um. It takes for
+/// granted that a higher score is no worse: then picking the line by the same answers that vouch
+/// for it does not make it less sure than it says.
+pub fn trusted(heard: &[Heard], most: f64) -> Result<Trusted, usize> {
+    // Whether so many answers vouch for a line, which is much quicker to say than the bound itself.
+    let enough = |rejected, n| rejected < n && chance(rejected, n, most) <= DOUBT;
+    let mut heard = heard.to_vec();
+    heard.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let mut found = None;
+    let mut rejected = 0;
+    // How many are above the lowest line with none, one, ... of them rejected.
+    let mut above = vec![0];
+    for (i, one) in heard.iter().enumerate() {
+        rejected += usize::from(!one.accepted);
+        // A line takes in everything with the same score.
+        if heard.get(i + 1).is_some_and(|next| next.score == one.score) {
+            continue;
+        }
+        above.resize(rejected + 1, 0);
+        above[rejected] = i + 1;
+        if enough(rejected, i + 1) {
+            found = Some((one.score, i + 1, rejected));
+        }
+    }
+    let Some((score, heard, rejected)) = found else {
+        let missing =
+            |(rejected, n): (usize, &usize)| (0..).find(|more| enough(rejected, n + more));
+        // Beyond a few rejections it always takes fewer to do without them.
+        let fewest = above.iter().enumerate().take(20).filter_map(missing).min();
+        return Err(fewest.unwrap_or(0));
     };
-    let mut by_score = open.to_vec();
-    by_score.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let worst = of(false).fold(0.0, f64::max);
-    let above: Vec<f64> = of(true).filter(|s| *s > worst).collect();
-    let floor = above.iter().copied().fold(1.0, f64::min);
-    let fit = by_score.iter().copied().filter(|(_, s)| *s >= floor);
-    let ids = clearest(fit.collect(), above.len());
-    let accept = Offer {
-        kind,
-        decision: Decision::Accepted,
-        ids,
-        score: floor,
-        answers: above.len(),
-    };
-    let least = of(true).fold(1.0, f64::min);
-    let below: Vec<f64> = of(false).filter(|s| *s < least).collect();
-    let ceiling = below.iter().copied().fold(0.0, f64::max);
-    let fit = (by_score.iter().rev().copied()).filter(|(_, s)| *s <= ceiling);
-    let ids = clearest(fit.collect(), below.len());
-    let reject = Offer {
-        kind,
-        decision: Decision::Rejected,
-        ids,
-        score: ceiling,
-        answers: below.len(),
-    };
-    [accept, reject]
-        .into_iter()
-        .filter(|o| o.answers >= ENOUGH && !o.ids.is_empty())
-        .max_by_key(|o| o.ids.len())
+    Ok(Trusted {
+        score,
+        heard,
+        rejected,
+        wrong: bound(rejected, heard),
+    })
 }

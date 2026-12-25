@@ -85,15 +85,20 @@ pub fn marks(project: &Project, cuts: &CutList) -> Result<Vec<Mark>> {
             });
         }
     }
+    let auto = project.auto();
     for suggestion in review.suggestions().iter().filter(|s| !project.is_moot(s)) {
-        let made = suggestion.decision() == Decision::Accepted;
+        let unheard = auto.contains(&suggestion.id());
+        let made = unheard || suggestion.decision() == Decision::Accepted;
         let own = suggestion.marker().filter(|text| !text.is_empty());
         if !(made && project.style.mark_cuts || suggestion.marker().is_some()) {
             continue;
         }
         let track = suggestion.proposal().speaker.clone();
-        let (before, after) = review.gap(suggestion.id())?;
-        let what = explain(suggestion, (seconds(before), seconds(after)));
+        let (before, after) = review.gap(suggestion.id(), &auto)?;
+        let mut what = explain(suggestion, (seconds(before), seconds(after)));
+        if unheard {
+            what += " (accepted automatically)";
+        }
         if made {
             let name = own.map_or(what.clone(), |own| format!("{own} - {what}"));
             marks.push(cut_mark(suggestion.cut(), cuts, rate, track, name));

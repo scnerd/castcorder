@@ -69,7 +69,6 @@ await run(async () => {
   assert.equal((await shown()).id, id, "it is still the same cut");
   await until(async () => (await page.inputValue("#nback")) === (await shown()).cut.cut_in.toFixed(2), "the page to follow");
   await page.locator("#tune", { hasText: "9 ums to cut" }).waitFor();
-  assert.equal(await page.locator("#begin").isVisible(), false);
   ok("a setting shows what it does while its slider moves");
   const all = (await project()).cuts.length;
   await page.getByLabel("Shorten long pauses").uncheck();
@@ -102,7 +101,7 @@ await run(async () => {
       return start.apply(this, args);
     };
   });
-  await page.getByRole("button", { name: "Start the pass" }).click();
+  await page.click("#again");
   await until(() => page.evaluate(() => self.heard.length === 2), "before and after to play");
   const [before, after] = await page.evaluate(() => self.heard);
   const first = found[0].cut;
@@ -166,24 +165,58 @@ await run(async () => {
   assert.match(await page.textContent("#where"), /^Cut 3 of/);
   ok("an episode goes on where it was left");
 
-  for (let n = 3; !(await project()).offer; n++) {
-    assert.ok(n < found.length, "an offer should have come by now");
-    await page.keyboard.press("Enter");
-    await answered(n);
+  // The line accepts what scores above it, for as long as it is there.
+  const line = page.getByRole("slider", { name: "Accept ums automatically" });
+  const auto = async () => (await project()).cuts.filter((c) => c.auto).length;
+  const open = async () => (await project()).cuts.filter((c) => c.decision === "open" && !c.auto).length;
+  assert.equal(await auto(), 0);
+  const waiting = await open();
+  await line.focus();
+  await page.keyboard.press("Home");
+  await until(async () => (await auto()) === ums - 2, "the ums to be accepted");
+  await page.locator("#tally", { hasText: `2 accepted, ${ums - 2} automatically` }).waitFor();
+  assert.equal(await open(), waiting - (ums - 2));
+  await shot("line");
+  await page.keyboard.press("End");
+  await until(async () => (await auto()) === 0, "them to be open again");
+  assert.equal(await open(), waiting);
+  ok("a line accepts what scores above it, and gives it back when it is moved again");
+
+  assert.equal((await project()).auto.um.missing, 57, "two of the 59 that it takes");
+  assert.equal(await page.getByText("until a line can be suggested").count(), 0, "there are not that many");
+  await line.focus();
+  await page.keyboard.press("Home");
+  await until(async () => (await auto()) > 0, "some to be automatic");
+  await until(async () => (await page.locator("#tab-cuts span").textContent()) === `${await open()} to go`, "the count");
+  const earlier = (await project()).cuts;
+  // They are skipped, and can be gone through by themselves.
+  await page.keyboard.press("Enter");
+  await until(async () => (await project()).cuts.filter((c) => c.decision === "accepted").length > earlier.filter((c) => c.decision === "accepted").length, "the next answer");
+  await page.locator("#scores").getByRole("button", { name: "Accepted automatically" }).click();
+  await page.getByText("Accept or reject it to decide yourself").waitFor();
+  const had = await auto();
+  await page.keyboard.press("r");
+  await until(async () => (await auto()) === had - 1, "the person's answer to win");
+  await page.getByText("Accept or reject it to decide yourself").waitFor();
+  await page.getByText("You rejected 1 above the line").waitFor();
+  await shot("through");
+  await page.locator("#scores").getByRole("button", { name: "Accepted automatically" }).click();
+  // A dot leads to its cut.
+  const dots = page.locator('[data-kind="um"] canvas');
+  await dots.scrollIntoViewIfNeeded();
+  const size = await dots.boundingBox();
+  const was = await page.textContent("#where");
+  let moved = false;
+  for (let px = 4; px < size.width && !moved; px += 6) {
+    await page.mouse.click(size.x + px, size.y + 53);
+    moved = (await page.textContent("#where")) !== was;
   }
-  await page.waitForSelector("#offer:not([hidden])");
-  await shot("offer");
-  const { offer } = await project();
-  const kinds = (await project()).cuts.filter((c) => offer.ids.includes(c.id)).map((c) => c.kind);
-  assert.deepEqual([offer.ids.length, ...new Set(kinds)], [ums - offer.answers, "um"]);
-  const done = (await project()).cuts.filter((c) => c.decision !== "open").length;
-  await page.click("#yes");
-  await answered(done + offer.ids.length);
-  assert.equal((await project()).cuts.filter((c) => c.unheard).length, offer.ids.length);
-  ok(`after ${offer.answers} equal answers it offers to answer ${offer.ids.length} more unheard`);
+  assert.ok(moved, "a dot goes to its cut");
+  ok("automatic cuts are skipped, can be gone through, and give way to an answer");
 
   // Other settings leave what was answered alone (D4).
   const settled = JSON.stringify((await project()).cuts.filter((c) => c.decision !== "open"));
+  await page.click("#settings");
   await page.fill('[name="pauses.leave"]', "0.5");
   await page.locator('[name="pauses.leave"]').blur();
   await until(async () => (await project()).style.pauses.leave === 0.5, "the setting");
@@ -191,7 +224,7 @@ await run(async () => {
   assert.equal(JSON.stringify(now.filter((c) => c.decision !== "open")), settled);
   ok("other settings find other cuts and keep the answers");
 
-  if (await page.locator("#end").isVisible()) await page.click("#end");
+  await page.click("#tab-write");
   await page.waitForSelector("#write");
   await shot("done");
   await page.click("#write");
@@ -200,7 +233,7 @@ await run(async () => {
   assert.equal((await page.textContent(".path")).trim(), out);
   const length = (name) => (readFileSync(join(out, name)).length - 44) / 2 / RATE;
   const gone = now
-    .filter((c) => c.decision === "accepted")
+    .filter((c) => c.decision === "accepted" || c.auto)
     .reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0);
   assert.ok(Math.abs(length("Ann - edited.wav") - (LONG - gone)) < 0.01);
   assert.equal(length("Ann - edited.wav"), length("Ben - edited.wav"));
@@ -209,7 +242,7 @@ await run(async () => {
   await shot("written");
 
   await page.setViewportSize({ width: 390, height: 780 });
-  await page.locator("#done li button").first().click();
+  await page.locator("#write-up li button").first().click();
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   assert.ok(wide <= 0, `the page is ${wide} px too wide`);
   await shot("narrow");

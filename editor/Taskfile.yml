@@ -29,6 +29,8 @@ tasks:
       - node crates/editor-ui/page-test/pass.mjs
       - node crates/editor-ui/page-test/parts.mjs
       - node crates/editor-ui/page-test/wait.mjs
+      - node crates/editor-ui/page-test/tabs.mjs
+      - node crates/editor-ui/page-test/line.mjs
 
   check:
     desc: Everything that must pass before editor work is done
