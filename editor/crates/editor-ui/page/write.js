@@ -1,5 +1,5 @@
 // Writing the edit: what it comes to so far, and where it goes. Nothing is written before this.
-import { ask, button, change, cover, el, say, show, state } from "/app.js";
+import { ask, attempt, button, change, cover, el, say, show, state } from "/app.js";
 import { clock } from "/draw.js";
 import * as editor from "/editor.js";
 import { go, tuner, update } from "/editor.js";
@@ -23,6 +23,62 @@ function handing({ session, style }) {
         : "Clips keep their edges. "
       : "") + (marks.length ? `Markers for ${marks.join(" and ")}, ${place}.` : "Only your own markers.")
   );
+}
+
+// The cut copy that is written while the person answers.
+function following(p, saved, reveal) {
+  const copy = editor.copy();
+  const name = (path) => path.split(/[\\/]/).pop();
+  const outtakes = state.handoff?.outtakes;
+  return [
+    el(
+      "p",
+      { id: "copy", "aria-live": "polite" },
+      copy?.error
+        ? `The cut copy could not be written: ${copy.error}. It is tried again after your next answer.`
+        : copy?.busy
+          ? "Writing the cut copy..."
+          : copy?.path
+            ? "The cut copy has everything you have answered so far."
+            : "The cut copy is written after your first answer.",
+    ),
+    copy?.path ? el("p", { class: "path" }, copy.path) : "",
+    copy?.left
+      ? el("p", {}, `You changed ${name(copy.left)} yourself, so that one stays as it is and this is another.`)
+      : "",
+    el(
+      "p",
+      { class: "soft" },
+      "Audition does not notice when it changes: open it again there to see newer answers. Once you save it in Audition it is yours, and your next answer here starts another. Your session and recordings are never changed.",
+    ),
+    el(
+      "div",
+      { class: "row" },
+      copy?.path ? reveal(copy.path) : "",
+      copy?.path
+        ? button("Start another copy", async () => {
+            await attempt(() => ask("new_copy"));
+            editor.follow();
+          })
+        : "",
+      copy?.path && saved
+        ? button(saved === 1 ? "Write the outtake" : "Write the outtakes", async () => {
+            if (await change("outtakes")) await cover("Writing the outtakes");
+            update();
+          })
+        : "",
+    ),
+    outtakes ? el("p", { class: "path" }, `Outtakes: ${outtakes}`) : "",
+    el(
+      "div",
+      { class: "row" },
+      el("p", { class: "soft" }, handing(p)),
+      button("Change that", () => {
+        editor.settings(true);
+        tuner.written();
+      }),
+    ),
+  ];
 }
 
 export function render() {
@@ -65,6 +121,14 @@ export function render() {
       to.select();
     }
   });
+  const reveal = (path, text = "Show the file") =>
+    button(text, async () => {
+      try {
+        await ask("reveal", path);
+      } catch (error) {
+        say(error.status === 404 ? "This only works in the app's own window." : error.message);
+      }
+    });
   const written = () => [
     el(
       "p",
@@ -76,13 +140,7 @@ export function render() {
     el(
       "div",
       { class: "row" },
-      button("Show the file", async () => {
-        try {
-          await ask("reveal", given.path);
-        } catch (error) {
-          say(error.status === 404 ? "This only works in the app's own window." : error.message);
-        }
-      }),
+      reveal(given.path),
       button("Open another episode", async () => (await change("close")) && show()),
     ),
   ];
@@ -136,7 +194,26 @@ export function render() {
           undecided ? button("Go on with them", () => go("parts"), { class: "link" }) : "",
         )
       : "",
-    ...(given
+    p.session
+      ? el(
+          "label",
+          { class: "tick" },
+          el("input", {
+            type: "checkbox",
+            id: "follow",
+            checked: state.preferences.follow,
+            onchange: async (e) => {
+              const kept = await attempt(() => ask("preferences", { ...state.preferences, follow: e.target.checked }));
+              if (kept) state.preferences = kept;
+              update();
+            },
+          }),
+          "Keep a cut copy up to date with every answer",
+        )
+      : "",
+    ...(p.session && state.preferences.follow
+      ? following(p, saved, reveal)
+      : given?.path
       ? written()
       : [
           el(

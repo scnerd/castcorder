@@ -112,7 +112,10 @@ impl Desk {
             told.push(now.clone());
             true
         });
-        whole(&told, &[Step::Measure]);
+        // A FLAC is unpacked first.
+        let packed = self.path("ann.flac").exists();
+        let steps = [Step::Open, Step::Measure];
+        whole(&told, &steps[usize::from(!packed)..]);
         audio.unwrap()
     }
 
@@ -557,4 +560,102 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     project.choose(parts[1].0, Choice::Cut).unwrap();
     let marks = handoff::marks(&project, &project.cuts().unwrap()).unwrap();
     assert!(marks[0].name.starts_with("check - Cut chatter after"));
+}
+
+/// The same recording as a FLAC.
+fn pack(wav: &Path) -> PathBuf {
+    use flacenc::component::BitRepr as _;
+    use flacenc::error::Verify as _;
+    let samples: Vec<i32> = (hound::WavReader::open(wav).unwrap().into_samples::<i32>())
+        .map(|sample| sample.unwrap())
+        .collect();
+    let config = flacenc::config::Encoder::default().into_verified().unwrap();
+    let source = flacenc::source::MemSource::from_samples(&samples, 1, 16, RATE as usize);
+    let block = config.block_size;
+    let stream = flacenc::encode_with_fixed_block_size(&config, source, block).unwrap();
+    let mut sink = flacenc::bitsink::ByteSink::new();
+    stream.write(&mut sink).unwrap();
+    let path = wav.with_extension("flac");
+    std::fs::write(&path, sink.as_slice()).unwrap();
+    path
+}
+
+#[test]
+fn a_cut_copy_follows_every_answer() {
+    let desk = Desk::new();
+    let wav = desk.speaker("ann.wav", ANN);
+    let flac = pack(&wav);
+    let words = desk.library.words(&wav, PROMPT).unwrap().unwrap();
+    desk.library.keep_words(&flac, PROMPT, &words).unwrap();
+    std::fs::remove_file(&wav).unwrap();
+    let (path, text) = session(&desk);
+    let text = text.replace("ann.wav", "ann.flac");
+    std::fs::write(&path, &text).unwrap();
+    std::fs::write(flac.with_extension("xmp"), "not ours").unwrap();
+    let recorded = std::fs::read(&flac).unwrap();
+
+    let (mut project, mut audio) = desk.open(Input::Session(path.clone()));
+    let mut copy = None;
+    let mut keep = |project: &Project, copy: &mut Option<Copy>| {
+        follow(project, copy, |file| {
+            audio.recording(file, &project.style.hearing, |_| ())
+        })
+        .unwrap()
+    };
+    let read = |name: &str| std::fs::read_to_string(desk.path(name)).unwrap();
+    let clips = |name: &str| read(name).matches("<audioClip ").count();
+    let marks = |name: &str| read(name).matches("<xmpDM:startTime>").count();
+    assert!(!project.is_started());
+    let all = ids(&project);
+    let last = *all.last().unwrap();
+    project.answer(all[0], Decision::Accepted).unwrap();
+    assert!(project.is_started());
+    assert_eq!(keep(&project, &mut copy), None);
+    let first = copy.clone().unwrap();
+    assert_eq!(first.path, desk.path("show - tightened.sesx"));
+    let (one, marked) = (
+        clips("show - tightened.sesx"),
+        marks("ann - show - tightened.xmp"),
+    );
+    assert!(one > 2 && marked > 0);
+    assert!(
+        read("show - tightened.sesx").contains(r#"relativePath="ann - show - tightened.flac""#)
+    );
+
+    // The next answer changes the same files, and the recording is not copied again.
+    let packed = desk.path("ann - show - tightened.flac");
+    let made = || std::fs::metadata(&packed).unwrap().modified().unwrap();
+    let was = made();
+    project.answer(last, Decision::Accepted).unwrap();
+    keep(&project, &mut copy);
+    assert_eq!(copy.as_ref().unwrap().path, first.path);
+    assert_eq!(clips("show - tightened.sesx"), one + 1);
+    assert_eq!(marks("ann - show - tightened.xmp"), marked + 1);
+    assert_eq!(made(), was);
+    project.answer(last, Decision::Rejected).unwrap();
+    keep(&project, &mut copy);
+    assert_eq!(clips("show - tightened.sesx"), one);
+    // What is remembered of it is enough to go on another day.
+    desk.library.keep_copy(&project.id, copy.as_ref()).unwrap();
+    assert_eq!(desk.library.copy(&project.id).unwrap(), copy);
+
+    // Once the person has saved it, it is theirs, and another one follows.
+    let theirs = read("show - tightened.sesx") + "<!-- edited -->";
+    std::fs::write(&first.path, &theirs).unwrap();
+    project.answer(last, Decision::Accepted).unwrap();
+    assert_eq!(keep(&project, &mut copy), Some(first.path));
+    assert_eq!(read("show - tightened.sesx"), theirs);
+    assert_eq!(marks("ann - show - tightened.xmp"), marked);
+    assert_eq!(clips("show - tightened 2.sesx"), one + 1);
+    // The same goes for its markers.
+    let xmp = desk.path("ann - show - tightened 2.xmp");
+    std::fs::write(&xmp, "mine").unwrap();
+    assert!(keep(&project, &mut copy).is_some());
+    assert_eq!(copy.unwrap().path, desk.path("show - tightened 3.sesx"));
+    assert_eq!(std::fs::read_to_string(&xmp).unwrap(), "mine");
+
+    // Nothing of the person's was written to.
+    assert_eq!(read("show.sesx"), text);
+    assert_eq!(std::fs::read(&flac).unwrap(), recorded);
+    assert_eq!(read("ann.xmp"), "not ours");
 }

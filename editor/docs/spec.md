@@ -96,7 +96,13 @@ Rules carry an id so tests can name them. Never reuse an id.
   and is. Markers for what was found and left alone say why. Both can be turned off.
   A cut's marker sits just after the join, where no other clip covers its name.
 
-- **I3** Handoffs are always new files. An existing file is never overwritten.
+- **I3** Handoffs are always new files. An existing file is never overwritten, except the cut copy
+  that follows the answers (I6).
+
+- **I6** A session's cut copy follows every answer, written a moment after it and never half. FLACs
+  are copied for it once, and then only their marker files change; markers on other clips go on the
+  session. A copy that anyone else has changed is never written to again: another one goes on. This
+  can be turned off.
 
 - **I5** Markers can also go into the audio, so that they follow their clip through later edits. A
   recording is never written to: the cut copy plays copies that hold the same samples. For a FLAC

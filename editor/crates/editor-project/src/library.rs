@@ -1,4 +1,4 @@
-use crate::{Input, Preferences, Project, ProjectError, Result, Show};
+use crate::{Copy, Input, Preferences, Project, ProjectError, Result, Show};
 use editor_find::Word;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -41,7 +41,7 @@ struct Words {
 impl Library {
     /// Uses `folder`, making it if needed.
     pub fn open(folder: &Path) -> Result<Self> {
-        for part in ["shows", "projects", "words"] {
+        for part in ["shows", "projects", "words", "copies"] {
             let part = folder.join(part);
             std::fs::create_dir_all(&part).map_err(ProjectError::about(part.display()))?;
         }
@@ -116,6 +116,22 @@ impl Library {
     /// Saves a project.
     pub fn keep_project(&self, project: &Project) -> Result<()> {
         write(&self.project_file(&project.id)?, project)
+    }
+
+    /// The cut copy that follows a project, if there is one.
+    pub fn copy(&self, id: &str) -> Result<Option<Copy>> {
+        Ok(read::<Option<Copy>>(&self.copy_file(id)?)?.flatten())
+    }
+
+    /// Remembers it, or with `None` lets the next one be another. It is no part of the project, as
+    /// undoing an answer does not undo what was written.
+    pub fn keep_copy(&self, id: &str, copy: Option<&Copy>) -> Result<()> {
+        write(&self.copy_file(id)?, &copy)
+    }
+
+    fn copy_file(&self, id: &str) -> Result<PathBuf> {
+        let id = Uuid::parse_str(id).map_err(|_| "no such project")?;
+        Ok(self.0.join("copies").join(format!("{id}.json")))
     }
 
     /// Forgets a project and its answers. Recordings, sessions and handoffs stay.

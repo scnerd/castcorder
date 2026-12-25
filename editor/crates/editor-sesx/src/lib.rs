@@ -191,8 +191,8 @@ impl Session {
     }
 
     /// Finds the clip each mark belongs on: one of its own track if that plays then, or else any
-    /// speech clip that does.
-    pub fn place(&self, marks: Vec<Mark>) -> Placement {
+    /// speech clip that does. One on a file that `takes` refuses is left for the session itself.
+    pub fn place(&self, marks: Vec<Mark>, takes: impl Fn(&str) -> bool) -> Placement {
         let mut placed = Placement::default();
         for mark in marks {
             let playing = |track: &SessionTrack, at: i64| {
@@ -208,7 +208,7 @@ impl Session {
                 .chain(&self.tracks)
                 .find_map(|t| times().find_map(|at| playing(t, at)));
             match on {
-                Some((on, at)) => {
+                Some((on, at)) if takes(&on.file) => {
                     let at = on.clip.source_start + at - on.clip.at.start;
                     placed
                         .in_files
@@ -216,7 +216,7 @@ impl Session {
                         .or_default()
                         .push((at, mark.name));
                 }
-                None => placed.elsewhere.push(mark),
+                _ => placed.elsewhere.push(mark),
             }
         }
         placed

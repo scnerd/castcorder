@@ -27,6 +27,7 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+flacenc = { version = "0.5.1", default-features = false }
 
 [lints]
 workspace = true

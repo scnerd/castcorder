@@ -263,6 +263,16 @@ impl Project {
         trusted(&heard, most)
     }
 
+    /// Whether the person has decided or marked anything yet.
+    pub fn is_started(&self) -> bool {
+        let cuts = self.review.as_ref().map_or(&[][..], Review::suggestions);
+        cuts.iter()
+            .any(|s| s.decision() != Decision::Open || s.marker().is_some())
+            || self.gone().next().is_some()
+            || self.parts.iter().any(|p| p.marker.is_some())
+            || !self.auto().is_empty()
+    }
+
     /// How many cuts are proposed, and how many are answered. One in a part that goes needs none.
     pub fn progress(&self) -> (usize, usize) {
         let all = self.review.as_ref().map_or(&[][..], Review::suggestions);

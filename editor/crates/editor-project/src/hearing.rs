@@ -520,6 +520,16 @@ impl Audio {
             .collect()
     }
 
+    /// The same if it is known already, and what was found out elsewhere.
+    pub fn measured(&self, file: &Path) -> Option<Recording> {
+        self.recordings.get(file).cloned()
+    }
+
+    /// Remembers what [`handoff::recording`](crate::handoff::recording) found.
+    pub fn keep_measured(&mut self, file: &Path, recording: Recording) {
+        self.recordings.insert(file.to_owned(), recording);
+    }
+
     /// What the ends of clips need to know of a file that is open.
     pub fn recording(
         &mut self,

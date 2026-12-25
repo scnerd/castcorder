@@ -32,6 +32,13 @@ pub struct Handoff {
 /// Where a handoff would go if the person does not say: a new session beside the old one, or a
 /// new folder beside the first file. Never something that is already there.
 pub fn suggested(project: &Project) -> PathBuf {
+    names(project)
+        .find(|p| !p.exists())
+        .expect("there is always another number")
+}
+
+/// Every name a handoff would be given, the first choice first.
+pub(crate) fn names(project: &Project) -> impl Iterator<Item = PathBuf> {
     let (beside, end) = match &project.input {
         Input::Session(path) => (path.clone(), ".sesx"),
         Input::Files(files) => {
@@ -39,20 +46,17 @@ pub fn suggested(project: &Project) -> PathBuf {
             (first.with_file_name(&project.name), "")
         }
     };
-    let name = beside.file_stem().unwrap_or_default().to_string_lossy();
     let name = if end.is_empty() {
-        project.name.as_str().into()
+        project.name.clone()
     } else {
-        name
+        file_stem(&beside)
     };
-    let numbered = |n: usize| match n {
-        1 => format!("{name} - tightened{end}"),
-        n => format!("{name} - tightened {n}{end}"),
-    };
-    let mut names = (1..).map(|n| beside.with_file_name(numbered(n)));
-    names
-        .find(|p| !p.exists())
-        .expect("there is always another number")
+    (1..).map(move |n: usize| {
+        beside.with_file_name(match n {
+            1 => format!("{name} - tightened{end}"),
+            n => format!("{name} - tightened {n}{end}"),
+        })
+    })
 }
 
 /// The markers for everything decided, as moments of the uncut recording.
@@ -286,6 +290,70 @@ fn write_outtakes(
     Ok(())
 }
 
+/// The outtakes by themselves, in a new folder beside a session's cut copy.
+pub fn write_outtakes_of(
+    project: &Project,
+    audio: &mut Audio,
+    copy: &Path,
+    mut tell: impl FnMut(&Progress),
+) -> Result<PathBuf> {
+    let stem = file_stem(copy);
+    let folder = (1..)
+        .map(|n| match n {
+            1 => copy.with_file_name(format!("{stem} - outtakes")),
+            n => copy.with_file_name(format!("{stem} - outtakes {n}")),
+        })
+        .find(|p| !p.exists())
+        .expect("there is always another number");
+    let steps = plan(project, audio).into_iter();
+    let steps: Vec<_> = steps.filter(|(step, _)| *step == Step::Outtakes).collect();
+    let mut tell = |now: &Progress| {
+        tell(now);
+        true
+    };
+    let mut tracker = Tracker::new(&steps, &mut tell);
+    write_outtakes(project, audio, &folder, &mut tracker)?;
+    Ok(folder)
+}
+
+/// Where each file that a session names is, by that name.
+type FoundFiles = HashMap<String, PathBuf>;
+
+/// The session as it is now, and where the files it names were found.
+pub(crate) fn opened(project: &Project, original: &Path) -> Result<(Session, FoundFiles)> {
+    let text =
+        std::fs::read_to_string(original).map_err(ProjectError::about(original.display()))?;
+    let session = Session::parse(&text, |n| project.kind(n) == TrackKind::Music)?;
+    let mut found = HashMap::new();
+    let opened = episode(&project.input, |name| project.kind(name))?;
+    let all = session.tracks().iter().filter(|t| !t.clips.is_empty());
+    for (track, reel) in all.zip(&opened.reels) {
+        for (clip, (_, path)) in track.clips.iter().zip(&reel.clips) {
+            found.insert(clip.file.clone(), path.clone());
+        }
+    }
+    Ok((session, found))
+}
+
+/// Has the clips that stay start earlier and end later, as the show likes (J4).
+pub(crate) fn soften(
+    project: &Project,
+    session: &mut Session,
+    cuts: &CutList,
+    found: &FoundFiles,
+    mut recording: impl FnMut(&Path) -> Result<Recording>,
+) -> Result<()> {
+    let sliced = (session.tracks().iter()).filter(|t| project.kind(&t.name) != TrackKind::Music);
+    let names: BTreeSet<&String> = sliced.flat_map(|t| &t.clips).map(|c| &c.file).collect();
+    let mut recordings: HashMap<String, Recording> = HashMap::new();
+    for name in names {
+        let path = found.get(name).ok_or("a clip has no file")?;
+        recordings.insert(name.clone(), recording(path)?);
+    }
+    session.soften(&project.style.edges, cuts, &recordings);
+    Ok(())
+}
+
 fn session(
     project: &Project,
     audio: &mut Audio,
@@ -295,37 +363,24 @@ fn session(
     mut marks: Vec<Mark>,
     tracker: &mut Tracker,
 ) -> Result<()> {
-    let text =
-        std::fs::read_to_string(original).map_err(ProjectError::about(original.display()))?;
-    let mut session = Session::parse(&text, |n| project.kind(n) == TrackKind::Music)?;
-    let sliced = (session.tracks().iter()).filter(|t| project.kind(&t.name) != TrackKind::Music);
-    // Where each file the session names was found when it was opened.
-    let mut found = HashMap::new();
-    let opened = episode(&project.input, |name| project.kind(name))?;
-    let all = session.tracks().iter().filter(|t| !t.clips.is_empty());
-    for (track, reel) in all.zip(&opened.reels) {
-        for (clip, (_, path)) in track.clips.iter().zip(&reel.clips) {
-            found.insert(clip.file.clone(), path.clone());
-        }
-    }
+    let (mut session, found) = opened(project, original)?;
     if project.style.soften_edges {
-        let names: BTreeSet<&String> = sliced.flat_map(|t| &t.clips).map(|c| &c.file).collect();
         let new = (audio.files())
             .filter(|(file, _)| !audio.is_measured(file))
             .map(|(file, frames)| (file.to_owned(), frames as f64));
         let mut reading = Together::new(new.collect::<Vec<_>>());
-        let mut recordings: HashMap<String, Recording> = HashMap::new();
-        for name in names {
-            let path = found.get(name).ok_or("a clip has no file")?;
-            let heard = audio.recording(path, &project.style.hearing, |done| {
-                tracker.tell(Step::Edges, &file_name(path), reading.at(path, done));
-            })?;
-            recordings.insert(name.clone(), heard);
-        }
-        session.soften(&project.style.edges, cuts, &recordings);
+        soften(project, &mut session, cuts, &found, |path| {
+            audio.recording(path, &project.style.hearing, |done| {
+                tracker.tell(
+                    Step::Edges,
+                    &file_name(path),
+                    reading.at(&path.to_owned(), done),
+                );
+            })
+        })?;
     }
     if project.style.markers_in_files {
-        let placed = session.place(marks);
+        let placed = session.place(marks, |_| true);
         marks = placed.elsewhere;
         session.play_copies(copies(
             &placed.in_files,
@@ -408,8 +463,13 @@ pub fn copies(
     Ok(copies)
 }
 
-fn is_flac(path: &Path) -> bool {
+pub(crate) fn is_flac(path: &Path) -> bool {
     (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("flac"))
+}
+
+fn file_stem(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default();
+    stem.to_string_lossy().into_owned()
 }
 
 fn file_name(path: &Path) -> String {

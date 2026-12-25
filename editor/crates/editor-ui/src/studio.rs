@@ -2,15 +2,15 @@ use crate::read;
 use editor_core::{Cut, Decision, Kind, Review, Span, SuggestionId};
 use editor_project::{
     Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Progress,
-    Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, episode, guess_kind, handoff,
-    listen, samples,
+    Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, episode, follow, guess_kind,
+    handoff, listen, samples,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Everything the window shows, and the work behind it.
 ///
@@ -26,7 +26,28 @@ struct Shared {
     /// Apart from the desk, so playing a cut never waits for an answer to be saved.
     audio: Mutex<Option<Audio>>,
     job: Mutex<Job>,
+    /// Never held together with the desk or the audio.
+    follow: Mutex<Follow>,
 }
+
+/// The cut copy that follows every answer, and the work on it.
+#[derive(Default)]
+struct Follow {
+    /// The project as it was last changed, until that is written, and when that was.
+    due: Option<(Project, Instant)>,
+    /// Whether a thread is at it.
+    busy: bool,
+    /// Whether the person asked for another copy, and the last one stays as it is.
+    another: bool,
+    /// Which project the rest is about.
+    id: String,
+    /// The copy that the person has made their own, if that is why there is another now.
+    left: Option<PathBuf>,
+    error: Option<String>,
+}
+
+/// How long nothing has to change before the cut copy is written.
+const PAUSE: Duration = Duration::from_millis(800);
 
 /// Changes that come in many small steps while something is dragged.
 #[derive(Clone, Copy, PartialEq)]
@@ -153,6 +174,7 @@ impl Studio {
             desk: Mutex::default(),
             audio: Mutex::default(),
             job: Mutex::default(),
+            follow: Mutex::default(),
         })))
     }
 
@@ -234,6 +256,8 @@ impl Studio {
             }
             "tune" => {
                 self.tune(read(input)?)?;
+                let now = self.desk().project.clone();
+                now.into_iter().for_each(|now| self.follow(now));
                 self.state()
             }
             "adopt" => self.adopt(read(input)?),
@@ -242,10 +266,23 @@ impl Studio {
             "overview" => self.overview(read(input)?),
             "preferences" => {
                 let preferences: Preferences = read(input)?;
+                let before = self.library().preferences();
                 self.library().keep_preferences(&preferences)?;
+                let project = self.desk().project.clone();
+                if let (true, Some(project)) = (preferences.follow && !before.follow, project) {
+                    self.follow(project);
+                }
                 Ok(json!(preferences))
             }
             "hand_over" => self.hand_over(read(input)?),
+            "copy" => self.copy(),
+            "new_copy" => {
+                let project = self.desk().project.clone().ok_or("nothing is open")?;
+                lock(&self.0.follow).another = true;
+                self.follow(project);
+                self.copy()
+            }
+            "outtakes" => self.write_outtakes(),
             _ => Err(format!("there is no call {call:?}").into()),
         }
     }
@@ -531,7 +568,9 @@ impl Studio {
         if desk.past.len() > UNDO {
             desk.past.remove(0);
         }
+        let now = desk.project.clone();
         drop(desk);
+        now.into_iter().for_each(|now| self.follow(now));
         self.state()
     }
 
@@ -669,7 +708,9 @@ impl Studio {
             desk.run = None;
             desk.handoff = None;
         }
+        let now = desk.project.clone();
         drop(desk);
+        now.into_iter().for_each(|now| self.follow(now));
         self.state()
     }
 
@@ -712,6 +753,130 @@ impl Studio {
         let mut audio = lock(&self.0.audio);
         let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
         audio.play(play.track, play.from, play.to)
+    }
+
+    /// Has the cut copy of a session follow what was changed, a moment after the last change and on
+    /// a thread of its own. Nothing waits for it.
+    fn follow(&self, project: Project) {
+        if !matches!(project.input, Input::Session(_)) || !self.library().preferences().follow {
+            return;
+        }
+        let mut follow = lock(&self.0.follow);
+        if follow.id != project.id {
+            follow.id.clone_from(&project.id);
+            (follow.left, follow.error, follow.another) = (None, None, follow.another);
+        }
+        follow.due = Some((project, Instant::now()));
+        if std::mem::replace(&mut follow.busy, true) {
+            return;
+        }
+        let studio = self.clone();
+        std::thread::spawn(move || {
+            loop {
+                let project = {
+                    let mut follow = lock(&studio.0.follow);
+                    match follow.due.take() {
+                        None => {
+                            follow.busy = false;
+                            return;
+                        }
+                        Some((project, since)) if since.elapsed() >= PAUSE => project,
+                        early => {
+                            follow.due = early;
+                            drop(follow);
+                            std::thread::sleep(PAUSE / 4);
+                            continue;
+                        }
+                    }
+                };
+                let written = catch_unwind(AssertUnwindSafe(|| studio.write_copy(&project)))
+                    .unwrap_or_else(|_| Err("something went wrong with this session".into()));
+                let mut follow = lock(&studio.0.follow);
+                if follow.id == project.id {
+                    follow.error = written.as_ref().err().map(ToString::to_string);
+                    if let Ok(Some(left)) = written {
+                        follow.left = Some(left);
+                    }
+                }
+            }
+        });
+    }
+
+    fn write_copy(&self, project: &Project) -> Result<Option<PathBuf>> {
+        let another = std::mem::take(&mut lock(&self.0.follow).another);
+        let mut copy = self.library().copy(&project.id)?.filter(|_| !another);
+        if copy.is_none() && !project.is_started() {
+            return Ok(None);
+        }
+        let written = follow(project, &mut copy, |file| {
+            // Measuring a file takes seconds, and playing a cut must not wait for that.
+            let known = lock(&self.0.audio).as_ref().and_then(|a| a.measured(file));
+            if let Some(known) = known {
+                return Ok(known);
+            }
+            let heard = handoff::recording(file, &project.style.hearing)?;
+            if let Some(audio) = lock(&self.0.audio).as_mut() {
+                audio.keep_measured(file, heard.clone());
+            }
+            Ok(heard)
+        });
+        // Also after an error: what was written until then is known to be ours.
+        self.library().keep_copy(&project.id, copy.as_ref())?;
+        let left = written?;
+        // The show learns as it goes, as there may be no other moment that says it is done.
+        let desk = self.desk();
+        if let Some(now) = desk.project.as_ref().filter(|now| now.id == project.id) {
+            let mut show = self.library().show(&now.show)?;
+            if let Some(audio) = lock(&self.0.audio).as_ref() {
+                now.teach_phrases(&mut show, |from, to| audio.phrases(from, to));
+            }
+            now.teach(&mut show);
+            self.library().keep_show(&show)?;
+        }
+        Ok(left)
+    }
+
+    /// What has become of the cut copy, or nothing if none follows this episode.
+    fn copy(&self) -> Result<Value> {
+        let project = self.desk().project.clone();
+        let session = project.filter(|p| matches!(p.input, Input::Session(_)));
+        let Some(project) = session.filter(|_| self.library().preferences().follow) else {
+            return Ok(Value::Null);
+        };
+        let copy = self.library().copy(&project.id)?;
+        let follow = lock(&self.0.follow);
+        let ours = follow.id == project.id;
+        Ok(json!({
+            "path": copy.map(|c| c.path),
+            "busy": ours && follow.busy,
+            "left": follow.left.as_ref().filter(|_| ours),
+            "error": follow.error.as_ref().filter(|_| ours),
+        }))
+    }
+
+    /// Writes the outtakes beside the cut copy, on a thread of its own.
+    fn write_outtakes(&self) -> Result<Value> {
+        let project = self.desk().project.clone().ok_or("nothing is open")?;
+        let copy = self.library().copy(&project.id)?;
+        let copy = copy.ok_or("there is no cut copy yet")?.path;
+        if lock(&self.0.job).running {
+            return Err("it is still busy".into());
+        }
+        self.start("write", "Getting ready to write", move |studio, number| {
+            let folder = {
+                let mut audio = lock(&studio.0.audio);
+                let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+                handoff::write_outtakes_of(&project, audio, &copy, |now| {
+                    _ = studio.tell(number, now);
+                })?
+            };
+            let mut desk = studio.desk();
+            if lock(&studio.0.job).number == number {
+                desk.handoff = Some(json!({ "outtakes": folder }));
+            }
+            Ok(())
+        });
+        self.state()
     }
 
     /// Writes the edit on a thread of its own.

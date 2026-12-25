@@ -128,6 +128,8 @@ pub struct Preferences {
     pub scores: bool,
     /// The share of wrong ones that a suggested line may let in.
     pub wrong: f64,
+    /// Keep a cut copy of an Audition session up to date with every answer.
+    pub follow: bool,
     /// `system`, `dark` or `light`.
     pub theme: String,
 }
@@ -143,6 +145,7 @@ impl Default for Preferences {
             helper: Helper::default(),
             scores: true,
             wrong: 0.05,
+            follow: true,
             theme: "system".into(),
         }
     }

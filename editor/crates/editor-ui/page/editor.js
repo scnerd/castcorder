@@ -1,6 +1,6 @@
 // The editor: one view of the episode with tabs for its longer parts, its cuts and writing it.
 // They can be gone through in any order, and whatever was answered can be changed on any of them.
-import { ask, attempt, button, change, el, episode, show, state } from "/app.js";
+import { ask, attempt, button, change, el, episode, say, show, state } from "/app.js";
 import { clock, drawOver, overAt } from "/draw.js";
 import * as parts from "/parts.js";
 import * as pass from "/pass.js";
@@ -74,10 +74,43 @@ export function update(autoplay = false) {
       name === "write" ? "" : !all ? "none" : waiting[name] ? `${waiting[name]} to go` : "none to go";
   }
   $("undo").disabled = !state.undo;
+  follow();
   tuner.sync(state, pass.tuning());
   parts.sync();
   whole();
   return VIEWS[tab].render(autoplay);
+}
+
+// ---- the cut copy that follows every answer
+
+let kept = null; // what has become of it
+let asking = null;
+export const copy = () => kept;
+
+// Asks until it is written, a moment after the last change.
+export function follow() {
+  clearTimeout(asking);
+  if (!root || !project()?.session) return;
+  asking = setTimeout(async () => {
+    const now = await ask("copy").catch(() => null);
+    if (!root) return;
+    const changed = JSON.stringify(now) !== JSON.stringify(kept);
+    if (now?.left && now.left !== kept?.left && kept) say("You changed the cut copy yourself, so it stays as it is. Another one goes on from here.");
+    kept = now;
+    if (changed && tab === "write") write.render();
+    if (changed) saved();
+    if (now?.busy) follow();
+  }, 400);
+}
+
+let tally = "";
+function saved() {
+  const all = kept?.error
+    ? "The cut copy could not be written, see Write the edit."
+    : kept?.path && !kept.busy
+      ? "Every answer is saved, also in the cut copy."
+      : "Every answer is saved.";
+  $("tally").textContent = `${tally ? `${tally}. ` : ""}${all}`;
 }
 
 // Opens a tab, at the part or cut with this id if there is one.
@@ -95,10 +128,11 @@ export function go(name, id, autoplay = false) {
 }
 
 // Where the open tab is in the episode, and how far along it is.
-export function where(text, tally) {
+export function where(text, counted) {
   if (!root) return;
   $("where").textContent = text;
-  $("tally").textContent = `${tally ? `${tally}. ` : ""}Every answer is saved.`;
+  tally = counted;
+  saved();
 }
 export function at(seconds) {
   $("clock").hidden = seconds === null;
@@ -277,6 +311,7 @@ export function stop() {
 export function forget() {
   tab = null;
   tuned = null;
+  kept = null;
   peaks = [];
   for (const one of Object.values(VIEWS)) one.forget();
 }

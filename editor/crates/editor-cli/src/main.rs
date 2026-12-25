@@ -524,7 +524,7 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
     }
     let mut marks = plan.marks(&found, &cuts, session.rate());
     if plan.markers_in_files {
-        let placed = session.place(marks);
+        let placed = session.place(marks, |_| true);
         marks = placed.elsewhere;
         session.play_copies(copies(
             &placed.in_files,

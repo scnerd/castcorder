@@ -59,6 +59,7 @@ await app.run(async () => {
   await page.click("#acc");
   await until(async () => (await project()).cuts.length === all - inside, "the cuts in it to go");
   await shot("tab-parts");
+  await until(async () => /^Part 2/.test(await page.textContent("#where")), "the next part");
   await page.keyboard.press("ArrowLeft");
   await until(async () => /^Part 1/.test(await page.textContent("#where")), "the first part to be back");
   await page.click("#rej");

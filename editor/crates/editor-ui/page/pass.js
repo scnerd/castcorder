@@ -642,7 +642,9 @@ export function render(autoplay, same = false) {
   const now = unit();
   const places = now.map((u) => cuts().indexOf(u) + 1).sort((a, b) => a - b);
   const last = places.length > 1 ? `s ${places[0]} ${places.length > 2 ? "to" : "and"} ${places.at(-1)}` : ` ${places[0]}`;
-  editor.where(`Cut${last} of ${cuts().length}: ${now.map(title).join(" and ")}`, tally);
+  const all = [...new Set(now.map(title))];
+  const titles = all.length === 1 && now.length > 1 ? `${now.length} times ${all[0]}` : all.join(" and ");
+  editor.where(`Cut${last} of ${cuts().length}: ${titles}`, tally);
   if (!playing) editor.at(c.cut.cut_out);
   $("mark").setAttribute("aria-pressed", String(c.marker !== null));
   $("note").hidden = c.marker === null;
