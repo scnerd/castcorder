@@ -9,7 +9,7 @@ const say = (who) =>
     const at = 1 + i * 6 + who * 1.3 + (who === 2 ? (i % 4) / 3 : 0);
     return [i % 3 === who ? "um" : `word${who}${i}`, at, at + 0.7];
   });
-const { page, ok, shot, until, run } = await open("Bread 17", 130, { Ann: say(0), Ben: say(1), Cat: say(2) });
+const { page, ok, shot, ask, project, until, run } = await open("Bread 17", 130, { Ann: say(0), Ben: say(1), Cat: say(2) });
 
 await run(async () => {
   await page.click("#tab-cuts");
@@ -51,4 +51,20 @@ await run(async () => {
   await page.locator("#tune:not(.more)").waitFor();
   await page.getByText("How cuts are played").click({ trial: true });
   ok("a panel that goes on below its edge fades out there");
+
+  // With every cut answered, what is said then is not under the settings.
+  for (const { id } of (await project()).cuts) await ask("answer", { id, decision: "rejected" });
+  await page.reload();
+  await page.getByText("No cuts left to go through").waitFor();
+  if (!(await page.locator("#tune").isVisible())) await page.click("#settings");
+  await until(
+    () =>
+      page.evaluate(() => {
+        const box = (id) => document.getElementById(id).getBoundingClientRect();
+        return box("done").right <= box("tune").left;
+      }),
+    "the text to end where the settings start",
+  );
+  await shot("fit-done");
+  ok("nothing is under the settings once every cut is answered");
 });
