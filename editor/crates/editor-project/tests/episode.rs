@@ -2,6 +2,7 @@
 
 use editor_core::{Cut, Decision, Kind, Span};
 use editor_find::Word;
+use editor_project::handoff::Handoff;
 use editor_project::*;
 use editor_words::PROMPT;
 use std::f64::consts::TAU;
@@ -106,8 +107,37 @@ impl Desk {
 
     fn listen(&self, project: &Project) -> Audio {
         let opened = episode(&project.input, |name| project.kind(name)).unwrap();
-        listen(opened, &project.style, &self.library, None, |_, _| ()).unwrap()
+        let mut told = Vec::new();
+        let audio = listen(opened, &project.style, &self.library, None, |now| {
+            told.push(now.clone());
+            true
+        });
+        whole(&told, &[Step::Measure]);
+        audio.unwrap()
     }
+
+    fn hand_over(
+        &self,
+        project: &Project,
+        audio: &mut Audio,
+        to: &Path,
+        steps: &[Step],
+    ) -> Handoff {
+        let mut told = Vec::new();
+        let done = handoff::hand_over(project, audio, to, |now| told.push(now.clone())).unwrap();
+        whole(&told, steps);
+        done
+    }
+}
+
+/// The bar has these steps, only goes forward, and ends full.
+fn whole(told: &[Progress], steps: &[Step]) {
+    let last = told.last().unwrap();
+    let planned: Vec<_> = last.steps.iter().map(|(step, _)| *step).collect();
+    assert_eq!(planned, steps);
+    assert_eq!(last.at + 1, steps.len());
+    assert!(told.is_sorted_by(|a, b| a.at <= b.at && a.done <= b.done));
+    assert!((last.done - 1.0).abs() < 0.001, "{}", last.done);
 }
 
 fn ids(project: &Project) -> Vec<editor_core::SuggestionId> {
@@ -144,7 +174,7 @@ fn loose_files_become_edited_tracks() {
     review.mark(all[1], Some("listen again".into())).unwrap();
     let to = handoff::suggested(&project);
     assert_eq!(to, desk.path("One - tightened"));
-    let done = handoff::hand_over(&project, &mut audio, &to).unwrap();
+    let done = desk.hand_over(&project, &mut audio, &to, &[Step::Render]);
     assert_eq!(done.cuts, 1);
     let length = |name: &str| {
         let file = hound::WavReader::open(to.join(name)).unwrap();
@@ -159,7 +189,21 @@ fn loose_files_become_edited_tracks() {
     );
     // Another one goes somewhere else, and what is there is never written over (I3).
     assert_eq!(handoff::suggested(&project), desk.path("One - tightened 2"));
-    assert!(handoff::hand_over(&project, &mut audio, &to).is_err());
+    assert!(handoff::hand_over(&project, &mut audio, &to, |_| ()).is_err());
+}
+
+#[test]
+fn listening_stops_when_nobody_waits_for_it() {
+    let desk = Desk::new();
+    let (project, _) = desk.open(desk.files());
+    let opened = episode(&project.input, |name| project.kind(name)).unwrap();
+    let mut told = 0;
+    let stopped = listen(opened, &project.style, &desk.library, None, |now| {
+        told += 1;
+        now.done < 0.1
+    });
+    assert_eq!(stopped.err().unwrap().to_string(), "stopped");
+    assert!(told < 5, "{told}");
 }
 
 #[test]
@@ -284,7 +328,7 @@ fn a_session_becomes_a_cut_copy() {
     project.answer(&all, Decision::Accepted, true).unwrap();
     let to = handoff::suggested(&project);
     assert_eq!(to, desk.path("show - tightened.sesx"));
-    let done = handoff::hand_over(&project, &mut audio, &to).unwrap();
+    let done = desk.hand_over(&project, &mut audio, &to, &[Step::Edges, Step::Copy]);
     assert_eq!(done.cuts, all.len());
     let cut = std::fs::read_to_string(&to).unwrap();
     assert!(cut.contains(r#"relativePath="ann - show - tightened.wav""#));
@@ -294,10 +338,10 @@ fn a_session_becomes_a_cut_copy() {
     // Nowhere but beside the session, and a refusal leaves nothing behind.
     let elsewhere = desk.path("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    assert!(handoff::hand_over(&project, &mut audio, &elsewhere.join("a.sesx")).is_err());
+    assert!(handoff::hand_over(&project, &mut audio, &elsewhere.join("a.sesx"), |_| ()).is_err());
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     // Audition lists only names that end in .sesx.
-    let done = handoff::hand_over(&project, &mut audio, &desk.path("v1.2")).unwrap();
+    let done = handoff::hand_over(&project, &mut audio, &desk.path("v1.2"), |_| ()).unwrap();
     assert_eq!(done.path, desk.path("v1.2.sesx"));
     assert!(done.path.exists());
 }
@@ -437,7 +481,7 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     assert!(all == answered && all < small, "it needs no answer now");
 
     let to = desk.path("short.sesx");
-    let done = handoff::hand_over(&project, &mut audio, &to).unwrap();
+    let done = handoff::hand_over(&project, &mut audio, &to, |_| ()).unwrap();
     let kept = (length - cuts.removed()) as f64 / f64::from(RATE);
     let clips = clips(&to);
     assert!(clips[0][0].abs() < 0.001, "{clips:?}");

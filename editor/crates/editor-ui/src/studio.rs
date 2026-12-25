@@ -1,19 +1,21 @@
 use crate::read;
 use editor_core::{Cut, Decision, Review, Span, SuggestionId};
 use editor_project::{
-    Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Project,
-    ProjectTrack, Result, Setting, ShowStyle, Stage, episode, guess_kind, handoff, listen, samples,
+    Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Progress,
+    Project, ProjectTrack, Result, Setting, ShowStyle, Step, episode, guess_kind, handoff, listen,
+    samples,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 /// Everything the window shows, and the work behind it.
 ///
-/// Calls answer at once. Listening takes minutes, so it runs on a thread of its own and the page
-/// asks how far it is.
+/// Calls answer at once. What takes longer runs on a thread of its own, and the page asks how far
+/// it is.
 #[derive(Clone)]
 pub struct Studio(Arc<Shared>);
 
@@ -40,8 +42,16 @@ struct Job {
     /// Counts jobs, so one that was left behind cannot speak for its successor.
     number: u64,
     running: bool,
-    stage: String,
+    /// What it is for: `listen`, `ask` or `write`.
+    kind: &'static str,
+    /// Everything it has to do, and how much of the time each is expected to take.
+    steps: Vec<(String, f32)>,
+    /// Which of them it is at, and with which file or track.
+    at: usize,
+    what: String,
+    /// How much of all of it is done, 0 to 1.
     done: f32,
+    started: Option<Instant>,
     error: Option<String>,
 }
 
@@ -217,8 +227,12 @@ impl Studio {
         json!({
             "number": job.number,
             "running": job.running,
-            "stage": job.stage,
+            "kind": job.kind,
+            "steps": job.steps,
+            "at": job.at,
+            "what": job.what,
             "done": job.done,
+            "took": job.started.map(|s| s.elapsed().as_secs_f32()),
             "error": job.error,
         })
     }
@@ -359,7 +373,7 @@ impl Studio {
     /// Opens the recordings and listens to them on a thread of its own.
     fn start_listening(&self, find: bool) -> Result<()> {
         let project = self.desk().project.clone().ok_or("nothing is open")?;
-        self.start("Opening the recordings".into(), move |studio, number| {
+        self.start("listen", "Opening the recordings", move |studio, number| {
             studio.work(project, find, number)
         });
         Ok(())
@@ -367,13 +381,20 @@ impl Studio {
 
     /// Does something that takes long on a thread of its own. `work` gets the job's number, and
     /// must leave everything alone once the job has another.
-    fn start(&self, stage: String, work: impl FnOnce(&Self, u64) -> Result<()> + Send + 'static) {
+    fn start(
+        &self,
+        kind: &'static str,
+        first: &str,
+        work: impl FnOnce(&Self, u64) -> Result<()> + Send + 'static,
+    ) {
         let number = {
             let mut job = lock(&self.0.job);
             *job = Job {
                 number: job.number + 1,
                 running: true,
-                stage,
+                kind,
+                steps: vec![(first.into(), 1.0)],
+                started: Some(Instant::now()),
                 ..Job::default()
             };
             job.number
@@ -391,29 +412,27 @@ impl Studio {
         });
     }
 
+    /// Says how far a job is, and answers whether anyone still waits for it.
+    fn tell(&self, number: u64, now: &Progress) -> bool {
+        let mut job = lock(&self.0.job);
+        if job.number != number {
+            return false;
+        }
+        job.steps = (now.steps.iter())
+            .map(|(step, share)| (name_of_step(*step).into(), *share))
+            .collect();
+        job.at = now.at;
+        job.what.clone_from(&now.what);
+        job.done = now.done;
+        true
+    }
+
     fn work(&self, project: Project, find: bool, number: u64) -> Result<()> {
         let opened = episode(&project.input, |name| project.kind(name))?;
         let model = self.0.model.as_deref();
-        let heard = listen(
-            opened,
-            &project.style,
-            self.library(),
-            model,
-            |stage, done| {
-                let mut job = lock(&self.0.job);
-                if job.number == number {
-                    job.stage = match stage {
-                        Stage::Opening => "Opening the recordings".into(),
-                        Stage::Listening { file, of: 1, .. } => format!("Listening to {file}"),
-                        Stage::Listening { file, number, of } => {
-                            format!("Listening to {file} ({number} of {of})")
-                        }
-                        Stage::Measuring(track) => format!("Measuring {track}"),
-                    };
-                    job.done = done;
-                }
-            },
-        )?;
+        let heard = listen(opened, &project.style, self.library(), model, |now| {
+            self.tell(number, now)
+        })?;
         let mut desk = self.desk();
         if lock(&self.0.job).number != number {
             return Ok(());
@@ -456,11 +475,12 @@ impl Studio {
             audio.transcript()
         };
         let stage = format!("Asking {}", helper.model);
-        self.start(stage, move |studio, number| {
-            let found = helper.read(&transcript, |done| {
+        self.start("ask", &stage, move |studio, number| {
+            let found = helper.read(&transcript, |answered, of| {
                 let mut job = lock(&studio.0.job);
                 if job.number == number {
-                    job.done = done;
+                    job.what = format!("question {} of {of}", answered + 1);
+                    job.done = answered as f32 / of as f32;
                 }
                 job.number == number
             })?;
@@ -570,26 +590,52 @@ impl Studio {
         audio.play(play.track, play.from, play.to)
     }
 
+    /// Writes the edit on a thread of its own.
     fn hand_over(&self, to: PathBuf) -> Result<Value> {
         let project = self.desk().project.clone().ok_or("nothing is open")?;
+        if lock(&self.0.job).running {
+            return Err("it is still busy".into());
+        }
+        self.start("write", "Getting ready to write", move |studio, number| {
+            studio.write(project, &to, number)
+        });
+        self.state()
+    }
+
+    fn write(&self, project: Project, to: &Path, number: u64) -> Result<()> {
         // Whoever holds both locks takes the desk first, so this one lets go before it does.
         let mut show = self.library().show(&project.show)?;
         let done = {
             let mut audio = lock(&self.0.audio);
             let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
             project.teach_phrases(&mut show, |from, to| audio.phrases(from, to));
-            handoff::hand_over(&project, audio, &to)?
+            handoff::hand_over(&project, audio, to, |now| _ = self.tell(number, now))?
         };
         project.teach(&mut show);
         self.library().keep_show(&show)?;
         let mut desk = self.desk();
+        if lock(&self.0.job).number != number {
+            return Ok(());
+        }
         if let Some(project) = desk.project.as_mut() {
             project.handed_over = Some(done.path.clone());
             self.library().keep_project(project)?;
         }
         desk.handoff = Some(json!(done));
-        drop(desk);
-        self.state()
+        Ok(())
+    }
+}
+
+fn name_of_step(step: Step) -> &'static str {
+    match step {
+        Step::Open => "Opening the recordings",
+        Step::Load => "Starting Whisper",
+        Step::Listen => "Writing down what is said",
+        Step::Measure => "Measuring the sound",
+        Step::Edges => "Looking for quiet places around the clips",
+        Step::Copy => "Copying the recordings",
+        Step::Render => "Writing the edited tracks",
+        Step::Outtakes => "Writing the outtakes",
     }
 }
 

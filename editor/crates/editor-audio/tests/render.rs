@@ -96,6 +96,7 @@ fn t4_every_sample_outside_the_fades_is_untouched() {
             &[track("A", ClipKind::Speech, &[(input.clone(), 0)])],
             &cuts,
             dir.path(),
+            |_, _| (),
         )
         .unwrap();
         let after = read(&out[0]);
@@ -150,6 +151,7 @@ fn t2_t5_tracks_stay_lined_up_and_equal_in_length() {
         ],
         &cuts(),
         dir.path(),
+        |_, _| (),
     )
     .unwrap();
     let (a, b) = (read(&out[0]), read(&out[1]));
@@ -180,6 +182,7 @@ fn t3_music_plays_through_a_cut_unsliced() {
         ],
         &cuts(),
         dir.path(),
+        |_, _| (),
     )
     .unwrap();
     let (music, mixed) = (read(&music), read(&out[1]));
@@ -210,6 +213,7 @@ fn a_join_keeps_background_noise_level() {
         &[track("A", ClipKind::Speech, &[(input, 0)])],
         &CutList::new([cut]).unwrap(),
         dir.path(),
+        |_, _| (),
     )
     .unwrap();
     let after = read(&out[0]);
@@ -230,7 +234,7 @@ fn i3_nothing_is_overwritten_and_failures_leave_nothing_behind() {
     ];
     let none = CutList::default();
     assert!(matches!(
-        render(&tracks, &none, out.path()),
+        render(&tracks, &none, out.path(), |_, _| ()),
         Err(AudioError::Exists { .. })
     ));
     assert_eq!(
@@ -244,7 +248,7 @@ fn i3_nothing_is_overwritten_and_failures_leave_nothing_behind() {
         track("a:b", ClipKind::Speech, &[(input, 0)]),
     ];
     assert!(matches!(
-        render(&twins, &none, out.path()),
+        render(&twins, &none, out.path(), |_, _| ()),
         Err(AudioError::SameName { .. })
     ));
 }
@@ -267,7 +271,7 @@ fn mismatched_rates_are_refused() {
         track("B", ClipKind::Speech, &[(b, 0)]),
     ];
     assert!(matches!(
-        render(&tracks, &CutList::default(), dir.path()),
+        render(&tracks, &CutList::default(), dir.path(), |_, _| ()),
         Err(AudioError::Rate { .. })
     ));
 }
@@ -307,7 +311,7 @@ fn i5_a_marked_copy_has_the_same_sound_and_the_markers() {
             (12, "Pause cut"),
             (9_000_000, "past the end"),
         ];
-        copy_with_markers(&original, &new, &markers).unwrap();
+        copy_with_markers(&original, &new, &markers, |_| ()).unwrap();
 
         assert_eq!(read(&new), read(&original), "{bits} bits");
         assert_eq!(std::fs::read(&original).unwrap(), before);
@@ -326,7 +330,7 @@ fn i5_a_marked_copy_has_the_same_sound_and_the_markers() {
             .collect();
         assert_eq!(names, [(1, "Pause cut\0".into()), (2, "Um left\0".into())]);
 
-        let again = copy_with_markers(&original, &new, &markers);
+        let again = copy_with_markers(&original, &new, &markers, |_| ());
         assert!(matches!(again, Err(AudioError::Exists { .. })));
     }
 }

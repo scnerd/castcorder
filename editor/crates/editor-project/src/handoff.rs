@@ -1,14 +1,17 @@
 //! Writing the edit out for an audio editor, always as new files (I3).
 
+use crate::progress::{Together, Tracker};
 use crate::{
-    Audio, Choice, Input, Part, PartKind, Project, ProjectError, Result, TrackKind, cut_mark,
-    episode, explain_cut, left_mark,
+    Audio, Choice, Input, Part, PartKind, Progress, Project, ProjectError, Result, Step, TrackKind,
+    cut_mark, episode, explain_cut, left_mark,
 };
 use editor_audio::{Placed, Source, Track, copy_with_markers, render};
 use editor_core::{ClipKind, CutList, Decision, Recording, Span, Suggestion};
 use editor_sesx::{Mark, Session, beside, mark_file, write_beside};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::Write;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::{Read, Write as _};
 use std::path::{Path, PathBuf};
 
 /// What was written.
@@ -118,7 +121,13 @@ pub fn explain(suggestion: &Suggestion, gap: (f64, f64)) -> String {
 
 /// Writes the accepted cuts out. `to` is the new session, or for loose files the new folder.
 /// A session's name gets its `.sesx` if that was left out, or Audition would not list it.
-pub fn hand_over(project: &Project, audio: &mut Audio, to: &Path) -> Result<Handoff> {
+/// `tell` hears how far it is.
+pub fn hand_over(
+    project: &Project,
+    audio: &mut Audio,
+    to: &Path,
+    mut tell: impl FnMut(&Progress),
+) -> Result<Handoff> {
     let mut to = to.to_owned();
     if let Input::Session(original) = &project.input {
         if !(to.extension()).is_some_and(|e| e.eq_ignore_ascii_case("sesx")) {
@@ -132,12 +141,19 @@ pub fn hand_over(project: &Project, audio: &mut Audio, to: &Path) -> Result<Hand
     let outtakes = outtakes(project, to)?;
     let marks = marks(project, &cuts)?;
     let count = marks.len();
+    let mut tell = |now: &Progress| {
+        tell(now);
+        true
+    };
+    let mut tracker = Tracker::new(&plan(project, audio), &mut tell);
     match &project.input {
-        Input::Session(original) => session(project, audio, original, to, &cuts, marks)?,
-        Input::Files(_) => files(project, to, &cuts, &marks)?,
+        Input::Session(original) => {
+            session(project, audio, original, to, &cuts, marks, &mut tracker)?;
+        }
+        Input::Files(_) => files(project, to, &cuts, &marks, &mut tracker)?,
     }
     if let Some(folder) = &outtakes {
-        write_outtakes(project, audio, folder)?;
+        write_outtakes(project, audio, folder, &mut tracker)?;
     }
     Ok(Handoff {
         path: to.into(),
@@ -146,6 +162,33 @@ pub fn hand_over(project: &Project, audio: &mut Audio, to: &Path) -> Result<Hand
         shorter: cuts.removed() as f64 / f64::from(project.rate),
         markers: count,
     })
+}
+
+/// What there is to write, and about how long it takes, in samples to read or write.
+fn plan(project: &Project, audio: &Audio) -> Vec<(Step, f64)> {
+    let style = &project.style;
+    let saved = project.gone().filter(|p| p.choice == Choice::Outtake);
+    let saved: i64 = saved.map(|p| p.cut.removed()).sum();
+    let tracks = (project.tracks.iter()).filter(|t| t.kind != TrackKind::Music);
+    let outtakes = (Step::Outtakes, saved as f64 * tracks.count() as f64);
+    if let Input::Files(_) = project.input {
+        let all = audio.episode().length() as f64 * project.tracks.len() as f64;
+        return vec![(Step::Render, all), outtakes];
+    }
+    let to_read: i64 = (audio.files())
+        .filter(|(file, _)| style.soften_edges && !audio.is_measured(file))
+        .map(|(_, frames)| frames)
+        .sum();
+    // A FLAC is copied as it is, and a WAV sample by sample.
+    let to_copy = (audio.files())
+        .filter(|_| style.markers_in_files)
+        .map(|(file, frames)| frames as f64 * if is_flac(file) { 0.2 } else { 1.0 })
+        .sum();
+    vec![
+        (Step::Edges, to_read as f64),
+        (Step::Copy, to_copy),
+        outtakes,
+    ]
 }
 
 /// What a part's marker says where it was taken out.
@@ -180,14 +223,21 @@ fn outtakes(project: &Project, to: &Path) -> Result<Option<PathBuf>> {
     Ok(Some(folder))
 }
 
-fn write_outtakes(project: &Project, audio: &mut Audio, folder: &Path) -> Result<()> {
+fn write_outtakes(
+    project: &Project,
+    audio: &mut Audio,
+    folder: &Path,
+    tracker: &mut Tracker,
+) -> Result<()> {
     let parts: Vec<&Part> = (project.gone())
         .filter(|p| p.choice == Choice::Outtake)
         .collect();
     let stretches: Vec<Span> = (parts.iter())
         .map(|p| Span::new(p.cut.cut_out, p.cut.cut_in))
         .collect();
-    audio.write_stretches(&stretches, folder)?;
+    audio.write_stretches(&stretches, folder, |track, done| {
+        tracker.tell(Step::Outtakes, track, done);
+    })?;
     let mut labels = String::new();
     let mut at = 0;
     let seconds = |samples: i64| samples as f64 / f64::from(project.rate);
@@ -216,6 +266,7 @@ fn session(
     to: &Path,
     cuts: &CutList,
     mut marks: Vec<Mark>,
+    tracker: &mut Tracker,
 ) -> Result<()> {
     let text =
         std::fs::read_to_string(original).map_err(ProjectError::about(original.display()))?;
@@ -231,20 +282,32 @@ fn session(
         }
     }
     if project.style.soften_edges {
+        let names: BTreeSet<&String> = sliced.flat_map(|t| &t.clips).map(|c| &c.file).collect();
+        let new = (audio.files())
+            .filter(|(file, _)| !audio.is_measured(file))
+            .map(|(file, frames)| (file.to_owned(), frames as f64));
+        let mut reading = Together::new(new.collect::<Vec<_>>());
         let mut recordings: HashMap<String, Recording> = HashMap::new();
-        for clip in sliced.flat_map(|t| &t.clips) {
-            if !recordings.contains_key(&clip.file) {
-                let path = found.get(&clip.file).ok_or("a clip has no file")?;
-                let heard = audio.recording(path, &project.style.hearing)?;
-                recordings.insert(clip.file.clone(), heard);
-            }
+        for name in names {
+            let path = found.get(name).ok_or("a clip has no file")?;
+            let heard = audio.recording(path, &project.style.hearing, |done| {
+                tracker.tell(Step::Edges, &file_name(path), reading.at(path, done));
+            })?;
+            recordings.insert(name.clone(), heard);
         }
         session.soften(&project.style.edges, cuts, &recordings);
     }
     if project.style.markers_in_files {
         let placed = session.place(marks);
         marks = placed.elsewhere;
-        session.play_copies(copies(&placed.in_files, |f| found[f].clone(), to)?);
+        session.play_copies(copies(
+            &placed.in_files,
+            |f| found[f].clone(),
+            to,
+            |file, done| {
+                tracker.tell(Step::Copy, file, done);
+            },
+        )?);
     }
     let markers: Vec<(i64, &str)> = (marks.iter())
         .map(|mark| (cuts.map(mark.at), mark.name.as_str()))
@@ -257,10 +320,12 @@ fn session(
 /// for a FLAC, in an `.xmp` file beside it. The recordings themselves are only read (I5).
 ///
 /// `files` has the markers by the name the session gives each file, and `find` says where that is.
+/// `progress` is told the file at hand and how much of all of them is copied, 0 to 1.
 pub fn copies(
     files: &BTreeMap<String, Vec<(i64, String)>>,
     find: impl Fn(&str) -> PathBuf,
     session: &Path,
+    mut progress: impl FnMut(&str, f32),
 ) -> Result<HashMap<String, PathBuf>> {
     let folder = std::path::absolute(session)?;
     let folder = folder.parent().ok_or("the new session has no folder")?;
@@ -292,29 +357,64 @@ pub fn copies(
         }
         planned.push((file, from, to, markers));
     }
+    let sizes = (planned.iter())
+        .map(|(_, from, ..)| Ok((from.clone(), std::fs::metadata(from)?.len() as f64)))
+        .collect::<Result<Vec<_>>>()?;
+    let mut copying = Together::new(sizes);
     let mut copies = HashMap::new();
     for (file, from, to, markers) in planned {
+        let mut progress = |done| progress(&file_name(&from), copying.at(&from, done));
         let markers: Vec<(i64, &str)> = markers.iter().map(|(at, n)| (*at, n.as_str())).collect();
-        if to
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
-        {
+        if is_flac(&to) {
             let beside = from.with_extension("xmp");
             let known = beside.exists().then(|| std::fs::read_to_string(&beside));
             let known = known.transpose()?;
             let rate = editor_audio::probe(&from)?.0.rate;
             let xmp = mark_file(known.as_deref(), rate, &markers)?;
-            std::fs::copy(&from, &to)?;
+            copy(&from, &to, &mut progress)?;
             std::fs::write(to.with_extension("xmp"), xmp)?;
         } else {
-            copy_with_markers(&from, &to, &markers)?;
+            copy_with_markers(&from, &to, &markers, &mut progress)?;
         }
         copies.insert(file.clone(), to);
     }
     Ok(copies)
 }
 
-fn files(project: &Project, to: &Path, cuts: &CutList, marks: &[Mark]) -> Result<()> {
+fn is_flac(path: &Path) -> bool {
+    (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("flac"))
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Copies a file as it is to a new one.
+fn copy(from: &Path, to: &Path, mut progress: impl FnMut(f32)) -> std::io::Result<()> {
+    let mut source = File::open(from)?;
+    let all = source.metadata()?.len();
+    let mut new = File::create_new(to)?;
+    let mut block = vec![0; 1 << 20];
+    let mut copied = 0;
+    loop {
+        let count = source.read(&mut block)?;
+        if count == 0 {
+            return Ok(());
+        }
+        new.write_all(&block[..count])?;
+        copied += count as u64;
+        progress(copied as f32 / all as f32);
+    }
+}
+
+fn files(
+    project: &Project,
+    to: &Path,
+    cuts: &CutList,
+    marks: &[Mark],
+    tracker: &mut Tracker,
+) -> Result<()> {
     if to.exists() {
         return Err(format!("{} already exists", to.display()).into());
     }
@@ -335,7 +435,9 @@ fn files(project: &Project, to: &Path, cuts: &CutList, marks: &[Mark]) -> Result
         })
         .collect();
     std::fs::create_dir_all(to).map_err(ProjectError::about(to.display()))?;
-    render(&tracks, cuts, to)?;
+    render(&tracks, cuts, to, |track, done| {
+        tracker.tell(Step::Render, track, done);
+    })?;
     if !marks.is_empty() {
         // Audacity reads this as a label track, and it is plain enough to read by eye.
         let mut marks: Vec<(i64, &str)> = (marks.iter())
@@ -356,5 +458,5 @@ fn files(project: &Project, to: &Path, cuts: &CutList, marks: &[Mark]) -> Result
 
 /// Reads how a file sounds for [`Session::soften`], where nothing is open yet.
 pub fn recording(path: &Path, hearing: &editor_find::Hearing) -> Result<Recording> {
-    crate::hearing::recording(&mut Source::open(path)?, hearing)
+    crate::hearing::recording(&mut Source::open(path)?, hearing, |_| ())
 }

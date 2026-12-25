@@ -1,4 +1,7 @@
-use crate::{Episode, Library, Reel, Result, ShowStyle, TrackKind, samples, sources};
+use crate::progress::{Together, Tracker};
+use crate::{
+    Episode, Library, Progress, Reel, Result, ShowStyle, Step, TrackKind, samples, sources,
+};
 use editor_audio::Source;
 use editor_core::{Cut, Recording, Span};
 use editor_find::{
@@ -11,23 +14,8 @@ use std::path::{Path, PathBuf};
 /// How much of a file is read at a time.
 const BLOCK: i64 = 1 << 16;
 
-/// What is being done, for the person who waits for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stage {
-    /// Unpacking the recordings.
-    Opening,
-    /// Whisper is writing down a file.
-    Listening {
-        /// Its name.
-        file: String,
-        /// Which one it is, counted from 1.
-        number: usize,
-        /// How many there are to write down.
-        of: usize,
-    },
-    /// Reading how loud every track is.
-    Measuring(String),
-}
+/// What the one who asked for it to stop is told, if they still listen.
+const STOPPED: &str = "stopped";
 
 /// An episode's recordings, open and listened to.
 pub struct Audio {
@@ -41,28 +29,102 @@ pub struct Audio {
     recordings: HashMap<PathBuf, Recording>,
 }
 
+/// About how long the work on an hour of one recording takes, in seconds on a desktop with a
+/// graphics card. Only for how the bar is shared out.
+mod takes {
+    pub const UNPACKING: f64 = 4.0;
+    pub const LISTENING: f64 = 80.0;
+    pub const MEASURING: f64 = 2.0;
+    /// However long the recordings are.
+    pub const LOADING: f64 = 3.0;
+}
+
 /// Opens every recording and listens to it. Words that were written down before are used again.
+/// `tell` hears how far it is, and stops it with an error by answering `false`.
 pub fn listen(
     episode: Episode,
     style: &ShowStyle,
     library: &Library,
     model: Option<&Path>,
-    mut progress: impl FnMut(Stage, f32),
+    mut tell: impl FnMut(&Progress) -> bool,
 ) -> Result<Audio> {
     let files = sources(&episode, |kind| kind != TrackKind::Music);
     let speech = sources(&episode, |kind| kind == TrackKind::Speech);
-    progress(Stage::Opening, 0.0);
+    let prompt = style.prompt.as_deref().unwrap_or(PROMPT);
+    let mut words = HashMap::new();
+    for file in &speech {
+        if let Some(known) = library.words(file, prompt)? {
+            words.insert(file.clone(), known);
+        }
+    }
+    let new: Vec<_> = (speech.into_iter())
+        .filter(|file| !words.contains_key(file))
+        .collect();
+    let model = match model {
+        None if !new.is_empty() => {
+            return Err("this build has no Whisper model to listen with".into());
+        }
+        model => model,
+    };
+
+    // How long each file is, as far as the episode plays it.
+    let mut lengths: HashMap<&Path, i64> = HashMap::new();
+    for (clip, file) in episode.reels.iter().flat_map(|r| &r.clips) {
+        let length = lengths.entry(file).or_default();
+        *length = (*length).max(clip.source_start + clip.at.len());
+    }
+    let hours = |file: &PathBuf| lengths[file.as_path()] as f64 / f64::from(episode.rate) / 3600.0;
+    let measured: Vec<_> = (episode.reels.iter().enumerate())
+        .filter(|(_, reel)| reel.kind != TrackKind::Music)
+        .map(|(i, reel)| (i, reel.clips.iter().map(|c| c.0.at.end).max().unwrap_or(0)))
+        .collect();
+    let to_measure: f64 = measured.iter().map(|(_, length)| *length as f64).sum();
+    let mut opening = Together::new(files.iter().enumerate().map(|(i, file)| (i, hours(file))));
+    let mut listening = Together::new(new.iter().map(|file| (file.clone(), hours(file))));
+    let packed = |file: &&PathBuf| {
+        file.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
+    };
+    // They are unpacked at the same time, so the longest one counts.
+    let unpacked = files.iter().filter(packed).map(hours).fold(0.0, f64::max);
+    let plan = [
+        (Step::Open, unpacked * takes::UNPACKING),
+        (
+            Step::Load,
+            if new.is_empty() { 0.0 } else { takes::LOADING },
+        ),
+        (
+            Step::Listen,
+            new.iter().map(hours).sum::<f64>() * takes::LISTENING,
+        ),
+        (
+            Step::Measure,
+            to_measure / f64::from(episode.rate) / 3600.0 * takes::MEASURING,
+        ),
+    ];
+    let mut tracker = Tracker::new(&plan, &mut tell);
+
     // Unpacking an hour of FLAC takes a while, and each file only needs one core.
+    let (say, said) = std::sync::mpsc::channel();
+    let mut going = tracker.tell(Step::Open, "", 0.0);
     let opened: Vec<_> = std::thread::scope(|scope| {
-        let opening: Vec<_> = (files.iter())
-            .map(|file| scope.spawn(move || Source::open(file)))
-            .collect();
-        (opening.into_iter().enumerate())
-            .map(|(i, one)| {
-                let source = one.join().expect("opening a file does not panic");
-                progress(Stage::Opening, (i + 1) as f32 / files.len() as f32);
-                source
+        let threads: Vec<_> = (files.iter().enumerate())
+            .map(|(i, file)| {
+                let say = say.clone();
+                scope.spawn(move || {
+                    let source = Source::open_with(file, |done| _ = say.send((i, done)));
+                    _ = say.send((i, 1.0));
+                    source
+                })
             })
+            .collect();
+        // So that it ends with the last thread.
+        drop(say);
+        for (i, done) in said {
+            going &= tracker.tell(Step::Open, "", opening.at(&i, done));
+        }
+        (threads.into_iter())
+            .map(|one| one.join().expect("opening a file does not panic"))
             .collect()
     });
     let mut sources = HashMap::new();
@@ -73,61 +135,49 @@ pub fn listen(
         }
         sources.insert(file, source);
     }
-
-    let prompt = style.prompt.as_deref().unwrap_or(PROMPT);
-    let mut listener = None;
-    let mut words = HashMap::new();
-    let known: Vec<_> = (speech.iter())
-        .map(|file| library.words(file, prompt))
-        .collect::<Result<_>>()?;
-    let of = known.iter().filter(|k| k.is_none()).count();
-    let mut number = 0;
-    for (file, known) in speech.into_iter().zip(known) {
-        let heard = match known {
-            Some(words) => words,
-            None => {
-                let model = model.ok_or("this build has no Whisper model to listen with")?;
-                number += 1;
-                let stage = Stage::Listening {
-                    file: short(&file),
-                    number,
-                    of,
-                };
-                progress(stage.clone(), 0.0);
-                let listener = match &mut listener {
-                    Some(listener) => listener,
-                    none => none.insert(Listener::load(model)?),
-                };
-                let source = sources.get_mut(&file).expect("every speech file is open");
-                let words = listener.words(source, prompt, |done| {
-                    progress(stage.clone(), done);
-                })?;
-                library.keep_words(&file, prompt, &words)?;
-                words
-            }
-        };
-        words.insert(file, heard);
+    if !going {
+        return Err(STOPPED.into());
     }
-    // The model takes gigabytes, and it is not needed again.
-    drop(listener);
 
-    let mut levels = Vec::new();
-    for reel in &episode.reels {
-        if reel.kind == TrackKind::Music {
-            levels.push(None);
-            continue;
+    if let (Some(model), false) = (model, new.is_empty()) {
+        if !tracker.tell(Step::Load, "", 0.0) {
+            return Err(STOPPED.into());
         }
-        let stage = Stage::Measuring(reel.name.clone());
-        let length = reel.clips.iter().map(|c| c.0.at.end).max().unwrap_or(0);
+        // The model takes gigabytes, and it is gone at the end of this block.
+        let mut listener = Listener::load(model)?;
+        for (i, file) in new.iter().enumerate() {
+            let what = match new.len() {
+                1 => short(file),
+                of => format!("{} ({} of {of})", short(file), i + 1),
+            };
+            let mut heard = |done| tracker.tell(Step::Listen, &what, listening.at(file, done));
+            if !heard(0.0) {
+                return Err(STOPPED.into());
+            }
+            let source = sources.get_mut(file).expect("every speech file is open");
+            let written = listener.words(source, prompt, heard)?;
+            library.keep_words(file, prompt, &written)?;
+            words.insert(file.clone(), written);
+        }
+    }
+
+    let mut levels = vec![None; episode.reels.len()];
+    let mut before = 0;
+    for (i, length) in measured {
+        let reel = &episode.reels[i];
         let mut own = Levels::new(episode.rate);
         let mut mono = Vec::new();
         for from in (0..length).step_by(BLOCK as usize) {
             let span = Span::new(from, (from + BLOCK).min(length));
             read(&mut sources, reel, span, &mut mono)?;
             own.push(&mono);
-            progress(stage.clone(), span.end as f32 / length as f32);
+            let done = (before + span.end) as f64 / to_measure;
+            if !tracker.tell(Step::Measure, &reel.name, done as f32) {
+                return Err(STOPPED.into());
+            }
         }
-        levels.push(Some(own));
+        before += length;
+        levels[i] = Some(own);
     }
 
     let mut speakers = Vec::new();
@@ -229,7 +279,11 @@ fn read(
 }
 
 /// Reads how loud a whole file is, and where its sounds are.
-pub(crate) fn recording(source: &mut Source, hearing: &Hearing) -> Result<Recording> {
+pub(crate) fn recording(
+    source: &mut Source,
+    hearing: &Hearing,
+    mut progress: impl FnMut(f32),
+) -> Result<Recording> {
     let channels = usize::from(source.format().channels);
     let mut levels = Levels::new(source.format().rate);
     let mut samples = Vec::new();
@@ -240,6 +294,7 @@ pub(crate) fn recording(source: &mut Source, hearing: &Hearing) -> Result<Record
             .map(|frame| frame.iter().sum::<f64>() / channels as f64)
             .collect();
         levels.push(&mono);
+        progress(to as f32 / source.frames() as f32);
     }
     Ok(Recording {
         length: source.frames(),
@@ -251,6 +306,18 @@ impl Audio {
     /// What was opened.
     pub fn episode(&self) -> &Episode {
         &self.episode
+    }
+
+    /// The files that were opened and how many samples a channel has.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&Path, i64)> {
+        self.sources
+            .iter()
+            .map(|(file, s)| (file.as_path(), s.frames()))
+    }
+
+    /// Whether [`Audio::recording`] answers at once.
+    pub(crate) fn is_measured(&self, file: &Path) -> bool {
+        self.recordings.contains_key(file)
     }
 
     pub(crate) fn speakers(&self) -> &[Speaker] {
@@ -317,7 +384,12 @@ impl Audio {
 
     /// Writes stretches of the episode one after another, a second apart, as one WAV for each track
     /// that is not music. All are the same length, so they stay together in an audio editor.
-    pub(crate) fn write_stretches(&mut self, stretches: &[Span], folder: &Path) -> Result<()> {
+    pub(crate) fn write_stretches(
+        &mut self,
+        stretches: &[Span],
+        folder: &Path,
+        mut progress: impl FnMut(&str, f32),
+    ) -> Result<()> {
         let rate = self.episode.rate;
         let spec = hound::WavSpec {
             channels: 1,
@@ -329,12 +401,11 @@ impl Audio {
         // Enough that a stretch does not start or end with a click.
         let ramp = i64::from(rate) / 100;
         let mut mono = Vec::new();
-        for reel in self
-            .episode
-            .reels
-            .iter()
-            .filter(|r| r.kind != TrackKind::Music)
-        {
+        let reels = self.episode.reels.iter();
+        let reels: Vec<_> = reels.filter(|r| r.kind != TrackKind::Music).collect();
+        let all = reels.len() as i64 * stretches.iter().map(|s| s.len()).sum::<i64>();
+        let mut written = 0;
+        for reel in reels {
             let path = folder.join(format!("{}.wav", file_name(&reel.name)));
             let wrong = |e: hound::Error| format!("{}: {e}", path.display());
             let mut file = hound::WavWriter::create(&path, spec).map_err(wrong)?;
@@ -351,6 +422,8 @@ impl Audio {
                         let gain = (edge as f64 / ramp as f64).min(1.0);
                         file.write_sample((sample * gain) as f32).map_err(wrong)?;
                     }
+                    written += span.len();
+                    progress(&reel.name, written as f32 / all as f32);
                 }
             }
             file.finalize().map_err(wrong)?;
@@ -386,13 +459,18 @@ impl Audio {
     }
 
     /// What the ends of clips need to know of a file that is open.
-    pub fn recording(&mut self, file: &Path, hearing: &Hearing) -> Result<Recording> {
+    pub fn recording(
+        &mut self,
+        file: &Path,
+        hearing: &Hearing,
+        progress: impl FnMut(f32),
+    ) -> Result<Recording> {
         if let Some(known) = self.recordings.get(file) {
             return Ok(known.clone());
         }
         let source = (self.sources.get_mut(file))
             .ok_or_else(|| format!("{} is not open", file.display()))?;
-        let heard = recording(source, hearing)?;
+        let heard = recording(source, hearing, progress)?;
         self.recordings.insert(file.to_owned(), heard.clone());
         Ok(heard)
     }

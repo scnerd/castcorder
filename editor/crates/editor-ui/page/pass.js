@@ -1,5 +1,5 @@
 // The fast pass: hear each cut before and after, move its edges, accept or reject.
-import { ask, attempt, button, change, el, say, settings, show, state } from "/app.js";
+import { ask, attempt, button, change, cover, el, say, settings, show, state } from "/app.js";
 import { clock, drawAfter, drawBefore, drawOver, grab, layout, readColours } from "/draw.js";
 
 let root = null; // the page while a pass is on it
@@ -455,8 +455,8 @@ function finish() {
     p.session ? "Write the cut copy" : "Write the edited tracks",
     async () => {
       write.disabled = true;
-      write.textContent = "Writing...";
-      await change("hand_over", to.value.trim());
+      if (await change("hand_over", to.value.trim()))
+        await cover(p.session ? "Writing the cut copy" : "Writing the edited tracks");
       render(false);
     },
     { class: "b go", id: "write" },
@@ -857,7 +857,7 @@ const KEYS = {
   2: () => play("after"),
 };
 addEventListener("keydown", (e) => {
-  if (!root) return;
+  if (!root || document.querySelector("dialog[open]")) return;
   const typing = e.target.matches("input:not([type=checkbox]),select");
   const key = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && key === "z" && !typing) {

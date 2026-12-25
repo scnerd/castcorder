@@ -11,11 +11,13 @@ const BLOCK: i64 = 1 << 16;
 /// chunk with the places and a `LIST` of type `adtl` with the names. The recording itself is only
 /// read, and nothing already there is overwritten (I3).
 ///
-/// Markers are in samples from the start of the file. Ones past its end are left out.
+/// Markers are in samples from the start of the file. Ones past its end are left out. `progress` is
+/// told how much is written, 0 to 1.
 pub fn copy_with_markers(
     original: &Path,
     new: &Path,
     markers: &[(i64, &str)],
+    progress: impl FnMut(f32),
 ) -> Result<(), AudioError> {
     if new.exists() {
         return Err(AudioError::Exists { path: new.into() });
@@ -39,13 +41,23 @@ pub fn copy_with_markers(
     };
     let folder = new.parent().filter(|p| !p.as_os_str().is_empty());
     let mut temp = tempfile::NamedTempFile::new_in(folder.unwrap_or(Path::new("."))).map_err(io)?;
-    copy(&mut source, new, BufWriter::new(temp.as_file_mut()))?;
+    copy(
+        &mut source,
+        new,
+        BufWriter::new(temp.as_file_mut()),
+        progress,
+    )?;
     append(temp.as_file_mut(), &chunks).map_err(io)?;
     temp.persist_noclobber(new).map_err(|e| io(e.error))?;
     Ok(())
 }
 
-fn copy(source: &mut Source, new: &Path, out: impl Write + Seek) -> Result<(), AudioError> {
+fn copy(
+    source: &mut Source,
+    new: &Path,
+    out: impl Write + Seek,
+    mut progress: impl FnMut(f32),
+) -> Result<(), AudioError> {
     let format = source.format();
     let spec = WavSpec {
         channels: format.channels,
@@ -71,6 +83,7 @@ fn copy(source: &mut Source, new: &Path, out: impl Write + Seek) -> Result<(), A
             }
             .map_err(wav(new))?;
         }
+        progress(block.end as f32 / source.frames() as f32);
     }
     writer.finalize().map_err(wav(new))
 }

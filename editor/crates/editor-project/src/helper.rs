@@ -278,7 +278,7 @@ impl Helper {
     pub fn read(
         &self,
         audio: &Transcript,
-        mut progress: impl FnMut(f32) -> bool,
+        mut progress: impl FnMut(usize, usize) -> bool,
     ) -> Result<Vec<FoundPart>> {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(PATIENCE))
@@ -289,7 +289,7 @@ impl Helper {
         let windows = windows(lines);
         let mut found: Vec<FoundPart> = Vec::new();
         for (i, window) in windows.iter().enumerate() {
-            if !progress(i as f32 / windows.len() as f32) {
+            if !progress(i, windows.len()) {
                 break;
             }
             let numbered = (window.clone()).map(|n| {

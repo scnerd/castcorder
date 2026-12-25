@@ -11,16 +11,18 @@ mod hearing;
 mod helper;
 mod library;
 mod parts;
+mod progress;
 mod project;
 mod show;
 
 pub use episode::{Episode, Input, LooseFile, Reel, TrackKind, episode, guess_kind, sources};
 pub use explain::{Left, cut_mark, explain_cut, explain_left, left_mark};
 pub use habits::{Habit, Setting};
-pub use hearing::{Audio, Stage, listen};
+pub use hearing::{Audio, listen};
 pub use helper::{Helper, Transcript};
 pub use library::{Library, Recent};
 pub use parts::{Choice, Part};
+pub use progress::{Progress, Step};
 pub use project::{Answer, Project, ProjectTrack};
 pub use show::{Preferences, Show, ShowStyle};
 

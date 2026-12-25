@@ -88,7 +88,7 @@ fn f1_whisper_writes_down_the_ums_where_they_are() {
     let mut file = Source::open(&path).unwrap();
     assert_eq!(for_whisper(&mut file).unwrap().len(), 153_538);
     let mut listener = Listener::load(model.as_ref()).unwrap();
-    let words = listener.words(&mut file, PROMPT, |_| ()).unwrap();
+    let words = listener.words(&mut file, PROMPT, |_| true).unwrap();
     let ums: Vec<_> = words.iter().filter(|w| is_um(&w.text)).collect();
     assert_eq!(ums.len(), 2, "{words:?}");
     for (um, (from, to)) in ums.iter().zip([(1.885, 2.257), (7.108, 7.378)]) {

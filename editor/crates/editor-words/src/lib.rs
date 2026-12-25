@@ -44,12 +44,12 @@ impl Listener {
     }
 
     /// The words in a file, timed in the file's own samples. `progress` is told how much of the
-    /// listening is done, 0 to 1.
+    /// listening is done, 0 to 1, and stops it by answering `false`.
     pub fn words(
         &mut self,
         file: &mut Source,
         prompt: &str,
-        progress: impl FnMut(f32),
+        progress: impl FnMut(f32) -> bool,
     ) -> Result<Vec<Word>, WordsError> {
         let audio = for_whisper(file)?;
         let rate = f64::from(file.format().rate);

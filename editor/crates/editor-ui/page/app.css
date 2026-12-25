@@ -250,6 +250,63 @@ progress {
   height: 10px;
   accent-color: var(--go);
 }
+.steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  color: var(--soft);
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.steps li::before {
+  content: "";
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--soft);
+  border-radius: 50%;
+}
+.steps .past::before {
+  background: var(--go);
+  border-color: var(--go);
+}
+.steps .now {
+  color: var(--ink);
+}
+.steps .now::before {
+  border-color: var(--go);
+  border-right-color: transparent;
+  animation: turn 1s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .steps .now::before {
+    animation: none;
+  }
+}
+dialog[open] {
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--line);
+  padding: 20px;
+  width: min(520px, calc(100vw - 32px));
+  color: inherit;
+  font: inherit;
+}
+dialog::backdrop {
+  background: #0008;
+}
+#time {
+  font-variant-numeric: tabular-nums;
+}
 
 /* The fast pass */
 #head {

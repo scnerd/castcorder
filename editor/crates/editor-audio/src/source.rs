@@ -46,12 +46,17 @@ pub struct Source {
 impl Source {
     /// Opens a WAV or FLAC file, told apart by its extension.
     pub fn open(path: &Path) -> Result<Self, AudioError> {
+        Self::open_with(path, |_| ())
+    }
+
+    /// The same, telling `progress` how much is unpacked, 0 to 1. A WAV opens at once.
+    pub fn open_with(path: &Path, progress: impl FnMut(f32)) -> Result<Self, AudioError> {
         let extension = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase());
         let unpacked = match extension.as_deref() {
             Some("wav") => None,
-            Some("flac") => Some(unpack(path)?),
+            Some("flac") => Some(unpack(path, progress)?),
             _ => return Err(AudioError::UnknownKind { path: path.into() }),
         };
         let reader = WavReader::open(unpacked.as_deref().unwrap_or(path)).map_err(wav(path))?;
@@ -141,7 +146,7 @@ pub(crate) fn wav(path: &Path) -> impl Fn(hound::Error) -> AudioError + '_ {
     }
 }
 
-fn unpack(path: &Path) -> Result<TempPath, AudioError> {
+fn unpack(path: &Path, mut progress: impl FnMut(f32)) -> Result<TempPath, AudioError> {
     let flac = |source| AudioError::Flac {
         path: path.into(),
         source,
@@ -164,7 +169,11 @@ fn unpack(path: &Path) -> Result<TempPath, AudioError> {
         .map_err(io)?;
     let (file, temp) = temp.into_parts();
     let mut writer = WavWriter::new(std::io::BufWriter::new(file), spec).map_err(wav(path))?;
-    for sample in reader.samples() {
+    let all = info.samples.unwrap_or(0) * u64::from(info.channels);
+    for (n, sample) in (0u64..).zip(reader.samples()) {
+        if n.is_multiple_of(1 << 20) && n < all {
+            progress(n as f32 / all as f32);
+        }
         writer
             .write_sample(sample.map_err(flac)?)
             .map_err(wav(path))?;

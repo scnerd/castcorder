@@ -383,6 +383,7 @@ impl Scribe<'_> {
             let rate = f64::from(source.format().rate);
             let heard = listener.words(&mut source, prompt, |done| {
                 eprint!("\rlistening to {}: {:.0}%", track.name, done * 100.0);
+                true
             })?;
             eprintln!();
             words.extend(heard.into_iter().map(|word| PlanWord {
@@ -525,7 +526,12 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
     if plan.markers_in_files {
         let placed = session.place(marks);
         marks = placed.elsewhere;
-        session.play_copies(copies(&placed.in_files, |file| file.into(), new)?);
+        session.play_copies(copies(
+            &placed.in_files,
+            |file| file.into(),
+            new,
+            |_, _| (),
+        )?);
     }
     let markers: Vec<(i64, &str)> = marks
         .iter()
@@ -565,7 +571,7 @@ fn tracks(plan: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
         })
         .collect();
     std::fs::create_dir_all(folder)?;
-    for path in render(&tracks, &cuts, folder)? {
+    for path in render(&tracks, &cuts, folder, |_, _| ())? {
         println!("{}", path.display());
     }
     report(&cuts, rate);

@@ -102,7 +102,7 @@ fn try_listening(app: &AppHandle, recording: &str) -> Result<String, String> {
     let model = model(&folders(app)).ok_or("there is no model")?;
     let mut listener = Listener::load(&model).map_err(|e| e.to_string())?;
     let mut source = Source::open(recording.as_ref()).map_err(|e| e.to_string())?;
-    let words = listener.words(&mut source, PROMPT, |_| {});
+    let words = listener.words(&mut source, PROMPT, |_| true);
     let words = words.map_err(|e| e.to_string())?;
     let words: Vec<_> = words.iter().map(|w| w.text.as_str()).collect();
     Ok(words.join(" "))

@@ -333,66 +333,114 @@ export const settings = setup;
 
 // ---- waiting
 
-let waiting;
+const passed = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+// A bar for all of the work the app is doing, with its steps. `over` is called once when it is
+// done, unless the bar is gone from the page by then.
+function meter(over) {
+  const doing = el("p", { id: "doing" });
+  const bar = el("progress", { max: 1, "aria-labelledby": "doing" });
+  const time = el("p", { id: "time", class: "soft" });
+  const steps = el("ol", { class: "steps" });
+  let [at, since, from] = [-1, 0, 0]; // the step on screen, and when and where it was first seen
+  const draw = (job) => {
+    if (job.at !== at) [at, since, from] = [job.at, job.took, job.done];
+    const [name] = job.steps[at];
+    doing.textContent = name + (job.what ? `: ${job.what}` : "");
+    // Before there is anything to measure, a bar without a value shows that it is busy.
+    if (job.done > 0) bar.value = job.done;
+    else bar.removeAttribute("value");
+    const took = job.took - since;
+    const left = (took / (job.done - from)) * (1 - job.done);
+    // Early guesses are wild, and a step says little about a longer one after it.
+    const after = job.steps.slice(at + 1).reduce((sum, [, share]) => sum + share, 0);
+    const known = job.done - from > 0.1 || (took > 60 && job.done > from);
+    const guess = took > 5 && known && after < 0.2 && left > 20;
+    time.textContent =
+      (job.done > 0 ? `${Math.floor(job.done * 100)}%, ` : "") +
+      `${passed(job.took)} so far` +
+      (guess ? `, about ${left < 90 ? "a minute" : `${Math.round(left / 60)} minutes`} left` : "");
+    const list = job.steps.map(([name], i) =>
+      el("li", { class: i < at ? "past" : i === at ? "now" : "", "aria-current": i === at && "step" }, name),
+    );
+    // Drawn again only when it changes, so that what turns keeps turning.
+    if (steps.dataset.of !== `${at} ${job.steps.length}`) steps.replaceChildren(...list);
+    steps.dataset.of = `${at} ${job.steps.length}`;
+    steps.hidden = list.length < 2;
+  };
+  const look = async () => {
+    const job = await attempt(() => ask("job"));
+    if (!bar.isConnected) return;
+    if (job && !job.running) {
+      if (await change("state")) return over();
+    } else if (job) draw(job);
+    setTimeout(look, 300);
+  };
+  draw(state.job);
+  setTimeout(look, 100);
+  return [doing, bar, time, steps];
+}
+
 function wait(after) {
-  const stage = el("p", { id: "stage-name" });
-  const bar = el("progress", { max: 1, value: 0, "aria-labelledby": "stage-name" });
+  const { job, project } = state;
+  const listening = job.kind === "listen";
   app.replaceChildren(
     el(
       "main",
       { class: "sheet panel" },
-      el("h1", {}, state.project.name),
-      stage,
-      bar,
-      state.project.cuts ? null : el(
-        "p",
-        { class: "soft" },
-        "Listening to a new recording can take many minutes. What was written down is kept, so it only happens once.",
-      ),
+      el("h1", {}, project.name),
+      ...meter(() => show(after)),
+      listening && !project.cuts
+        ? el(
+            "p",
+            { class: "soft" },
+            "Listening to a new recording can take many minutes. Each one is only written down once, so if you stop, the ones that are done are kept.",
+          )
+        : null,
       el(
         "div",
         { class: "row" },
-        after === "parts"
-          ? button("Stop", async () => {
-              clearTimeout(waiting);
-              if (await change("stop")) show("parts");
-            })
+        // An episode that has its cuts needs its recordings for them.
+        job.kind === "ask" || (listening && !project.cuts)
+          ? button("Stop", async () => (await change("stop")) && show(listening ? after : "parts"))
           : null,
-        button("Open something else", async () => {
-          clearTimeout(waiting);
-          if (await change("close")) show();
-        }),
+        listening
+          ? button("Open something else", async () => (await change("close")) && show())
+          : null,
       ),
     ),
   );
-  let [of, since, from] = ["", 0, 0]; // the stage on screen, and when and where it was first seen
-  const look = async () => {
-    const job = await attempt(() => ask("job"));
-    if (!stage.isConnected) return;
-    if (job?.running) {
-      // Loading the model comes before the first progress and is no measure of the rest.
-      if (job.stage !== of || !from) [of, since, from] = [job.stage, Date.now(), job.done];
-      const took = (Date.now() - since) / 1000;
-      const left = (took / (job.done - from)) * (1 - job.done);
-      // Early guesses are wild, and the last seconds need none.
-      const known = job.done - from > 0.1 || (took > 60 && job.done > from);
-      const guess = took > 5 && known && left > 20;
-      stage.textContent =
-        `${job.stage}, ${Math.round(job.done * 100)}%` +
-        (guess ? `, about ${left < 90 ? "a minute" : `${Math.round(left / 60)} minutes`} left` : "");
-      bar.value = job.done;
-    } else if (job) {
-      if (await change("state")) show(after);
-      return;
-    }
-    waiting = setTimeout(look, 400);
-  };
-  look();
+}
+
+// Covers the page while the app does something that must not be changed meanwhile.
+export function cover(title) {
+  return new Promise((done) => {
+    const box = el("dialog", { class: "panel", "aria-label": title });
+    box.append(
+      el("h2", {}, title),
+      ...meter(() => {
+        box.close();
+        box.remove();
+        blame();
+        done();
+      }),
+    );
+    box.addEventListener("keydown", (e) => e.key === "Escape" && e.preventDefault());
+    document.body.append(box);
+    box.showModal();
+  });
 }
 
 // ---- which of them
 
 let told = 0; // the last job whose failure was shown
+function blame() {
+  const { job } = state;
+  if (job.running || !job.error || told === job.number) return;
+  told = job.number;
+  say(job.error);
+}
+
 export function show(first) {
   pass.stop();
   parts.stop();
@@ -402,10 +450,7 @@ export function show(first) {
   document.title = project ? `${project.name} - Podcast editor` : "Podcast editor";
   if (!project) return home();
   if (job.running) return wait(first);
-  if (job.error && told !== job.number) {
-    told = job.number;
-    say(job.error);
-  }
+  blame();
   if (!project.cuts) return setup();
   // Longer parts come first, because the small cuts in them need no answer once they are gone.
   const untouched = project.cuts.every((c) => c.decision === "open");
