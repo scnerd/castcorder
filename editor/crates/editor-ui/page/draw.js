@@ -116,12 +116,19 @@ function curve(g, a, b, y, h, falling) {
 }
 
 // The tape measure: from what is said before to what is said after.
-function measure(g, w, x0, x1, y, seconds, floor) {
-  const label = `${seconds.toFixed(2)} s`;
+// Beside others there is no room for a number next to it, so a short one gets a small number.
+function measure(g, w, x0, x1, y, seconds, floor, many) {
+  let label = `${seconds.toFixed(2)} s`;
   font(g, 14, 600);
-  const wide = g.measureText(label).width;
+  let wide = g.measureText(label).width;
+  const tight = many && x1 - x0 <= wide + 12;
+  if (tight) {
+    label = seconds.toFixed(1);
+    font(g, 12, 600);
+    wide = g.measureText(label).width;
+  }
   const mid = (x0 + x1) / 2;
-  const fits = x1 - x0 > wide + 26;
+  const fits = tight || x1 - x0 > wide + 12;
   g.strokeStyle = g.fillStyle = colours.ink;
   g.lineWidth = 1.5;
   g.beginPath();
@@ -130,9 +137,9 @@ function measure(g, w, x0, x1, y, seconds, floor) {
     g.lineTo(x, y + 9);
   }
   g.moveTo(x0, y);
-  g.lineTo(fits ? mid - wide / 2 - 7 : x1, y);
-  if (fits) {
-    g.moveTo(mid + wide / 2 + 7, y);
+  if (!tight) g.lineTo(fits ? mid - wide / 2 - 5 : x1, y);
+  if (fits && !tight) {
+    g.moveTo(mid + wide / 2 + 5, y);
     g.lineTo(x1, y);
   }
   g.stroke();
@@ -160,15 +167,15 @@ function needle(g, x, h) {
   g.fill();
 }
 
-// `view`: from, to, tracks [{index, name, colour}], about, tape, cut {cut_out, cut_in, fade}, gap,
-// left (the gap once cut), breaths, take(track, from, to), edited(track, from, to), playing, head
+// `view`: from, to, tracks [{index, name, colour}], about, tape, breaths, playing, head,
+// cuts [{id, cut {cut_out, cut_in, fade}, on, now}], which are heard together,
+// made, all cuts that are made in what is shown, gaps [{at, left}], with what the cuts leave of them,
+// after(t), where a moment of the recording is once cut, take(track, from, to) and edited(track)
 export function drawBefore(cv, view) {
-  const { cut, tape } = view;
+  const { cuts, made, tape } = view;
   const L = layout(true, view);
   const [g, w] = canvas(cv, L.all);
   const x = across(view, w);
-  const half = cut.fade / 2;
-  const [out, back] = [x(cut.cut_out), x(cut.cut_in)];
   const step = [0.5, 1, 2, 5, 10].find((s) => (w / (view.to - view.from)) * s > 70) || 20;
   font(g, 13);
   g.fillStyle = colours.soft;
@@ -193,83 +200,96 @@ export function drawBefore(cv, view) {
     // What goes is dimmed, as a trimmed clip is.
     g.globalAlpha = 0.62;
     g.fillStyle = colours.well;
-    g.fillRect(out, y, back - out, h);
+    for (const { cut_out, cut_in } of made) g.fillRect(x(cut_out), y, x(cut_in) - x(cut_out), h);
     g.restore();
     g.globalAlpha = 1;
     g.strokeStyle = colours.cut;
     g.lineWidth = 2;
-    curve(g, x(cut.cut_out - half), x(cut.cut_out + half), body + 2, bh - 4, true);
-    curve(g, x(cut.cut_in - half), x(cut.cut_in + half), body + 2, bh - 4, false);
+    for (const { cut_out, cut_in, fade } of made) {
+      const half = fade / 2;
+      curve(g, x(cut_out - half), x(cut_out + half), body + 2, bh - 4, true);
+      curve(g, x(cut_in - half), x(cut_in + half), body + 2, bh - 4, false);
+    }
   }
   const floor = L.all - 10;
   const first = L.rows[0];
   const grip = first.y + first.head + (first.h - first.head) / 2;
   const reach = Math.min(18, (first.h - first.head) / 2);
-  for (const [edge, end] of [
-    [out, x(cut.cut_out - half)],
-    [back, x(cut.cut_in + half)],
-  ]) {
-    g.fillStyle = colours.cut;
-    g.fillRect(edge - 1, L.top, 2, floor - L.top);
-    g.beginPath();
-    g.roundRect(edge - 8, grip - reach, 16, 2 * reach, 4);
-    g.fill();
-    g.fillStyle = colours.on;
-    for (const k of [-2.5, 1.5]) g.fillRect(edge + k, grip - reach * 0.4, 1.5, reach * 0.8);
-    // The fade handle is a square on the clip's top edge.
-    g.fillStyle = colours.cut;
-    g.beginPath();
-    g.roundRect(end - 7, L.top + first.head / 2 - 7, 14, 14, 3);
-    g.fill();
+  // The one that is worked on goes on top.
+  for (const { cut, on, now } of [...cuts].sort((a, b) => a.now - b.now)) {
+    const half = cut.fade / 2;
+    const [out, back] = [x(cut.cut_out), x(cut.cut_in)];
+    g.globalAlpha = on ? 1 : 0.4;
+    for (const [edge, end] of [
+      [out, x(cut.cut_out - half)],
+      [back, x(cut.cut_in + half)],
+    ]) {
+      g.fillStyle = colours.cut;
+      g.fillRect(edge - 1, L.top, 2, floor - L.top);
+      g.beginPath();
+      g.roundRect(edge - 8, grip - reach, 16, 2 * reach, 4);
+      g.fill();
+      g.fillStyle = colours.on;
+      for (const k of [-2.5, 1.5]) g.fillRect(edge + k, grip - reach * 0.4, 1.5, reach * 0.8);
+      // The fade handle is a square on the clip's top edge.
+      g.fillStyle = colours.cut;
+      g.beginPath();
+      g.roundRect(end - 7, L.top + first.head / 2 - 7, 14, 14, 3);
+      g.fill();
+    }
+    if (cuts.length > 1 && now) {
+      g.fillStyle = colours.ink;
+      g.fillRect(out, L.top - 4, back - out, 4);
+    }
+    g.globalAlpha = 1;
+    font(g, 13, 600);
+    const label = on ? `fade ${cut.fade.toFixed(2)} s` : "left out";
+    const wide = g.measureText(label).width;
+    if (back - out > wide + 22 && first.h - first.head > 30) {
+      g.fillStyle = colours.cut;
+      g.fillText(label, (out + back) / 2 - wide / 2, L.top + first.head + 15);
+    } else if (cuts.length === 1) {
+      g.fillStyle = colours.on;
+      g.fillText(label, Math.min(w - wide - 4, x(cut.cut_in + half) + 13), L.top + first.head * 0.72);
+    }
   }
-  font(g, 13, 600);
-  const label = `fade ${cut.fade.toFixed(2)} s`;
-  const wide = g.measureText(label).width;
-  if (back - out > wide + 22 && first.h - first.head > 30) {
-    g.fillStyle = colours.cut;
-    g.fillText(label, (out + back) / 2 - wide / 2, L.top + first.head + 15);
-  } else {
-    g.fillStyle = colours.on;
-    g.fillText(label, Math.min(w - wide - 4, x(cut.cut_in + half) + 13), L.top + first.head * 0.72);
-  }
-  if (tape) {
-    const [a, b] = view.gap;
-    measure(g, w, x(a), x(b), L.top - 16, b - a, floor);
-  }
+  if (tape) for (const { at } of view.gaps) measure(g, w, x(at[0]), x(at[1]), L.top - 16, at[1] - at[0], floor, view.gaps.length > 1);
   if (view.playing === "before") needle(g, x(view.head), L.all);
 }
 
-// As cut: two clips that overlap for the length of the fade.
+// As cut: the clips overlap for the length of each fade.
 export function drawAfter(cv, view) {
-  const { cut, tape } = view;
+  const { made, tape } = view;
   const L = layout(false, view);
   const [g, w] = canvas(cv, L.all);
   const x = across(view, w);
-  const half = cut.fade / 2;
-  const [a, b] = [x(cut.cut_out - half), x(cut.cut_out + half)];
-  const end = view.to - (cut.cut_in - cut.cut_out);
+  const end = x(view.after(view.to));
+  const joins = made.map(({ cut_out, fade }) => [x(view.after(cut_out) - fade / 2), x(view.after(cut_out) + fade / 2)]);
   for (const row of L.rows) {
     const { y, h, head, track } = row;
     const [body, bh] = [y + head, h - head];
-    clip(g, row, -8, b, track.name);
-    g.restore();
-    clip(g, row, a, x(end), "");
-    g.restore();
-    g.globalAlpha = 0.3;
+    [[-8, 0], ...joins].forEach(([from], i) => {
+      clip(g, row, from, joins[i]?.[1] ?? end, i ? "" : track.name);
+      g.restore();
+    });
     g.fillStyle = colours[`t${track.colour}`];
-    g.fillRect(a, body, b - a, bh);
+    g.globalAlpha = 0.3;
+    for (const [a, b] of joins) g.fillRect(a, body, b - a, bh);
     g.globalAlpha = 1;
-    const data = view.edited(track.index, view.from, end);
-    shape(g, data, 0, x(end), body + bh / 2, bh / 2 - 4, colours[`t${track.colour}wave`]);
+    const data = view.edited(track.index);
+    shape(g, data, 0, end, body + bh / 2, bh / 2 - 4, colours[`t${track.colour}wave`]);
     g.strokeStyle = colours.cut;
     g.lineWidth = 2;
-    curve(g, a, b, body + 2, bh - 4, true);
-    curve(g, a, b, body + 2, bh - 4, false);
+    for (const [a, b] of joins) {
+      curve(g, a, b, body + 2, bh - 4, true);
+      curve(g, a, b, body + 2, bh - 4, false);
+    }
   }
-  if (tape) {
-    const from = x(Math.min(view.gap[0], cut.cut_out));
-    measure(g, w, from, from + x(view.from + view.left), L.top - 16, view.left, L.all - 10);
-  }
+  if (tape)
+    for (const { at, left } of view.gaps) {
+      const from = x(view.after(at[0]));
+      measure(g, w, from, from + x(view.from + left), L.top - 16, left, L.all - 10, view.gaps.length > 1);
+    }
   if (view.playing === "after") needle(g, x(view.head), L.all);
 }
 
@@ -485,24 +505,24 @@ export function drawDots(cv, { dots, from, to, line, trusted, ticks }) {
   return spots;
 }
 
-// What the pointer is over: an edge, a fade handle, or nothing.
+// What the pointer is over: `{id, part}`, an edge or a fade handle of one of the cuts, or nothing.
 export function grab(cv, view, px, py) {
-  const w = cv.clientWidth;
-  const x = across(view, w);
+  const x = across(view, cv.clientWidth);
   const L = layout(true, view);
-  const { cut } = view;
-  const half = cut.fade / 2;
   const near = (list, reach) => {
-    const [name, d] = list.map(([n, t]) => [n, Math.abs(x(t) - px)]).sort((a, b) => a[1] - b[1])[0];
-    return d <= reach ? name : null;
+    const all = view.cuts.filter((c) => c.on || c.now).flatMap(({ id, cut, now }) =>
+      list(cut).map(([part, t]) => ({ id, part, now, far: Math.abs(x(t) - px) })),
+    );
+    const [best] = all.sort((a, b) => a.far - b.far || b.now - a.now);
+    return best?.far <= reach ? best : null;
   };
-  const fades = [
-    ["fade_out", cut.cut_out - half],
-    ["fade_in", cut.cut_in + half],
+  const fades = ({ cut_out, cut_in, fade }) => [
+    ["fade_out", cut_out - fade / 2],
+    ["fade_in", cut_in + fade / 2],
   ];
-  const edges = [
-    ["cut_out", cut.cut_out],
-    ["cut_in", cut.cut_in],
+  const edges = ({ cut_out, cut_in }) => [
+    ["cut_out", cut_out],
+    ["cut_in", cut_in],
   ];
   if (py >= L.top - 6 && py < L.top + L.rows[0].head + 2) return near(fades, 14) || near(edges, 10);
   return py >= L.top ? near(edges, 14) : null;

@@ -25,7 +25,7 @@ await run(async () => {
   assert.ok(scores.at(-1) - scores[0] > 0.2, `the scores differ: ${scores[0]} to ${scores.at(-1)}`);
   const good = scores[Math.floor(ums.length * 0.15)];
   for (const { id, score } of ums.slice(0, 95))
-    await ask("answer", { id, decision: score > good ? "accepted" : "rejected" });
+    await ask("answer", [{ id, decision: score > good ? "accepted" : "rejected" }]);
   await page.reload();
   const plot = page.locator('[data-kind="um"]');
   await plot.getByText(/Suggested: \d+/).waitFor();

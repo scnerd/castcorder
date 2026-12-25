@@ -182,8 +182,14 @@ impl Studio {
             "show" => self.choose_show(&read::<String>(input)?),
             "setup" => self.set_up(read(input)?),
             "answer" => {
-                let said: Said = read(input)?;
-                self.change(|p| p.answer(said.id, said.decision))
+                // Cuts that are heard together are answered together. What goes back in goes first,
+                // as it may make room for the others (D5).
+                let mut said: Vec<Said> = read(input)?;
+                said.sort_by_key(|one| one.decision == Decision::Accepted);
+                self.change(|p| {
+                    said.iter()
+                        .try_for_each(|one| p.answer(one.id, one.decision))
+                })
             }
             "line" => {
                 let line: Line = read(input)?;

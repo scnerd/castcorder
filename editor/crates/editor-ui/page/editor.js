@@ -220,7 +220,7 @@ addEventListener("keydown", (e) => {
 
 // What is below the edge of a panel fades out, so that it is seen that there is more.
 function fade() {
-  for (const node of [$("bench"), tuner.node])
+  for (const node of [$("bench"), $("side"), tuner.node])
     node?.classList.toggle("more", node.scrollHeight - node.scrollTop - node.clientHeight > 24);
 }
 
@@ -258,7 +258,7 @@ export async function start(app, wanted) {
   size.observe(app);
   size.observe($("bench"));
   for (const node of [$("bench"), tuner.node]) {
-    node.addEventListener("scroll", fade);
+    node.addEventListener("scroll", fade, true);
     node.addEventListener("toggle", fade, true);
     inside.observe(node, { childList: true, subtree: true });
   }

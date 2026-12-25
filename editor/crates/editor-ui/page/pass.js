@@ -10,7 +10,8 @@ let foot = null; // and what stays at the bottom of the window
 let at = null; // the id of the cut on screen, or null once all are answered
 let scores = null; // the scores of all cuts, under the timeline
 let spot = 0; // where in the episode the last one was
-let drag = null; // {part, cut} while an edge is dragged
+let drag = null; // {id, part, cut} while an edge is dragged
+let left = { of: "", out: new Set() }; // which cuts of a unit are left out for now, and of which one
 let context = null;
 let playing = null; // {which, source, begun, from, map}
 let turn = 0; // counts plays, so an old one cannot go on
@@ -23,26 +24,94 @@ const cuts = () => project().cuts;
 const cur = () => cuts().find((c) => c.id === at);
 const percent = (c) => Math.round(c.score * 100);
 
-// ---- which cut is next
+// ---- cuts that are heard together
 
+const MOST = 4; // cuts in a unit
+
+// Cuts so close that one is heard while another is played are one unit (P5): what becomes of one
+// changes how the others sound. A long row of them is parted where they are furthest apart.
+function part(row) {
+  if (row.length <= MOST) return [row];
+  const apart = row.slice(1).map((c, i) => c.was.cut_out - row[i].was.cut_in);
+  const at = apart.indexOf(Math.max(...apart)) + 1;
+  return [...part(row.slice(0, at)), ...part(row.slice(at))];
+}
+
+let known = { of: null, around: 0, units: [] };
+function units() {
+  const { around } = likes();
+  if (known.of === cuts() && known.around === around) return known.units;
+  const rows = [];
+  let end = -Infinity;
+  for (const c of [...cuts()].sort((a, b) => a.was.cut_out - b.was.cut_out)) {
+    if (c.was.cut_out - end <= around) rows.at(-1).push(c);
+    else rows.push([c]);
+    end = Math.max(end, c.was.cut_in);
+  }
+  known = { of: cuts(), around, units: rows.flatMap(part) };
+  return known.units;
+}
+const unit = () => units().find((u) => u.some((c) => c.id === at));
+const starts = (u) => u[0].cut.cut_out;
+
+// The cuts of the one on screen that are left out for now. Going back to one that was answered
+// shows what was answered, unless all of it was rejected.
+function out() {
+  const now = unit();
+  const of = now.map((c) => c.id).join(" ");
+  if (left.of !== of) {
+    const no = now.filter((c) => c.decision === "rejected").map((c) => c.id);
+    left = { of, out: new Set(no.length < now.length ? no : []) };
+  }
+  return left.out;
+}
+
+const edges = (c) => (drag?.id === c.id ? drag.cut : c.cut);
+const touch = (a, b) => a.cut_out - a.fade / 2 < b.cut_in + b.fade / 2 && b.cut_out - b.fade / 2 < a.cut_in + a.fade / 2;
+
+// Every cut that is made between two moments: the ones on screen that are not left out, and any
+// other that was accepted.
+function made(from, to) {
+  const now = unit();
+  const own = now.filter((c) => !out().has(c.id)).map(edges);
+  const other = cuts()
+    .filter((c) => !now.includes(c) && (c.auto || c.decision === "accepted"))
+    .map((c) => c.cut)
+    .filter((c) => c.cut_out - c.fade / 2 > from && c.cut_in + c.fade / 2 < to && !own.some((o) => touch(o, c)));
+  return [...own, ...other].sort((a, b) => a.cut_out - b.cut_out);
+}
+
+// ---- which one is next
+
+const waits = (c) => stateOf(c) === "open";
 function queue() {
-  const open = cuts().filter((c) => stateOf(c) === "open");
-  if (likes().order === "sure") open.sort((a, b) => b.score - a.score);
+  const open = units().filter((u) => u.some(waits));
+  // One is as sure as its weakest cut.
+  const score = (u) => Math.min(...u.map((c) => c.score));
+  if (likes().order === "sure") open.sort((a, b) => score(b) - score(a));
   if (likes().order === "unsure")
-    open.sort((a, b) => Math.abs(a.score - 0.5) - Math.abs(b.score - 0.5));
+    open.sort((a, b) => Math.abs(score(a) - 0.5) - Math.abs(score(b) - 0.5));
   return open;
 }
 
 let walk = null; // the state whose cuts are gone through, if it is not the ones to go
 
+// Which cut of a unit is worked on when it comes up.
+const first = (u, is = "open") => (u.find((c) => stateOf(c) === is) || u[0]).id;
+
 function next() {
-  const now = cur();
-  const after = (of) => of.find((c) => now && c.cut.cut_out > now.cut.cut_out);
-  const same = walk && after(cuts().filter((c) => stateOf(c) === walk));
-  if (!same) walk = null;
+  const now = unit();
+  const after = (of) => of.find((u) => now && starts(u) > starts(now));
+  const same = walk && after(units().filter((u) => u.some((c) => stateOf(c) === walk)));
+  if (same) {
+    at = first(same, walk);
+    return;
+  }
+  walk = null;
   const open = queue();
   const later = likes().order === "episode" ? after(open) : undefined;
-  at = (same || later || open[0])?.id ?? null;
+  const to = later || open[0];
+  at = to ? first(to) : null;
 }
 
 // Goes through every cut of a state, from here on. Doing it again ends that.
@@ -61,26 +130,34 @@ export function through(state) {
 
 // ---- the sound around a cut
 
-const view = (c) => {
+const view = (u) => {
   const beside = likes().around + 0.35;
+  const low = (of) => Math.min(...u.map(of));
+  const high = (of) => Math.max(...u.map(of));
   return [
-    Math.max(0, Math.min(c.was.cut_out - beside, c.gap[0] - 0.25)),
-    Math.min(project().length, Math.max(c.was.cut_in + beside, c.gap[1] + 0.25)),
+    Math.max(0, Math.min(low((c) => c.was.cut_out) - beside, low((c) => c.gap[0]) - 0.25)),
+    Math.min(project().length, Math.max(high((c) => c.was.cut_in) + beside, high((c) => c.gap[1]) + 0.25)),
   ];
 };
+// What is played of it.
+const span = (u, piece) => [
+  Math.max(piece.from, Math.min(...u.map((c) => edges(c).cut_out)) - likes().around),
+  Math.min(piece.to, Math.max(...u.map((c) => edges(c).cut_in)) + likes().around),
+];
 
-function load(c) {
-  const [from, to] = view(c);
+function load(u) {
+  const [from, to] = view(u);
+  const name = u.map((c) => c.id).join(" ");
   // While the settings change, a cut moves a little and what is loaded still covers it.
   const beside = likes().around;
-  for (const [key, piece] of pieces) {
-    if (!key.startsWith(`${c.id} `) || !piece.ready || piece.beside !== beside) continue;
-    if (piece.from <= Math.max(0, c.cut.cut_out - beside) && piece.to >= Math.min(project().length, c.cut.cut_in + beside))
-      return piece;
+  for (const piece of pieces.values()) {
+    if (piece.name !== name || !piece.ready || piece.beside !== beside) continue;
+    const [a, b] = [Math.min(...u.map((c) => c.cut.cut_out)), Math.max(...u.map((c) => c.cut.cut_in))];
+    if (piece.from <= Math.max(0, a - beside) && piece.to >= Math.min(project().length, b + beside)) return piece;
   }
-  const key = `${c.id} ${from} ${to}`;
+  const key = `${name}: ${from} ${to}`;
   if (!pieces.has(key)) {
-    const piece = { from, to, beside, ready: false, audio: {}, words: [], breaths: [] };
+    const piece = { name, from, to, beside, ready: false, audio: {}, words: [], breaths: [] };
     // Dragging can bring in a little more than is shown.
     piece.start = Math.max(0, from - 1);
     piece.loading = (async () => {
@@ -108,25 +185,38 @@ function take(piece, track, from, to) {
   return all.subarray(a, Math.max(a, Math.round((to - piece.start) * rate)));
 }
 
-// The track as it will sound, from `from` to `to` in the time of the cut episode.
-function edited(piece, cut, track, from, to) {
+// The track as it will sound with these cuts, between two moments of the recording. Each stretch
+// that stays fades over into the next.
+function edited(piece, made, track, from, to) {
   const rate = project().rate;
-  const half = cut.fade / 2;
-  const gone = cut.cut_in - cut.cut_out;
-  const out = new Float32Array(Math.max(1, Math.round((to - from) * rate)));
-  const before = take(piece, track, from, cut.cut_out + half);
-  const start = Math.max(0, Math.round((cut.cut_out - half - from) * rate));
-  const after = take(piece, track, from + start / rate + gone, to + gone);
-  const fade = Math.max(1, Math.round(cut.fade * rate));
-  for (let i = 0; i < out.length; i++) {
-    const q = Math.min(1, Math.max(0, (i - start + 0.5) / fade));
-    let sample = 0;
-    if (q < 1) sample += (before[i] || 0) * Math.cos((q * Math.PI) / 2);
-    if (i >= start) sample += (after[i - start] || 0) * Math.sin((q * Math.PI) / 2);
-    out[i] = sample;
+  const n = (seconds) => Math.round(seconds * rate);
+  const gone = made.reduce((t, c) => t + n(c.cut_in) - n(c.cut_out), 0);
+  const all = piece.audio[track] || empty;
+  const out = new Float32Array(Math.max(1, n(to) - n(from) - gone));
+  let start = n(from);
+  let fade = 0; // of the cut before this stretch
+  let shift = n(from); // where it goes, from where it was
+  for (const cut of [...made, null]) {
+    const next = cut ? n(cut.fade) : 0;
+    const end = cut ? n(cut.cut_out) - Math.floor(next / 2) + next : n(to);
+    for (let i = start; i < end; i++) {
+      let gain = 1;
+      if (i - start < fade) gain *= Math.sin((((i - start + 0.5) / fade) * Math.PI) / 2);
+      if (end - i <= next) gain *= Math.sin((((end - i - 0.5) / next) * Math.PI) / 2);
+      out[i - shift] += (all[i - n(piece.start)] || 0) * gain;
+    }
+    if (!cut) break;
+    start = n(cut.cut_in) - Math.floor(next / 2);
+    shift += n(cut.cut_in) - n(cut.cut_out);
+    fade = next;
   }
   return out;
 }
+
+// Where a moment of the recording is once cut, and what is heard at a moment after that.
+const cutTo = (made, t) =>
+  t - made.reduce((sum, c) => sum + Math.max(0, Math.min(t, c.cut_in) - c.cut_out), 0);
+const cutFrom = (made, t) => made.reduce((now, c) => (now > c.cut_out ? now + c.cut_in - c.cut_out : now), t);
 
 function stopSound() {
   turn++;
@@ -142,9 +232,9 @@ async function play(only) {
   if (!c || !root) return;
   stopSound();
   const mine = turn;
-  const piece = load(c);
+  const piece = load(unit());
   if (!piece.ready) await attempt(() => piece.loading);
-  if (mine !== turn || !piece.ready || cur()?.id !== c.id) return;
+  if (mine !== turn || !piece.ready || !cur() || load(unit()) !== piece) return;
   const rate = project().rate;
   context ??= new AudioContext({ sampleRate: rate });
   if (context.sampleRate !== rate) {
@@ -155,12 +245,10 @@ async function play(only) {
   const both = likes().play_before ? ["before", "after"] : ["after"];
   for (const which of only ? [only] : both) {
     if (mine !== turn) return;
-    const cut = drag?.cut || cur().cut;
-    const from = Math.max(piece.from, cut.cut_out - likes().around);
-    const gone = cut.cut_in - cut.cut_out;
-    const to = Math.min(piece.to, cut.cut_in + likes().around) - (which === "after" ? gone : 0);
+    const [from, to] = span(unit(), piece);
+    const now = made(from, to);
     const parts = tracks().map((t) =>
-      which === "after" ? edited(piece, cut, t.index, from, to) : take(piece, t.index, from, to),
+      which === "after" ? edited(piece, now, t.index, from, to) : take(piece, t.index, from, to),
     );
     const mix = context.createBuffer(1, Math.max(...parts.map((p) => p.length), 1), rate);
     const data = mix.getChannelData(0);
@@ -210,7 +298,7 @@ export const tuning = () => wanted !== null;
 
 export function tune(style) {
   stopSound();
-  taken ??= JSON.stringify([at, cur()?.cut]);
+  taken ??= JSON.stringify([at, unit()?.map((c) => c.cut)]);
   const waiting = wanted !== null;
   wanted = structuredClone(style);
   if (waiting) return;
@@ -235,7 +323,7 @@ export function tune(style) {
 // The slider was let go: the cut on screen is played if it changed, as after a drag.
 export const rest = () =>
   once(async () => {
-    const changed = taken !== JSON.stringify([at, cur()?.cut]);
+    const changed = taken !== JSON.stringify([at, unit()?.map((c) => c.cut)]);
     taken = null;
     if (root && changed && cur() && likes().play_after_drag) play("after");
   });
@@ -255,29 +343,42 @@ export function find(kind) {
 // ---- pictures
 
 function picture() {
-  const c = cur();
-  const piece = load(c);
-  const cut = drag?.cut || c.cut;
-  const gone = Math.min(c.gap[1], cut.cut_in) - Math.max(c.gap[0], cut.cut_out);
+  const now = unit();
+  const piece = load(now);
+  const [from, to] = [piece.from, piece.to];
+  const cuts = now.map((c) => ({ id: c.id, cut: edges(c), on: !out().has(c.id), now: c.id === at }));
+  const all = made(from, to);
+  const names = now.flatMap((c) => [c.who, ...c.also]);
+  const gaps = new Map(now.map((c) => [c.gap.join(" "), c.gap]));
+  // A cut moves nothing in the sound while it is only played, so that is worked out once.
+  const key = JSON.stringify([from, to, all]);
+  if (piece.cut?.key !== key) piece.cut = { key, sound: new Map() };
+  const { sound } = piece.cut;
   return {
-    from: piece.from,
-    to: piece.to,
+    from,
+    to,
     tracks: tracks(),
-    about: tracks()
-      .filter((t) => t.name === c.who || c.also.includes(t.name))
-      .map((t) => t.index),
+    about: tracks().filter((t) => names.includes(t.name)).map((t) => t.index),
     tape: likes().tape,
     room: matchMedia(FIT).matches ? $("stage").clientHeight - 6 : 0,
-    cut,
-    gap: c.gap,
-    left: c.gap[1] - c.gap[0] - Math.max(0, gone),
+    cuts,
+    made: all,
+    gaps: [...gaps.values()].map((gap) => ({ at: gap, left: cutTo(all, gap[1]) - cutTo(all, gap[0]) })),
+    after: (t) => cutTo(all, t),
     breaths: piece.breaths,
     take: (...a) => take(piece, ...a),
-    edited: (track, from, to) => edited(piece, cut, track, from, to),
+    edited(track) {
+      if (!piece.ready) return empty;
+      if (!sound.has(track)) sound.set(track, edited(piece, all, track, from, to));
+      return sound.get(track);
+    },
     playing: playing?.which,
     head: head(),
   };
 }
+
+// What is heard now, as a moment of the recording.
+const heard = (v) => (v.playing === "after" ? cutFrom(v.made, v.head) : v.head);
 
 let drawing = false;
 function draw() {
@@ -289,7 +390,7 @@ function draw() {
     const v = picture();
     drawBefore($("wave"), v);
     drawAfter($("res"), v);
-    editor.at(v.head ?? v.cut.cut_out);
+    editor.at(heard(v) ?? edges(cur()).cut_out);
     meters(v);
   });
 }
@@ -304,8 +405,7 @@ function meters(v) {
       .forEach((meter, i) => {
         let top = 0;
         if (v.playing === which) {
-          const gone = which === "after" && v.head > v.cut.cut_out ? v.cut.cut_in - v.cut.cut_out : 0;
-          const part = v.take(v.tracks[i].index, v.head + gone - 0.03, v.head + gone + 0.02);
+          const part = v.take(v.tracks[i].index, heard(v) - 0.03, heard(v) + 0.02);
           for (const s of part) top = Math.max(top, Math.abs(s));
         }
         meter.style.setProperty("--v", Math.min(1, Math.sqrt(top) * 1.15));
@@ -338,34 +438,87 @@ function heads() {
 
 const kind = (c) => (c.kind === "um" ? "um" : "pause");
 const who = (c) => [c.who, ...c.also].filter(Boolean).join(" and ");
-export const title = (c) => (c.kind === "um" ? `${who(c)}, um` : "Pause");
+const seconds = (c) => (c.gap[1] - c.gap[0]).toFixed(1);
+// The cut of an um also shortens the pause it is in, if that is a long one (Q1).
+const long = (c) => project().style.shorten_pauses && c.gap[1] - c.gap[0] > project().style.pauses.leave + 1;
+export const title = (c) =>
+  c.kind !== "um" ? `Pause of ${seconds(c)} s` : `${who(c)}, um${long(c) ? ` in a pause of ${seconds(c)} s` : ""}`;
 export const done = { accepted: "accepted", rejected: "rejected", auto: "accepted automatically", open: "not answered" };
 
-function said(c) {
+function said() {
   const box = $("said");
-  const piece = load(c);
+  const piece = load(unit());
   if (!piece.ready) {
     box.textContent = "...";
     return;
   }
   box.replaceChildren();
-  let last = null;
-  let marked = false;
-  const mark = () => {
-    if (marked) return;
-    marked = true;
-    const seconds = (c.gap[1] - c.gap[0]).toFixed(1);
-    box.append(el("mark", {}, `${seconds} s pause`), " ");
+  const mark = (c, text) => el("mark", { class: out().has(c.id) ? "out" : null }, text);
+  const ums = unit().filter((c) => c.kind === "um");
+  const pauses = unit().filter((c) => c.kind !== "um");
+  const pause = (before) => {
+    while (pauses.length && pauses[0].gap[1] < before) box.append(mark(pauses[0], `${seconds(pauses.shift())} s pause`), " ");
   };
+  let last = null;
   for (const [track, text, a, b] of piece.words) {
     const middle = (a + b) / 2;
-    const inside = middle > c.was.cut_out && middle < c.was.cut_in;
-    if (kind(c) === "pause" && middle > c.gap[1]) mark();
+    const um = ums.find((c) => middle > c.was.cut_out && middle < c.was.cut_in);
+    pause(middle);
     if (track !== last) box.append(el("b", {}, `${project().tracks[track].name}: `));
     last = track;
-    box.append(inside && kind(c) === "um" ? el("mark", {}, text) : text, " ");
+    box.append(um ? mark(um, text) : text, " ");
   }
-  if (kind(c) === "pause") mark();
+  pause(Infinity);
+}
+
+// The cuts that are heard together, each to be left out by itself.
+function several() {
+  const now = unit();
+  const row = $("several");
+  row.hidden = now.length < 2;
+  if (now.length < 2) return;
+  const before = row.contains(document.activeElement) && document.activeElement.name;
+  row.replaceChildren(
+    el("p", { class: "soft" }, "Heard together, so answered together. X leaves one out."),
+    ...now.map((c) =>
+      el(
+        "div",
+        { class: `one${c.id === at ? " now" : ""}` },
+        el("input", {
+          type: "checkbox",
+          name: `cut-${c.id}`,
+          checked: !out().has(c.id),
+          "aria-label": `Make this cut: ${title(c)}`,
+          onchange: () => turnOff(c.id),
+        }),
+        button(title(c), () => work(c.id), { class: "", "aria-pressed": String(c.id === at) }),
+      ),
+    ),
+  );
+  if (before) row.querySelector(`[name="${before}"]`)?.focus();
+}
+
+// Works on another cut of those on screen: its numbers, its marker and its score.
+function work(id) {
+  at = id;
+  render(false, true);
+}
+function other(by) {
+  const now = cur() && unit();
+  const to = now?.[now.findIndex((c) => c.id === at) + by];
+  if (to) work(to.id);
+}
+
+// Leaves a cut out, or puts it back, and plays what that comes to.
+function turnOff(id) {
+  if (!cur() || unit().length < 2) return;
+  const c = unit().find((c) => c.id === id);
+  const without = out();
+  if (without.has(id) && unit().some((o) => o.id !== id && !without.has(o.id) && touch(o.cut, c.cut)))
+    return say("It runs into the one beside it. Move an edge first."), several();
+  if (!without.delete(id)) without.add(id);
+  work(id);
+  if (likes().play_after_drag) play("after");
 }
 
 function judge(c) {
@@ -394,7 +547,7 @@ function judge(c) {
 }
 
 function numbers() {
-  const { cut_out, cut_in, fade } = drag?.cut || cur().cut;
+  const { cut_out, cut_in, fade } = edges(cur());
   for (const [id, value] of [
     ["nout", cut_out],
     ["nback", cut_in],
@@ -416,10 +569,12 @@ function here(work) {
   });
 }
 
+// Accepts what is on screen: the ones that are left out are rejected.
 const answer = (decision) =>
-  here(async (c) => {
+  here(async () => {
     stopSound();
-    if (await change("answer", { id: c.id, decision })) {
+    const all = unit().map((c) => ({ id: c.id, decision: out().has(c.id) ? "rejected" : decision }));
+    if (await change("answer", all)) {
       next();
       update(true);
     }
@@ -440,11 +595,11 @@ const mark = (text) =>
   });
 
 function go(by) {
-  const all = cuts().filter((c) => !walk || c.id === at || stateOf(c) === walk);
-  const i = at === null ? all.length : all.findIndex((c) => c.id === at);
-  const to = all[i + by];
+  const now = cur() && unit();
+  const all = units().filter((u) => !walk || u === now || u.some((c) => stateOf(c) === walk));
+  const to = all[(now ? all.indexOf(now) : all.length) + by];
   if (!to) return;
-  at = to.id;
+  at = first(to, walk ?? "open");
   update(true);
 }
 
@@ -460,13 +615,16 @@ async function like(name, value) {
 
 // ---- putting it on the page
 
-export function render(autoplay) {
+// `same` if it is still the same cuts, and what is played goes on.
+export function render(autoplay, same = false) {
   if (!root) return;
   // The last one may have gone with a longer part, or a new one may have come.
   if (!cur()) at = nearest();
   const c = cur();
-  stopSound();
-  lights();
+  if (!same) {
+    stopSound();
+    lights();
+  }
   const count = (d) => cuts().filter((x) => stateOf(x) === d).length;
   const auto = count("auto") ? `, ${count("auto")} automatically` : "";
   const tally = `${count("accepted")} accepted${auto}, ${count("rejected")} rejected, ${count("open")} to go`;
@@ -481,26 +639,29 @@ export function render(autoplay) {
     return;
   }
   spot = c.cut.cut_out;
-  const place = cuts().findIndex((x) => x.id === at) + 1;
-  editor.where(`Cut ${place} of ${cuts().length}: ${title(c)}`, tally);
-  editor.at(c.cut.cut_out);
+  const now = unit();
+  const places = now.map((u) => cuts().indexOf(u) + 1).sort((a, b) => a - b);
+  const last = places.length > 1 ? `s ${places[0]} ${places.length > 2 ? "to" : "and"} ${places.at(-1)}` : ` ${places[0]}`;
+  editor.where(`Cut${last} of ${cuts().length}: ${now.map(title).join(" and ")}`, tally);
+  if (!playing) editor.at(c.cut.cut_out);
   $("mark").setAttribute("aria-pressed", String(c.marker !== null));
   $("note").hidden = c.marker === null;
   if (document.activeElement !== $("note")) $("note").value = c.marker || "";
   numbers();
   judge(c);
-  said(c);
+  several();
+  said();
   heads();
   draw();
-  const piece = load(c);
+  const piece = load(now);
   if (!piece.ready)
     attempt(async () => {
       await piece.loading;
-      if (cur()?.id !== c.id || !root) return;
-      said(c);
+      if (!root || !cur() || load(unit()) !== piece) return;
+      said();
       draw();
     });
-  const soon = queue().find((x) => x.id !== c.id && x.cut.cut_out > c.cut.cut_out);
+  const soon = queue().find((u) => u !== now && starts(u) > starts(now));
   if (soon) load(soon);
   if (autoplay) play();
 }
@@ -508,7 +669,8 @@ export function render(autoplay) {
 // The first cut without an answer from where the person was, or null if there is none.
 function nearest() {
   const open = queue();
-  return (open.find((c) => c.cut.cut_out >= spot) || open[0])?.id ?? null;
+  const to = open.find((u) => u.at(-1).cut.cut_out >= spot) || open[0];
+  return to ? first(to) : null;
 }
 
 // Every cut has an answer, or there are none.
@@ -592,6 +754,7 @@ function build() {
         "aside",
         { id: "side", class: "panel" },
         el("p", { id: "said" }),
+        el("div", { id: "several", role: "group", "aria-label": "Cuts that are heard together" }),
         el("p", { id: "check" }),
         el("p", { id: "score" }),
         el(
@@ -676,11 +839,18 @@ function pull() {
     }
     const t = v.from + (px / w) * (v.to - v.from);
     const cut = { ...drag.cut };
+    // It stops at the cut beside it.
+    let [from, to] = [v.from, v.to];
+    for (const { id, cut: one, on } of v.cuts) {
+      if (id === drag.id || !on) continue;
+      if (one.cut_in < cut.cut_in) from = Math.max(from, one.cut_in + one.fade / 2 + 0.01);
+      else to = Math.min(to, one.cut_out - one.fade / 2 - 0.01);
+    }
     if (drag.part === "cut_out")
-      cut.cut_out = Math.max(v.from + cut.fade / 2, Math.min(t, cut.cut_in - 0.02));
+      cut.cut_out = Math.max(from + cut.fade / 2, Math.min(t, cut.cut_in - 0.02));
     if (drag.part === "cut_in")
-      cut.cut_in = Math.min(v.to - cut.fade / 2, Math.max(t, cut.cut_out + 0.02));
-    const longest = 2 * Math.min(cut.cut_out - v.from, v.to - cut.cut_in);
+      cut.cut_in = Math.min(to - cut.fade / 2, Math.max(t, cut.cut_out + 0.02));
+    const longest = 2 * Math.min(cut.cut_out - from, to - cut.cut_in);
     if (drag.part === "fade_out") cut.fade = 2 * (cut.cut_out - t);
     if (drag.part === "fade_in") cut.fade = 2 * (t - cut.cut_in);
     cut.fade = Math.max(0.01, Math.min(cut.fade, longest));
@@ -691,13 +861,14 @@ function pull() {
   });
   wave.addEventListener("pointerdown", (e) => {
     const [px, py] = place(e);
-    const part = grab(wave, picture(), px, py);
-    if (!part) return;
+    const on = grab(wave, picture(), px, py);
+    if (!on) return;
     e.preventDefault();
     wave.setPointerCapture(e.pointerId);
     stopSound();
     lights();
-    drag = { part, cut: { ...cur().cut }, moved: false };
+    if (on.id !== at) work(on.id);
+    drag = { id: on.id, part: on.part, cut: { ...cur().cut }, moved: false };
   });
   const drop = () => {
     if (!drag) return;
@@ -718,6 +889,9 @@ const KEYS = {
   r: () => answer("rejected"),
   m: () => mark(),
   " ": () => play(),
+  arrowup: () => other(-1),
+  arrowdown: () => other(1),
+  x: () => cur() && turnOff(at),
   arrowleft: () => go(-1),
   arrowright: () => go(1),
   t: () => like("tape", !likes().tape),

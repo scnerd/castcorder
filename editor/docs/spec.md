@@ -149,6 +149,9 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **P2** Cut-out, cut-in and fade length can always be dragged on the waveform. There is no adjust
   mode to enter.
 - **P3** The gap as recorded and as cut is measured out on the two waveforms. This can be turned off.
+- **P5** Cuts so close that one is heard while another is played are one unit: heard together, with
+  every other accepted cut near them made too, and answered together. Each can still be moved or
+  left out by itself, and accepting then takes the ones that are not left out.
 - **P4** The fast pass is one way of using the tool, not the only one.
 
 ## Waiting on a person

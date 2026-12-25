@@ -53,7 +53,7 @@ await run(async () => {
   ok("a panel that goes on below its edge fades out there");
 
   // With every cut answered, what is said then is not under the settings.
-  for (const { id } of (await project()).cuts) await ask("answer", { id, decision: "rejected" });
+  for (const { id } of (await project()).cuts) await ask("answer", [{ id, decision: "rejected" }]);
   await page.reload();
   await page.getByText("No cuts left to go through").waitFor();
   if (!(await page.locator("#tune").isVisible())) await page.click("#settings");
