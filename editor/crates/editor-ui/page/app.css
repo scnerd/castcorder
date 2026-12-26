@@ -1078,13 +1078,10 @@ label.tick {
   margin-right: 2px;
 }
 .ticked {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto 1fr;
   align-items: center;
   gap: 0 6px;
-}
-.ticked .tick {
-  flex: 0 1 auto;
 }
 .info {
   width: 18px;
@@ -1103,7 +1100,7 @@ label.tick {
   display: none;
 }
 .hint {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   font-size: 14px;
 }
 #menu {
@@ -1285,8 +1282,12 @@ label.tick {
     gap: 6px;
     padding: 8px 12px;
   }
-  #side input {
-    min-height: 30px;
+  #side input,
+  #side .b {
+    min-height: 27px;
+  }
+  #nums {
+    row-gap: 4px;
   }
   #several .soft {
     display: none;

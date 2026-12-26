@@ -171,7 +171,7 @@ export function panel({ place, pick, through, walking, fold, strict }) {
       { class: "row" },
       unfold,
       el("div", { class: "row", role: "group", "aria-label": "Go through" }, ...legend),
-      el("label", { class: "row strict" }, "Suggested line: at most", wrong, "wrong"),
+      el("label", { class: "row strict", title: "How many wrong cuts the suggested line may let through" }, "Allow", wrong, "wrong"),
     ),
     crossing,
     plotted,

@@ -42,7 +42,7 @@ await run(async () => {
   await until(async () => (await project()).cuts.filter((c) => c.auto).length === above, "the ums above it");
   await page.getByText(`${above} of ${ums.length} auto-accepted`).waitFor();
   await shot("line-set");
-  await page.getByLabel("Suggested line: at most").selectOption("0.01");
+  await page.getByLabel("Allow").selectOption("0.01");
   await until(async () => (await project()).auto.um.trusted === null, "nothing to be suggested any more");
   await until(async () => (await plot.getByText(/Suggested: /).count()) === 0, "the page to follow");
   assert.equal((await project()).cuts.filter((c) => c.auto).length, above, "the line stays where it is");

@@ -575,7 +575,7 @@ function together() {
   const now = c.quiet ? "quiet" : isApart(c) ? "apart" : "alike";
   for (const way of ["alike", "apart", "quiet"]) $(way).setAttribute("aria-pressed", String(way === now));
   $("quiet").hidden = !c.who;
-  $("quiet").firstChild.textContent = `Silence only ${who(c)} `;
+  $("quiet").firstChild.textContent = `Silence ${who(c)} `;
   $("way").hidden = tracks().length < 2;
   $("fit").hidden = now !== "apart";
   const others = Object.entries(c.own).filter(([, own]) => Math.abs(own.by) >= 0.005);
@@ -857,9 +857,9 @@ function build() {
         el(
           "div",
           { id: "way", role: "group", "aria-label": "How the speakers are cut" },
-          key("alike", "Locked", "", () => way("alike")),
+          key("alike", "Speakers locked", "", () => way("alike")),
           key("apart", "Unlocked", "U", () => way("apart")),
-          key("quiet", "Silence only", "Q", () => way("quiet")),
+          key("quiet", "Silence", "Q", () => way("quiet"), { title: "Silences only this speaker, and takes out no time" }),
           key("fit", "Fit to quiet", "F", fit),
           el("p", { id: "how", "aria-live": "polite" }),
         ),

@@ -144,7 +144,7 @@ export function layout(main, view) {
   let y = top;
   const rows = tracks.map((track) => {
     // Lower than this there is nothing left to see, so then the lanes scroll after all.
-    const h = Math.max(tall(track) ? 28 : 20, Math.floor(high(main, track) * Math.min(size, 2.4)));
+    const h = Math.max(tall(track) ? 26 : 18, Math.floor(high(main, track) * Math.min(size, 2.4)));
     const row = { y, h, head: h < 46 ? LOW : HEAD, track };
     y += row.h + 6;
     return row;
