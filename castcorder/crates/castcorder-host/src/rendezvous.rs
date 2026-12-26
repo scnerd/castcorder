@@ -37,6 +37,7 @@ use castcorder_link::wire::{
 use castcorder_link::{CallLink, CallSecret, HostKey};
 use castcorder_transport::TurnServer;
 use tracing::{debug, info, warn};
+use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket};
 
 use crate::call::Command;
@@ -360,13 +361,23 @@ struct Link {
     sock: TcpStream,
 }
 
+/// How the host names itself in the handshake. Cloudflare's Browser Integrity
+/// Check may turn away a request that names no client, on a `workers.dev`
+/// hostname and by default on any other.
+const USER_AGENT: &str = concat!("Castcorder/", env!("CARGO_PKG_VERSION"));
+
 /// The WebSocket handshake for `url` over `link`, then reads in
 /// [`READ_SLICE`]s.
 fn upgrade(url: &str, link: Link) -> Result<WebSocket<Box<dyn Stream>>, String> {
     link.sock
         .set_read_timeout(Some(HANDSHAKE_READ))
         .map_err(|e| e.to_string())?;
-    let (ws, _) = tungstenite::client(url, link.stream).map_err(|e| e.to_string())?;
+    let mut req = url.into_client_request().map_err(|e| e.to_string())?;
+    req.headers_mut().insert(
+        tungstenite::http::header::USER_AGENT,
+        tungstenite::http::HeaderValue::from_static(USER_AGENT),
+    );
+    let (ws, _) = tungstenite::client(req, link.stream).map_err(|e| e.to_string())?;
     link.sock
         .set_read_timeout(Some(READ_SLICE))
         .map_err(|e| e.to_string())?;
@@ -1179,7 +1190,17 @@ mod tests {
         thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
             thread::sleep(Duration::from_millis(400));
-            let _ws = tungstenite::accept(tcp).unwrap();
+            // The host names itself: Cloudflare may turn away a request
+            // that does not (cast-lxt.5).
+            #[allow(clippy::result_large_err)] // tungstenite's callback type
+            let _ws = tungstenite::accept_hdr(
+                tcp,
+                |req: &tungstenite::handshake::server::Request, resp| {
+                    assert_eq!(req.headers()["user-agent"], USER_AGENT);
+                    Ok(resp)
+                },
+            )
+            .unwrap();
             thread::sleep(Duration::from_millis(500));
         });
         let tcp = TcpStream::connect(addr).unwrap();

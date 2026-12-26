@@ -2663,7 +2663,7 @@ impl<C: Clock + Clone> Call<C> {
                     // The first one in opens the room's current call (or
                     // the call it rejoins).
                     Ok(Admission::Enter) => self
-                        .enter_named(&device, alias, at_host || owner, call.as_deref())
+                        .enter_named(&device, alias, seat, call.as_deref())
                         .and_then(|()| {
                             host.accept(&crate::http::stream_name(&name), &offer_sdp)
                                 .map_err(|e| e.to_string())

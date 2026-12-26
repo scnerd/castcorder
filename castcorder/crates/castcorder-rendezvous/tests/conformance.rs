@@ -140,6 +140,8 @@ struct Worker {
     port: u16,
     inspector: u16,
     state: PathBuf,
+    /// The address this one passes its connections on to (`FORWARD_TO`).
+    forward_to: Option<SocketAddr>,
     child: Option<Child>,
 }
 
@@ -165,6 +167,10 @@ impl Worker {
     }
 
     fn start(name: &str) -> Self {
+        Self::start_with(name, None)
+    }
+
+    fn start_with(name: &str, forward_to: Option<SocketAddr>) -> Self {
         let state = std::env::temp_dir().join(format!(
             "castcorder-conformance-{}-{name}",
             std::process::id()
@@ -175,6 +181,7 @@ impl Worker {
             port: free_port(),
             inspector: free_port(),
             state,
+            forward_to,
             child: None,
         };
         w.spawn();
@@ -195,6 +202,12 @@ impl Worker {
             .arg("--persist-to")
             .arg(&self.state)
             .args(["--var", "STUN_URLS:", "--var", "RELAY:none"])
+            .args(["--var", "FORWARD_KEY:conformance"])
+            .args(
+                self.forward_to
+                    .iter()
+                    .flat_map(|a| ["--var".to_string(), format!("FORWARD_TO:http://{a}")]),
+            )
             .current_dir(Self::dir())
             .env("WRANGLER_SEND_METRICS", "false")
             .env("NO_COLOR", "1")
@@ -248,6 +261,37 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.stop();
         std::fs::remove_dir_all(&self.state).ok();
+    }
+}
+
+/// Two Workers as the project's two addresses (cast-lxt.5): clients connect
+/// to `front`, which passes every connection on to `back`. A restart is of
+/// `back`, where the mailboxes are.
+#[cfg(unix)]
+struct Forwarded {
+    front: Worker,
+    back: Worker,
+}
+
+#[cfg(unix)]
+impl Forwarded {
+    fn start(name: &str) -> Self {
+        let back = Worker::start(&format!("{name}-back"));
+        let front = Worker::start_with(&format!("{name}-front"), Some(back.addr()));
+        Self { front, back }
+    }
+}
+
+#[cfg(unix)]
+impl Backend for Forwarded {
+    fn name(&self) -> &'static str {
+        "forwarded"
+    }
+    fn addr(&self) -> SocketAddr {
+        self.front.addr()
+    }
+    fn restart(&mut self) {
+        self.back.restart();
     }
 }
 
@@ -394,9 +438,18 @@ fn expect(ok: bool, what: impl Into<String>) -> Result<(), String> {
 
 /// Host `n` registered, and a guest offering to it whose offer arrived.
 fn host_and_guest(addr: SocketAddr, n: u8) -> Result<(Client, Client, u64), String> {
-    let mut host = Client::mailbox(addr, n);
+    host_and_guest_at(addr, addr, n)
+}
+
+/// As [`host_and_guest`], each at its own address of the rendezvous.
+fn host_and_guest_at(
+    host_at: SocketAddr,
+    guest_at: SocketAddr,
+    n: u8,
+) -> Result<(Client, Client, u64), String> {
+    let mut host = Client::mailbox(host_at, n);
     host.register(n)?;
-    let mut guest = Client::open(addr, &format!("host={}", id(n)));
+    let mut guest = Client::open(guest_at, &format!("host={}", id(n)));
     guest.hello()?;
     guest.offer(n, "c2VhbGVk");
     match host.msg(Duration::from_secs(10))? {
@@ -645,15 +698,42 @@ fn the_self_hosted_rendezvous_keeps_the_protocol() {
     run(|_| Box::new(Native::start()));
 }
 
+/// Whether the Worker can run here; if it cannot and the run was asked for,
+/// fails.
 #[cfg(unix)]
-#[test]
-fn the_worker_keeps_the_protocol() {
+fn worker_available() -> bool {
     if let Err(why) = Worker::available() {
         assert!(
             std::env::var_os("CASTCORDER_CONFORMANCE_WORKER").is_none(),
             "the Worker conformance run was asked for: {why}"
         );
         eprintln!("SKIP the Worker conformance run: {why}");
+        return false;
+    }
+    true
+}
+
+/// A client at the address that passes connections on cannot tell, and it
+/// meets the clients of the other address: a host registered at one is
+/// reached by a guest at the other, both ways round.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_passes_connections_on_keeps_the_protocol() {
+    if !worker_available() {
+        return;
+    }
+    run(|name| Box::new(Forwarded::start(name)));
+    let f = Forwarded::start("across");
+    let (old, new) = (f.front.addr(), f.back.addr());
+    for (n, host_at, guest_at) in [(21, old, new), (22, new, old)] {
+        host_and_guest_at(host_at, guest_at, n).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_worker_keeps_the_protocol() {
+    if !worker_available() {
         return;
     }
     run(|name| Box::new(Worker::start(name)));

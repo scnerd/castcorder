@@ -82,7 +82,8 @@
 //
 // 13. (chromium, firefox) The home's You card and linking a browser profile to a
 //    person over the LAN; "Link a device" and "Rooms you joined" show a visible
-//    result: see homeLinkChecks() in lib/homelink.mjs.
+//    result: see homeLinkChecks() in lib/homelink.mjs. What the rooms joined
+//    elsewhere offer on the home: joinedHomeChecks() in lib/joinedhome.mjs.
 //
 // 14. (chromium) Guests on phones, with device emulation: the lobby's phone
 //    notice and layout, and the microphone paused by the system mid-take:
@@ -116,6 +117,7 @@ import { hostRestartChecks } from './lib/hostrestart.mjs';
 import { joinFailChecks, cameraHangChecks, ownPageBridgeChecks } from './lib/joinfail.mjs';
 import { lateCameraChecks } from './lib/latecamera.mjs';
 import { leaveTakeChecks } from './lib/leavetake.mjs';
+import { goodbyeChecks } from './lib/goodbye.mjs';
 import { missingChecks } from './lib/missing.mjs';
 import { hostOffChecks } from './lib/hostoff.mjs';
 import { newCallChecks } from './lib/newcall.mjs';
@@ -137,6 +139,7 @@ import { handoffChecks } from './lib/handoff.mjs';
 import { flacCopyChecks } from './lib/flaccopy.mjs';
 import { devicesChecks } from './lib/devices.mjs';
 import { homeLinkChecks } from './lib/homelink.mjs';
+import { joinedHomeChecks } from './lib/joinedhome.mjs';
 import { inCallChecks } from './lib/incall.mjs';
 import { openGuest } from './lib/guest.mjs';
 import { phoneLeaveChecks } from './lib/phone.mjs';
@@ -223,7 +226,7 @@ let passed = false;
 try {
   // CASTCORDER_E2E_ONLY=<section>[,<section>...] runs only those: main (guests A and B) or later
   // sections (security, identity, cap, names, takeinfo, rooms, restart, rejoin,
-  // devices, homelink, incall, joinfail, lobby, transcript, chat, layout, keepwav, mobile), each on its own host (for iterating).
+  // devices, homelink, joinedhome, incall, joinfail, lobby, transcript, chat, layout, keepwav, mobile, goodbye), each on its own host (for iterating).
   const ONLY = (process.env.CASTCORDER_E2E_ONLY || '').split(',').filter((s) => s.length > 0);
   const want = (s) => ONLY.length === 0 || ONLY.includes(s);
   // A section's browsers close when it ends, so a call it left open stops
@@ -419,6 +422,7 @@ try {
   if (FULL && want('joinfail')) await section(joinFailChecks, cameraHangChecks, ownPageBridgeChecks);
   if (FULL && want('latecamera')) await section(lateCameraChecks);
   if (FULL && want('leavetake')) await section(leaveTakeChecks);
+  if (FULL && want('goodbye')) await section(goodbyeChecks);
   if (FULL && want('missing')) await section(missingChecks);
   if (FULL && want('hostoff')) await section(hostOffChecks);
   if (FULL && want('newcall')) await section(newCallChecks);
@@ -433,6 +437,7 @@ try {
   // Every mode: in fallback the backups take the AudioWorklet path too.
   if (want('devices')) await section(devicesChecks);
   if (MODE !== 'fallback' && want('homelink')) await section(homeLinkChecks);
+  if (MODE === 'chromium' && want('joinedhome')) await section(joinedHomeChecks);
   if (MODE !== 'fallback' && want('incall')) await section(inCallChecks);
   if (MODE === 'chromium' && want('mobile')) await section(mobileChecks);
   passed = checks.every((c) => c.ok);

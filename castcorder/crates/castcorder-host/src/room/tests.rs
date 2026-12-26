@@ -1068,6 +1068,17 @@ fn a_trusted_person_s_devices_count_in_status_queries() {
         room.membership_as("dev-bob-phone", None, false, Some(&bob)),
         member(true, true)
     );
+    // Made a producer on one device only: the others of that person count
+    // too, as they do once joined (cast-fpxw).
+    room.set_person_producer(&bob_id, false).unwrap();
+    let rec = room.saved.devices.get_mut("dev-bob").unwrap();
+    rec.producer = true;
+    rec.person = Some(bob_id.clone());
+    assert_eq!(room.person_of_device("dev-bob"), Some(bob_id.as_str()));
+    assert_eq!(
+        room.membership_as("dev-bob-phone", None, false, Some(&bob)),
+        member(true, true)
+    );
     let h = host_page(&mut room);
     room.apply(
         h,

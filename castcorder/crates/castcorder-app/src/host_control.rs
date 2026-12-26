@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use castcorder_host::appupdate::{AppUpdate, AutoUpdates, BetaTrack, UpdateChecks};
 use castcorder_host::library::{self, Moved, Relocate};
+use castcorder_host::loginitem::StartAtLogin;
 use castcorder_host::{Config, LiveStatus, NativeInput, NativeState, Running};
 
 /// The file in the app's data folder that says where the library was moved
@@ -232,6 +233,21 @@ impl HostControl {
         }
     }
 
+    /// Let Settings turn start at login on and off, as the tray menu does:
+    /// `on` asks the operating system, `set` changes it there.
+    pub fn allow_start_at_login(
+        &self,
+        on: impl Fn() -> bool + Send + Sync + 'static,
+        set: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        if let Ok(mut c) = self.config.lock() {
+            c.start_at_login = Some(StartAtLogin {
+                on: Arc::new(on),
+                set: Arc::new(set),
+            });
+        }
+    }
+
     /// What the host is doing, for an automatic update
     /// ([`crate::autoupdate::blocker`]); the app adds its windows.
     pub fn activity(&self) -> crate::autoupdate::Activity {
@@ -424,14 +440,18 @@ impl HostControl {
             .lock()
             .ok()
             .and_then(|r| r.as_ref()?.call_window_link());
-        link.map(|(origin, fragment)| autolink_script(&origin, &fragment))
+        link.map(|(origins, fragment)| autolink_script(&origins, &fragment))
             .unwrap_or_default()
     }
 
-    /// The origin of the project's pages on the rendezvous: the call window
+    /// The origins of the project's pages on the rendezvous: the call window
     /// may reach this install's contacts only from there (cast-40e.10).
-    pub fn project_origin(&self) -> Option<String> {
-        self.running.lock().ok()?.as_ref()?.project_origin()
+    /// Empty without a rendezvous.
+    pub fn project_origins(&self) -> Vec<String> {
+        let running = self.running.lock().ok();
+        running
+            .and_then(|r| r.as_ref().map(|r| r.project_origins()))
+            .unwrap_or_default()
     }
 
     /// A contact code for `person` alone, accepted at once when they use it
@@ -500,7 +520,7 @@ impl HostControl {
         };
         let mut own = vec![r.producer_url()];
         own.extend(r.lan_links().iter().cloned());
-        page_allowed(url, r.project_origin().as_deref(), &own)
+        page_allowed(url, &r.project_origins(), &own)
     }
 
     /// Finish the host's open files and stop it; nothing happens if it is not
@@ -690,10 +710,10 @@ mod tests {
     }
 }
 
-/// The call window's script for `origin` and the code's `fragment`: it sets
-/// `window.__castcorderAutoLink` only on a page of that origin, so another
+/// The call window's script for `origins` and the code's `fragment`: it sets
+/// `window.__castcorderAutoLink` only on a page of those origins, so another
 /// host's LAN page loaded in the window never sees the code.
-pub fn autolink_script(origin: &str, fragment: &str) -> String {
+pub fn autolink_script(origins: &[String], fragment: &str) -> String {
     // A JS string literal; anything but plain URL characters escaped.
     let q = |s: &str| {
         let body: String = s
@@ -708,23 +728,25 @@ pub fn autolink_script(origin: &str, fragment: &str) -> String {
             .collect();
         format!("\"{body}\"")
     };
+    let origins: Vec<String> = origins.iter().map(|o| q(o)).collect();
     format!(
-        "if (window.location.origin === {}) {{ window.__castcorderAutoLink = {}; }}",
-        q(origin),
+        "if ([{}].includes(window.location.origin)) {{ window.__castcorderAutoLink = {}; }}",
+        origins.join(", "),
         q(fragment)
     )
 }
 
 /// Whether a page may use the call window's bridge to this install
 /// (cast-40e.10): only the call window (`label` "call") showing the
-/// project's own pages (`origin`, [`HostControl::project_origin`]). Tauri
-/// grants the commands to that window and origin alone; this checks again.
-pub fn bridge_allows(label: &str, page_url: &str, origin: Option<&str>) -> bool {
-    let Some(origin) = origin else { return false };
+/// project's own pages (`origins`, [`HostControl::project_origins`]). Tauri
+/// grants the commands to that window and those origins alone; this checks again.
+pub fn bridge_allows(label: &str, page_url: &str, origins: &[String]) -> bool {
     label == "call"
-        && page_url
-            .strip_prefix(origin)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+        && origins.iter().any(|origin| {
+            page_url
+                .strip_prefix(origin.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+        })
 }
 
 #[cfg(test)]
@@ -733,30 +755,34 @@ mod bridge_tests {
 
     #[test]
     fn only_the_call_window_on_the_project_s_pages_may_use_the_bridge() {
-        let o = Some("https://cast.example");
+        let o = &[
+            "https://cast.example".to_string(),
+            "https://old.example".to_string(),
+        ][..];
+        assert!(bridge_allows("call", "https://old.example/v/1/#x.y", o));
         assert!(bridge_allows("call", "https://cast.example/#room.x", o));
         assert!(bridge_allows("call", "https://cast.example", o));
         assert!(!bridge_allows("main", "https://cast.example/", o));
         assert!(!bridge_allows("call", "https://cast.example.evil/", o));
         assert!(!bridge_allows("call", "https://cast.example:8443/", o));
         assert!(!bridge_allows("call", "http://cast.example/", o));
-        assert!(!bridge_allows("call", "https://cast.example/", None));
+        assert!(!bridge_allows("call", "https://cast.example/", &[]));
     }
 }
 
 /// Whether the app's windows may show `url`: only the host itself (the
 /// origins in `own`: loopback and its LAN addresses) or the configured
-/// rendezvous (`rendezvous`, the origin of its project pages). Anything else
+/// rendezvous (`rendezvous`, the origins of its project pages). Anything else
 /// (a deep link or an invite naming another site, a link in a page) is not
 /// loaded.
-pub fn page_allowed(url: &str, rendezvous: Option<&str>, own: &[String]) -> bool {
+pub fn page_allowed(url: &str, rendezvous: &[String], own: &[String]) -> bool {
     let Some(origin) = page_origin(url) else {
         return false;
     };
     rendezvous
-        .into_iter()
-        .chain(own.iter().map(String::as_str))
-        .filter_map(page_origin)
+        .iter()
+        .chain(own)
+        .filter_map(|o| page_origin(o))
         .any(|o| o == origin)
 }
 
@@ -785,9 +811,13 @@ mod page_tests {
             "http://127.0.0.1:27801".to_string(),
             "https://192.168.1.5:27800".to_string(),
         ];
-        let rv = Some("https://cast.example");
+        let rv = &[
+            "https://cast.example".to_string(),
+            "https://old.example".to_string(),
+        ][..];
         for ok in [
             "https://cast.example/v/0.1.0/#abc.def",
+            "https://old.example/v/0.1.0/#abc.def",
             "https://cast.example",
             "https://CAST.example/v/1/",
             "http://127.0.0.1:27801/",
@@ -813,8 +843,8 @@ mod page_tests {
             assert!(!page_allowed(bad, rv, &own), "{bad}");
         }
         // No rendezvous configured: the host itself only.
-        assert!(!page_allowed("https://cast.example/", None, &own));
-        assert!(page_allowed("http://127.0.0.1:27801/", None, &own));
+        assert!(!page_allowed("https://cast.example/", &[], &own));
+        assert!(page_allowed("http://127.0.0.1:27801/", &[], &own));
     }
 }
 
@@ -822,11 +852,14 @@ mod page_tests {
 mod autolink_tests {
     #[test]
     fn the_script_names_the_origin_and_the_code() {
-        let s = super::autolink_script("https://cast.example", "link.h.s");
+        let s = super::autolink_script(
+            &["https://cast.example".into(), "https://old.example".into()],
+            "link.h.s",
+        );
         assert_eq!(
             s,
-            r#"if (window.location.origin === "https://cast.example") { window.__castcorderAutoLink = "link.h.s"; }"#
+            r#"if (["https://cast.example", "https://old.example"].includes(window.location.origin)) { window.__castcorderAutoLink = "link.h.s"; }"#
         );
-        assert!(super::autolink_script("x\"y", "a</b").contains(r#""x\u0022y""#));
+        assert!(super::autolink_script(&["x\"y".into()], "a</b").contains(r#""x\u0022y""#));
     }
 }

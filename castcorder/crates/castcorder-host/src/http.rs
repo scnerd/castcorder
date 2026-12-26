@@ -118,8 +118,12 @@ pub struct App {
     pub relocate: Option<crate::library::Relocate>,
     /// The embedding app's update (cast-b3k).
     pub update: Option<crate::appupdate::AppUpdate>,
+    /// The embedding app's start at login (Settings, App).
+    pub start_at_login: Option<crate::loginitem::StartAtLogin>,
     /// The host's default for keeping WAVs after a verified FLAC (cast-yztg).
     pub keep_wav: crate::wavpolicy::KeepWav,
+    /// Asks the hosts of the rooms joined elsewhere (`/joined-rooms/status`).
+    pub joined: Arc<crate::joined::Asks>,
 }
 
 /// `GET /person`: the person as the home shows it (never the key).
@@ -143,6 +147,8 @@ fn settings_json(app: &App) -> String {
         "library": std::path::absolute(&app.library).unwrap_or_else(|_| app.library.clone()).display().to_string(),
         "library_movable": app.relocate.is_some(),
         "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "start_at_login": app.start_at_login.as_ref().map(|s| (s.on)()),
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
         "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
         "auto_updates": app.update.as_ref().and_then(|u| u.auto.as_ref()).map(|a| (a.on)()),
@@ -247,6 +253,9 @@ struct ContactRequest {
     appear_offline: bool,
     #[serde(default)]
     room: Option<String>,
+    /// `/contacts/invite`: the host `room` is on, when joined elsewhere.
+    #[serde(default)]
+    host: Option<String>,
     #[serde(default)]
     id: Option<u64>,
 }
@@ -324,6 +333,11 @@ fn contact_post(app: &App, path: &str, r: ContactRequest) -> Response {
         "/contacts/presence" => done(app.contacts.set_appear_offline(r.appear_offline)),
         "/contacts/invite" => done(person().and_then(|p| {
             let room = r.room.clone().ok_or("no room")?;
+            // A room joined on another host.
+            if let Some(host) = &r.host {
+                let invite = app.joined.invite(&app.library, host, &room)?;
+                return app.contacts.invite(&p, invite, crate::wall_ms());
+            }
             let in_call = ask(app, |reply| Command::InCall {
                 room: room.clone(),
                 reply,
@@ -1167,11 +1181,15 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 None => gone(),
             }
         }
-        ("GET", "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms")
+        (
+            "GET",
+            "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms"
+            | "/joined-rooms/status",
+        )
         | (
             "POST",
             "/settings/library" | "/settings/update" | "/settings/update-check" | "/settings/beta"
-            | "/settings/auto-updates" | "/settings/storage",
+            | "/settings/auto-updates" | "/settings/start-at-login" | "/settings/storage",
         )
         | (
             "POST",
@@ -1262,6 +1280,24 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 },
             }
         }
+        // Start the app at login, as the tray menu's item does.
+        ("POST", "/settings/start-at-login") => {
+            #[derive(serde::Deserialize)]
+            struct Login {
+                on: bool,
+            }
+            let on = match serde_json::from_slice::<Login>(&req.body) {
+                Ok(l) => l.on,
+                Err(e) => return text(400, format!("bad json: {e}")),
+            };
+            match &app.start_at_login {
+                None => text(409, "this host has no app to start at login".to_string()),
+                Some(s) => match (s.set)(on) {
+                    Ok(()) => json(200, serde_json::json!({ "start_at_login": on }).to_string()),
+                    Err(e) => text(409, e),
+                },
+            }
+        }
         ("POST", "/settings/library") => {
             #[derive(serde::Deserialize)]
             struct Move {
@@ -1287,6 +1323,11 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             }
         }
         ("GET", "/joined-rooms") => json(200, crate::joined::read(&app.library)),
+        ("GET", "/joined-rooms/status") => json(
+            200,
+            serde_json::to_string(&app.joined.ask(&app.library, &app.contacts))
+                .unwrap_or_default(),
+        ),
         (
             "POST",
             "/person" | "/person/code" | "/person/decide" | "/person/join" | "/person/revoke"
@@ -1692,7 +1733,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1776,7 +1819,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = lan.local_addr().unwrap();
@@ -1857,7 +1902,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1956,7 +2003,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = local.local_addr().unwrap();
@@ -2014,7 +2063,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = local.local_addr().unwrap();
@@ -2049,7 +2100,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2094,7 +2147,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2191,7 +2246,9 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();

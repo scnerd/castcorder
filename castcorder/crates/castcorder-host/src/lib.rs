@@ -25,6 +25,7 @@ pub mod joined;
 pub mod lan;
 pub mod library;
 mod local;
+pub mod loginitem;
 #[cfg(feature = "native-capture")]
 mod native;
 mod participant;
@@ -125,6 +126,9 @@ pub struct Config {
     /// The embedding app's update, for the home (cast-b3k); `None`: the home
     /// never offers one.
     pub update: Option<appupdate::AppUpdate>,
+    /// The embedding app's start at login, for Settings; `None`: Settings
+    /// does not offer it.
+    pub start_at_login: Option<loginitem::StartAtLogin>,
     /// The embedding app's delivery service (cast-5vyz): what its call
     /// window recorded for other hosts goes to them from here; `None`: no
     /// service (a host alone owes no one).
@@ -164,6 +168,7 @@ impl Config {
             log: false,
             relocate: None,
             update: None,
+            start_at_login: None,
             delivery: None,
         }
     }
@@ -174,6 +179,34 @@ impl Config {
 /// The one place to change it (a different account subdomain, or the
 /// project's own domain); see deploy/README.md.
 pub const PROJECT_RENDEZVOUS: &str = "https://castcorder.jexmax.workers.dev";
+
+/// Every address the project's rendezvous has: its `workers.dev` hostname and
+/// its own domain. An install registered at one of them also opens links on
+/// the others. Links already sent keep their address, installs on different
+/// versions make links with different ones, and a page's undelivered
+/// recordings are in storage that only its own origin can read. So an address
+/// is never removed from here while links or recordings on it may remain.
+pub const PROJECT_ORIGINS: [&str; 2] = [
+    "https://castcorder.jexmax.workers.dev",
+    "https://castcorder-rendezvous.diecastmediagroup.com",
+];
+
+/// The origins of the pages on the rendezvous at `base`: its own, first, and
+/// the project's others when it is one of [`PROJECT_ORIGINS`]. A self-hosted
+/// rendezvous has only its own.
+fn page_origins(base: &str) -> Vec<String> {
+    let own = origin_of(base);
+    let others: Vec<String> = if PROJECT_ORIGINS.contains(&own.as_str()) {
+        PROJECT_ORIGINS
+            .iter()
+            .filter(|o| **o != own)
+            .map(ToString::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    std::iter::once(own).chain(others).collect()
+}
 
 /// The rendezvous the `castcorder-host` binary and the desktop app register
 /// with when no `--rendezvous` is given: [`PROJECT_RENDEZVOUS`] in builds with
@@ -477,20 +510,25 @@ impl Running {
         ))
     }
 
-    /// The origin (`scheme://host[:port]`) of the project's pages on the
-    /// rendezvous, if the host uses one: the only pages the app's call window
-    /// lets reach this install (cast-40e.10).
-    pub fn project_origin(&self) -> Option<String> {
-        self.call_links.base.as_ref().map(|b| origin_of(&b.base))
+    /// The origins (`scheme://host[:port]`) of the project's pages on the
+    /// rendezvous, its own first, or none if the host uses no rendezvous: the
+    /// only pages the app's call window lets reach this install (cast-40e.10).
+    /// The project's rendezvous has several ([`PROJECT_ORIGINS`]).
+    pub fn project_origins(&self) -> Vec<String> {
+        self.call_links
+            .base
+            .as_ref()
+            .map(|b| page_origins(&b.base))
+            .unwrap_or_default()
     }
 
     /// The link the app hands its own call window so it links itself to
-    /// this person (cast-40e.7): the origin of the project's pages on the
+    /// this person (cast-40e.7): the origins of the project's pages on the
     /// rendezvous and the code's fragment (`link.<host-id>.<secret>`), whose
     /// code is approved in advance ([`person::Persons::new_auto_code`]).
     /// None until the rendezvous is registered: the call window asks through
     /// its mailbox, so only the project's own pages may be given it.
-    pub fn call_window_link(&self) -> Option<(String, String)> {
+    pub fn call_window_link(&self) -> Option<(Vec<String>, String)> {
         let b = self.call_links.base.as_ref()?;
         if !self
             .call_links
@@ -500,7 +538,7 @@ impl Running {
             return None;
         }
         match self.call_window_code() {
-            Ok(fragment) => Some((origin_of(&b.base), fragment)),
+            Ok(fragment) => Some((page_origins(&b.base), fragment)),
             Err(e) => {
                 tracing::warn!(error = %e, "no link code for the call window");
                 None
@@ -1332,7 +1370,12 @@ pub fn start(
         contact_links: contact_links.clone(),
         relocate: args.relocate.clone(),
         update: args.update.clone(),
+        start_at_login: args.start_at_login.clone(),
         keep_wav,
+        joined: Arc::new(joined::Asks::new(
+            args.rendezvous.clone(),
+            args.delivery.clone(),
+        )),
     });
     threads.push(http::serve(
         https,
@@ -1490,6 +1533,25 @@ fn origin_of(url: &str) -> String {
 
 #[cfg(test)]
 mod origin_tests {
+    use super::{PROJECT_ORIGINS, PROJECT_RENDEZVOUS, page_origins};
+
+    /// A host at either of the project's addresses opens links on both; a
+    /// self-hosted rendezvous never lets the project's pages in.
+    #[test]
+    fn the_project_s_addresses_stand_for_each_other() {
+        assert!(PROJECT_ORIGINS.contains(&PROJECT_RENDEZVOUS));
+        for base in PROJECT_ORIGINS {
+            let got = page_origins(&format!("{base}/"));
+            assert_eq!(got[0], base, "its own first");
+            assert_eq!(got.len(), PROJECT_ORIGINS.len());
+            assert!(PROJECT_ORIGINS.iter().all(|o| got.iter().any(|g| g == o)));
+        }
+        assert_eq!(
+            page_origins("https://rv.example.org/"),
+            ["https://rv.example.org"]
+        );
+    }
+
     #[test]
     fn origin_of_a_url() {
         assert_eq!(

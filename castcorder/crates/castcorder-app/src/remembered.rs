@@ -22,6 +22,9 @@ pub const LINKS: &str = "call-links";
 /// Remember `link` (a `castcorder://` link) as the last one opened, and as
 /// its host's latest.
 pub fn remember(dir: &Path, link: &str) -> io::Result<()> {
+    // A call it names is for this time only: reopened, it would start (or
+    // continue) that call again.
+    let link = &deeplink::without_call(link);
     let https =
         deeplink::call_link(link).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     std::fs::create_dir_all(dir)?;
@@ -119,6 +122,10 @@ mod tests {
                 .unwrap()
                 .starts_with("https://rv.example.org/v/1.2.3/#")
         );
+        // The call a link names is not remembered with it.
+        remember(&dir, &link.replace("/#", "/?call=new#")).unwrap();
+        assert_eq!(recall(&dir), deeplink::call_link(&link).ok());
+        assert_eq!(links(&dir), vec![recall(&dir).unwrap()]);
         // Not a call link: refused, the last one stays.
         assert!(remember(&dir, "castcorder://rv.example.org/").is_err());
         assert_eq!(recall(&dir), deeplink::call_link(&link).ok());

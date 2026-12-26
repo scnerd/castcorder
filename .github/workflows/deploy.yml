@@ -12,7 +12,8 @@ name: Deploy
 # CF_TURN_API_TOKEN become the Worker's secrets of the same names, and with
 # CF_ANALYTICS_TOKEN (relay metering, cast-lxt.10) so do it and CF_ACCOUNT_ID.
 # Until CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID exist the deploy job
-# skips with a notice, so main stays green.
+# skips with a notice, so main stays green. DIECAST_CLOUDFLARE_API_TOKEN does the same
+# for the deployment at castcorder-rendezvous.diecastmediagroup.com (cast-lxt.5).
 on:
   push:
     branches: [main]
@@ -122,9 +123,84 @@ jobs:
             castcorder/worker/build
             castcorder/worker/assets
 
+  # The mailboxes, in the DieCast Media Group account that holds the
+  # diecastmediagroup.com zone. Skips until its token exists.
+  diecast:
+    name: deploy (diecastmediagroup.com)
+    needs: build
+    # Never from a pull request; the environment's branch rule also limits it to main.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.url }}
+    outputs:
+      url: ${{ steps.deploy.outputs.url }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.DIECAST_CLOUDFLARE_API_TOKEN }}
+      # Not secret.
+      CLOUDFLARE_ACCOUNT_ID: cb0178f495f772eb612bdcacb084124f
+    steps:
+      # `secrets` cannot appear in `if:`, so a step reads them from the environment.
+      - name: Check for the Cloudflare token
+        id: gate
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice::Not deploying to diecastmediagroup.com: the production environment has no DIECAST_CLOUDFLARE_API_TOKEN yet (see deploy/README.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out repository
+        if: steps.gate.outputs.ready == 'true'
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Node
+        if: steps.gate.outputs.ready == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install wrangler (pinned by the lockfile)
+        if: steps.gate.outputs.ready == 'true'
+        working-directory: castcorder/worker
+        run: npm ci --no-audit --no-fund
+
+      - name: Download the Worker and its assets
+        if: steps.gate.outputs.ready == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: worker
+          path: castcorder/worker
+
+      - name: Deploy
+        id: deploy
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          DOMAIN: castcorder-rendezvous.diecastmediagroup.com
+          CF_TURN_KEY_ID: ${{ secrets.CF_TURN_KEY_ID }}
+          CF_TURN_API_TOKEN: ${{ secrets.CF_TURN_API_TOKEN }}
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          RELAY_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash deploy/deploy-worker.sh
+
+      - name: Smoke check the live Worker
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          VERSIONS: ${{ needs.build.outputs.versions }}
+        run: |
+          read -ra versions <<< "$VERSIONS"
+          node deploy/smoke.mjs "$URL" "${versions[@]}"
+
+  # The old workers.dev address. Once the job above has deployed, this one still serves
+  # its pages (undelivered recordings are in storage only that address can read) and
+  # passes every rendezvous connection on, so both addresses reach the same mailboxes.
   deploy:
     name: deploy
-    needs: build
+    needs: [build, diecast]
     # Never from a pull request; the environment's branch rule also limits it to main.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -169,50 +245,16 @@ jobs:
           name: worker
           path: castcorder/worker
 
-      # The TURN secrets go up with the new version (--secrets-file), written to a private
-      # temporary file by jq and never echoed. Without them the Worker deploys with
-      # RELAY=none: calls still connect directly, only the relay is missing.
       - name: Deploy
         id: deploy
         if: steps.gate.outputs.ready == 'true'
-        working-directory: castcorder/worker
         env:
+          FORWARD_TO: ${{ needs.diecast.outputs.url }}
           CF_TURN_KEY_ID: ${{ secrets.CF_TURN_KEY_ID }}
           CF_TURN_API_TOKEN: ${{ secrets.CF_TURN_API_TOKEN }}
           CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
-        run: |
-          args=(deploy --message "${GITHUB_SHA::12} (run $GITHUB_RUN_ID)")
-          if [ -n "$CF_TURN_KEY_ID" ] && [ -n "$CF_TURN_API_TOKEN" ]; then
-            secrets="$RUNNER_TEMP/worker-secrets.json"
-            (umask 077 && jq -n --arg id "$CF_TURN_KEY_ID" --arg token "$CF_TURN_API_TOKEN" \
-              --arg analytics "$CF_ANALYTICS_TOKEN" --arg account "$CLOUDFLARE_ACCOUNT_ID" \
-              '{CF_TURN_KEY_ID: $id, CF_TURN_API_TOKEN: $token}
-               + (if $analytics != "" then {CF_ANALYTICS_TOKEN: $analytics, CF_ACCOUNT_ID: $account} else {} end)' \
-              > "$secrets")
-            if [ -z "$CF_ANALYTICS_TOKEN" ]; then
-              echo "::warning::No CF_ANALYTICS_TOKEN in the production environment: relay use is not metered per host key (run task deploy:infra)."
-            fi
-            args+=(--secrets-file "$secrets")
-          else
-            echo "::warning::No CF_TURN_KEY_ID/CF_TURN_API_TOKEN in the production environment: deploying with RELAY=none (no relay for calls that need one)."
-            args+=(--var RELAY:none)
-          fi
-          set +e
-          node node_modules/wrangler/bin/wrangler.js "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/deploy.log"
-          status=${PIPESTATUS[0]}
-          set -e
-          rm -f "$RUNNER_TEMP/worker-secrets.json"
-          if [ "$status" -ne 0 ]; then exit "$status"; fi
-          url=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' "$RUNNER_TEMP/deploy.log" | head -n 1)
-          if [ -z "$url" ]; then
-            echo "::error::wrangler printed no workers.dev URL (is the account's workers.dev subdomain registered?)"
-            exit 1
-          fi
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          expected=$(grep -oE 'PROJECT_RENDEZVOUS: &str = "[^"]+"' ../crates/castcorder-host/src/lib.rs | cut -d'"' -f2)
-          if [ "$url" != "$expected" ]; then
-            echo "::warning::Deployed at $url but the apps' default rendezvous is $expected: update PROJECT_RENDEZVOUS in castcorder/crates/castcorder-host/src/lib.rs (deploy/README.md)."
-          fi
+          RELAY_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash deploy/deploy-worker.sh
 
       - name: Smoke check the live Worker
         if: steps.gate.outputs.ready == 'true'
@@ -222,3 +264,12 @@ jobs:
         run: |
           read -ra versions <<< "$VERSIONS"
           node deploy/smoke.mjs "$URL" "${versions[@]}"
+
+      # The limit on every host's relay use lets everyone through when its analytics query
+      # fails, so a query that stopped working would show nowhere else.
+      - name: Check the relay usage query
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          RELAY_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node deploy/relay-usage.mjs

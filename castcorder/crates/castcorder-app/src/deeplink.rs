@@ -32,7 +32,9 @@ impl std::error::Error for DeepLinkError {}
 
 /// The https call link a `castcorder://` link stands for. The fragment must
 /// be a valid call link; `%23` stands for `#` (some launchers encode it), and
-/// trailing slashes a launcher appends after the fragment are dropped.
+/// trailing slashes a launcher appends after the fragment are dropped. It may
+/// name a call to rejoin, or `new` for a fresh one (`?call=`, from the home's
+/// "Rooms you joined"), and nothing else.
 pub fn call_link(url: &str) -> Result<String, DeepLinkError> {
     let url = url.trim();
     let (scheme, rest) = url.split_once("://").ok_or(DeepLinkError::Scheme)?;
@@ -55,6 +57,11 @@ pub fn call_link(url: &str) -> Result<String, DeepLinkError> {
         Some(i) => before.split_at(i),
         None => (before, "/"),
     };
+    let (path, call) = match path.split_once("?call=") {
+        Some((path, call)) if is_call(call) => (path, format!("?call={call}")),
+        Some(_) => return Err(DeepLinkError::Host),
+        None => (path, String::new()),
+    };
     let host_ok = !authority.is_empty()
         && authority
             .chars()
@@ -69,10 +76,29 @@ pub fn call_link(url: &str) -> Result<String, DeepLinkError> {
         return Err(DeepLinkError::Host);
     }
     Ok(format!(
-        "https://{}{path}#{}",
+        "https://{}{path}{call}#{}",
         authority.to_ascii_lowercase(),
         link.fragment()
     ))
+}
+
+/// Whether `call` can be a call's id (a date, `-2`...) or `new`.
+fn is_call(call: &str) -> bool {
+    call == castcorder_link::wire::NEW_CALL
+        || ((1..=16).contains(&call.len()) && call.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+}
+
+/// `link` without the call it names: what is remembered of a room is the
+/// room.
+pub fn without_call(link: &str) -> String {
+    let Some((before, rest)) = link.split_once("?call=") else {
+        return link.to_string();
+    };
+    let fragment = rest
+        .find('#')
+        .or_else(|| rest.to_ascii_lowercase().find("%23"))
+        .map_or("", |at| &rest[at..]);
+    format!("{before}{fragment}")
 }
 
 /// The link that opens "Rooms you joined" (docs/design.md "Rejoining"): the
@@ -128,6 +154,33 @@ mod tests {
             .url("https://localhost:8443", "0.0.0");
         let deep = https.replacen("https://", "castcorder://", 1);
         assert_eq!(call_link(&deep), Ok(https));
+    }
+
+    #[test]
+    fn a_link_may_name_a_call_or_a_fresh_one_and_nothing_else() {
+        let f = fragment();
+        let link = |q: &str| format!("castcorder://rv.example.org/v/1/{q}#{f}");
+        for q in ["?call=new", "?call=2026-12-26", "?call=2026-12-26-2"] {
+            assert_eq!(
+                call_link(&link(q)),
+                Ok(format!("https://rv.example.org/v/1/{q}#{f}"))
+            );
+            assert_eq!(without_call(&link(q)), link(""), "{q}");
+            assert_eq!(
+                without_call(&link(q).replace('#', "%23")),
+                link("").replace('#', "%23")
+            );
+        }
+        assert_eq!(without_call(&link("")), link(""));
+        for q in [
+            "?call=",
+            "?call=newer",
+            "?call=new&x=1",
+            "?call=../x",
+            "?x=1&call=new",
+        ] {
+            assert_eq!(call_link(&link(q)), Err(DeepLinkError::Host), "{q}");
+        }
     }
 
     #[test]

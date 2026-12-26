@@ -198,6 +198,9 @@ struct InviteIn {
 struct InviteOut {
     person: String,
     room: String,
+    /// The host it is on, for a room joined elsewhere.
+    #[serde(default)]
+    host: Option<String>,
     delivered: bool,
 }
 
@@ -532,6 +535,68 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
             }
         })
     };
+    // How the joined rooms are now, asked of their hosts: each ask goes to
+    // every host, so only while this page is looked at.
+    let joined_said = RwSignal::new(Vec::<JoinedNow>::new());
+    let asking_joined = StoredValue::new(false);
+    let ask_joined = move || {
+        let looked_at = window()
+            .document()
+            .is_some_and(|d| string(&d, "visibilityState") == "visible");
+        if asking_joined.get_value()
+            || !looked_at
+            || place.get_untracked() != Place::Rooms
+            || joined.with_untracked(|l| l.is_empty())
+        {
+            return;
+        }
+        asking_joined.set_value(true);
+        spawn_local(async move {
+            if let Ok(t) = home_request("GET", "/joined-rooms/status", None).await
+                && let Ok(v) = serde_json::from_str::<Vec<JoinedNow>>(&t)
+                && joined_said.get_untracked() != v
+            {
+                joined_said.set(v);
+            }
+            asking_joined.set_value(false);
+        })
+    };
+    // At once when the list changes (this app just joined or left one) and
+    // when the Rooms page is shown again.
+    Effect::new(move |_| {
+        joined.track();
+        place.track();
+        ask_joined();
+    });
+    let joined_timer = every(SHARED_EVERY_MS, ask_joined);
+    let joined_now = move || {
+        let said = joined_said.get();
+        joined
+            .get()
+            .into_iter()
+            .map(|r| {
+                let now = said
+                    .iter()
+                    .find(|s| s.host == r.host && s.room == r.room)
+                    .cloned()
+                    .unwrap_or_default();
+                (r, now)
+            })
+            .collect::<Vec<_>>()
+    };
+    // Not a second card for a room listed under "Rooms you joined".
+    let shared_new = move || {
+        let there = joined_now();
+        let listed = |link: &Option<String>| {
+            there.iter().any(|(r, now)| {
+                let link_now = now.status.as_ref().and_then(|s| s.link.as_ref());
+                !r.removed && link.as_ref() == Some(link_now.unwrap_or(&r.url))
+            })
+        };
+        let mut cards = shared.get();
+        cards.retain(|c| !listed(&c.room.link));
+        cards
+    };
     // The first ask once /contacts has answered, then every 20 s.
     let first_ask = window().set_timeout_with_callback_and_timeout_and_arguments_0(
         &wasm_bindgen::closure::Closure::once_into_js(ask_shared).into(),
@@ -562,7 +627,10 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
         })
     };
     on_cleanup(move || {
-        for t in [timer, shared_timer, update_timer].into_iter().flatten() {
+        for t in [timer, shared_timer, joined_timer, update_timer]
+            .into_iter()
+            .flatten()
+        {
             window().clear_interval_with_handle(t);
         }
         if let Ok(t) = first_ask {
@@ -715,7 +783,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                     {nav(Place::Settings, "nav-settings", "Settings", "sliders")}
                     <Show when=move || place.get() == Place::Settings>
                         <div class="home-subnav" aria-label="Settings sections">
-                            {[("person", "You and your devices"), ("settings-appearance", "Appearance"),
+                            {[("person", "You and your devices"), ("settings-appearance", "Appearance"), ("settings-app", "App"),
                               ("settings-storage", "Recordings folder"), ("settings-updates", "Updates"), ("settings-connection", "Connection")]
                                 .into_iter().map(|(id, label)| view! {
                                     <button class="home-subnav-item" data-section=id on:click=move |_| {
@@ -799,12 +867,12 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                             }
                         </For>
                     </ul>
-                    <section id="shared-rooms" class="home-place" hidden=move || place.get() != Place::Rooms || shared.with(|s| s.is_empty())>
+                    <section id="shared-rooms" class="home-place" hidden=move || place.get() != Place::Rooms || shared_new().is_empty()>
                         <div class="home-head">
                             <h2>"Shared with you"</h2>
                         </div>
                         <ul class="list">
-                            <For each=move || shared.get() key=|c| format!("{c:?}") let:c>
+                            <For each=shared_new key=|c| format!("{c:?}") let:c>
                                 {
                                     let shown = c.room.title.clone().unwrap_or_else(|| c.room.room.clone());
                                     let link = c.room.link.clone().unwrap_or_default();
@@ -901,8 +969,8 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                             }>"Rooms you joined"</a></span>
                         </div>
                         <ul id="joined-cards" class="list">
-                            <For each=move || joined.get() key=|r| format!("{r:?}") let:r>
-                                {joined_card(r)}
+                            <For each=joined_now key=|r| format!("{r:?}") let:r>
+                                {joined_card(r.0, r.1, invites, open, copied, copy, act)}
                             </For>
                         </ul>
                         </Show>
@@ -920,35 +988,232 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
     }
 }
 
-/// A room the app joined on another host: what this app last saw of it, with a
-/// way to open it in the call window (where its live status and Rejoin are).
-fn joined_card(r: super::rejoin::Room) -> impl IntoView {
-    let line = if r.removed {
-        "Removed from this room".to_string()
+/// What a joined room's host says of it now (`GET /joined-rooms/status`,
+/// castcorder-host `joined`).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+struct JoinedNow {
+    host: String,
+    room: String,
+    /// `online`, `offline`, `link_changed` or `unknown`; empty until asked.
+    state: String,
+    /// The room as this person sees it there, if the host knows them.
+    #[serde(default)]
+    status: Option<castcorder_link::wire::RoomStatus>,
+}
+
+/// The app's link to a joined room, naming the call to rejoin or `new`.
+fn call_link_to(link: &str, call: &str) -> String {
+    app_link(&link.replacen("/#", &format!("/?call={call}#"), 1))
+}
+
+/// A room the app joined on another host, as a card like this host's own
+/// rooms: Join and Copy link for everyone, and what a producer there may do
+/// from here. What its host says of it (`now`) decides; until it answers, or
+/// while it is offline, the card shows what this app last saw.
+fn joined_card(
+    r: super::rejoin::Room,
+    now: JoinedNow,
+    invites: RwSignal<Invites>,
+    open: Opened,
+    copied: RwSignal<String>,
+    copy: impl Fn(String, String) + Copy + Send + Sync + 'static,
+    act: impl Fn(&'static str, serde_json::Value, &'static str) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let status = now.status.unwrap_or_default();
+    let removed = r.removed || status.removed;
+    let link_changed = now.state == "link_changed";
+    let live = status.live && !removed;
+    // A trusted person is given the room's new link when it was replaced.
+    let link = status.link.clone().unwrap_or_else(|| r.url.clone());
+    let link = (!removed && !link_changed && link.contains("/#")).then_some(link);
+    let line = if removed {
+        "A producer removed you from this room.".to_string()
+    } else if link_changed {
+        "This room's link has changed. Ask its host for the new link.".to_string()
+    } else if live {
+        crate::endcall::live_now(&status.in_call)
+    } else if r.last_ms > 0 {
+        format!("You were last in it {}", when(r.last_ms))
     } else {
-        let calls = r.calls.len();
-        format!(
-            "{} - last in it {}",
-            match calls {
-                0 => "No calls".to_string(),
-                1 => "1 call".to_string(),
-                n => format!("{n} calls"),
-            },
-            if r.last_ms > 0 {
-                when(r.last_ms)
-            } else {
-                "(unknown)".into()
-            }
-        )
+        String::new()
     };
-    let open = (!r.removed && r.url.starts_with("https://") && r.url.contains("/#"))
-        .then(|| app_link(&r.url));
+    let chip = if removed {
+        Some(("chip warn", "Removed"))
+    } else if link_changed {
+        Some(("chip warn", "Link changed"))
+    } else if live {
+        Some(("chip ok", "Live"))
+    } else if now.state == "offline" {
+        Some(("chip", "Host offline"))
+    } else if status.busy {
+        Some(("chip", "Host busy in another room"))
+    } else {
+        None
+    };
+    // The key its open panels are kept under; own rooms use their name alone.
+    let key = format!("{}/{}", r.host, r.room);
+    let mut calls: Vec<_> = r.calls.iter().filter(|c| !c.archived).cloned().collect();
+    calls.reverse();
+    let current = status.current.clone();
+    let next = (link.is_some() && now.state == "online" && !status.room.is_empty()).then(|| {
+        let name = current.as_deref().map(|id| {
+            call_name(
+                r.calls.iter().find(|c| c.id == id).map(|c| c.started_ms),
+                id,
+            )
+        });
+        crate::dates::next_call(live, name.as_deref())
+    });
+    let producer = status.producer && link.is_some();
+    let menu = NodeRef::<leptos::html::Details>::new();
+    let close_menu = move || {
+        if let Some(d) = menu.get_untracked() {
+            d.set_open(false);
+        }
+    };
+    let (k1, k2, k3, k4) = (key.clone(), key.clone(), key.clone(), key.clone());
+    let fresh = link
+        .as_deref()
+        .filter(|_| producer && status.fresh)
+        .map(|l| call_link_to(l, castcorder_link::wire::NEW_CALL));
+    let actions = link.clone().map(|link| {
+        view! {
+            <span class="room-actions">
+                <a class="btn primary join-joined" href=app_link(&link)>"Join"</a>
+                {copy_button(key.clone(), link, copied, copy)}
+                {producer.then(|| view! {
+                    <details class="room-menu" data-popup node_ref=menu>
+                        <summary class="btn icon" title="More for this room" aria-label="More for this room">"..."</summary>
+                        <div class="room-menu-items">
+                            {fresh.map(|href| view! {
+                                <a class="menu-item new-call" href=href title="Opens the room; the call starts when you join"
+                                    on:click=move |_| close_menu()>"Start a fresh call"</a>
+                            })}
+                            <button class="menu-item invite-toggle" on:click=move |_| {
+                                close_menu();
+                                flip(open.invite, &k1, !open.invite.with_untracked(|s| s.contains(&k1)));
+                            }>"Invite to a call now..."</button>
+                        </div>
+                    </details>
+                })}
+            </span>
+        }
+    });
+    let count = calls.len();
+    let rows = calls
+        .into_iter()
+        .map(|c| {
+            let is_current = current.as_deref() == Some(c.id.as_str());
+            let go_on = link
+                .as_deref()
+                .filter(|_| producer && !live && !status.busy && !is_current)
+                .map(|l| call_link_to(l, &c.id));
+            view! {
+                <li class="call-row" data-call=c.id.clone() class:next=is_current>
+                    <span class="call-when">{call_name(Some(c.started_ms), &c.id)}</span>
+                    <span class="small call-takes">{takes(c.takes)}</span>
+                    <span class="small muted call-id">{c.id.clone()}</span>
+                    {(is_current && live).then(|| view! { <span class="chip ok">"Live"</span> })}
+                    {(is_current && !live).then(|| view! { <span class="chip">"Next join"</span> })}
+                    <span class="call-actions">
+                        {go_on.map(|href| view! {
+                            <a class="btn tiny continue-call" href=href title="Opens the room; the call goes on when you join">"Continue this call"</a>
+                        })}
+                    </span>
+                </li>
+            }
+        })
+        .collect_view();
     view! {
-        <li class="room-card joined-card" data-joined-room=r.room.clone()>
-            <div class="room-title"><strong>{r.shown().to_string()}</strong></div>
-            <div class="small muted">{line}</div>
-            {open.map(|href| view! { <a class="button" href=href>"Open in the call window"</a> })}
+        <li class="room-card joined-card" data-joined-room=r.room.clone() data-state=now.state class:live=live>
+            <div class="room-head">
+                <div class="room-title">
+                    <h2>{r.shown().to_string()}</h2>
+                    {chip.map(|(class, words)| view! { <span class=class>{words}</span> })}
+                </div>
+                <span class="small muted room-line">{line}</span>
+                {actions}
+            </div>
+            {next.map(|n| view! { <span class="small muted next-call">{n}</span> })}
+            {producer.then(|| view! {
+                <div class="room-people room-invite" hidden=move || !open.invite.with(|s| s.contains(&k2))>
+                    {invite_list(r.room.clone(), Some(r.host.clone()), invites, act)}
+                </div>
+            })}
+            {(count != 0).then(|| view! {
+                <details class="past-calls" prop:open=move || open.past.with(|s| s.contains(&k3))
+                    on:toggle=move |ev| flip(open.past, &k4, event_target::<web_sys::HtmlDetailsElement>(&ev).open())>
+                    <summary class="small">{format!("Calls you were in ({count})")}</summary>
+                    <ul class="list calls">{rows}</ul>
+                </details>
+            })}
         </li>
+    }
+}
+
+/// Copies a room's call link; `key` tells which card's button says "Copied".
+fn copy_button(
+    key: String,
+    link: String,
+    copied: RwSignal<String>,
+    copy: impl Fn(String, String) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let shown = key.clone();
+    view! {
+        <button class="btn icon copy-room-link" title="Copy the call link" on:click=move |_| copy(key.clone(), link.clone())>
+            <Icon name="link" small=true/>
+            {move || {
+                let c = copied.get();
+                if c == shown {
+                    view! { <span class="copy-state">"Copied"</span> }.into_any()
+                } else if c.strip_prefix('!') == Some(shown.as_str()) {
+                    view! { <span class="copy-state bad">"Could not copy"</span> }.into_any()
+                } else {
+                    view! { <span class="sr-only">"Copy link"</span> }.into_any()
+                }
+            }}
+        </button>
+    }
+}
+
+/// The contacts to invite to `room`'s call: a room of this host, or one the
+/// app joined on `host`.
+fn invite_list(
+    room: String,
+    host: Option<String>,
+    invites: RwSignal<Invites>,
+    act: impl Fn(&'static str, serde_json::Value, &'static str) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <span class="small muted">"Invite contacts to this room's call. Someone offline gets it when back online."</span>
+        <ul class="list invite-list">
+            <For each=move || invites.get().contacts key=|c| c.id.clone() let:c>
+                {
+                    let (person, room, host) = (c.id.clone(), room.clone(), host.clone());
+                    let body = serde_json::json!({ "person": person.clone(), "room": room.clone(), "host": host.clone() });
+                    let state = move || {
+                        let v = invites.get();
+                        let online = v.contacts.iter().find(|x| x.id == person).is_some_and(|x| !x.online.is_empty());
+                        match v.invited.iter().find(|o| o.person == person && o.room == room && o.host == host) {
+                            Some(o) if o.delivered => "Invited".to_string(),
+                            Some(_) => "Gets it when back online".to_string(),
+                            None if online => "Online".to_string(),
+                            None => "Offline".to_string(),
+                        }
+                    };
+                    view! {
+                        <li class="call-row invite-contact" data-person=c.id.clone()>
+                            <span class="contact-name">{c.label()}</span>
+                            <span class="small muted invite-state">{state}</span>
+                            <span class="call-actions">
+                                <button class="btn tiny send-invite" on:click=move |_| act("/contacts/invite", body.clone(), "Invite sent.")>"Invite"</button>
+                            </span>
+                        </li>
+                    }
+                }
+            </For>
+        </ul>
+        <Show when=move || invites.get().contacts.is_empty()><span class="small muted">"No contacts yet: add one under Contacts."</span></Show>
     }
 }
 
@@ -1020,13 +1285,7 @@ fn room_card(
     };
     let room_archived = r.archived;
     let link = room_link(&r, &data.get_untracked().lan);
-    let (n1, n2, n3, n4, l1) = (
-        name.clone(),
-        name.clone(),
-        name.clone(),
-        name.clone(),
-        link.clone(),
-    );
+    let (n2, n3, n4) = (name.clone(), name.clone(), name.clone());
     let current = r.current.clone();
     let live = r.live;
     let line = room_line(&r);
@@ -1057,7 +1316,7 @@ fn room_card(
     let ask_link = link.clone();
     let archived_shown = move || open.archived.with(|s| s.contains(&nm.get_value()));
     let (p1, p2, p3, p4) = (name.clone(), name.clone(), name.clone(), name.clone());
-    let (i1, i2, i3) = (name.clone(), name.clone(), name.clone());
+    let (i1, i2) = (name.clone(), name.clone());
     let inviting = move || open.invite.with(|s| s.contains(&i1));
     let (r1, r2, r3) = (name.clone(), name.clone(), name.clone());
     let live_take = r.recording.as_ref().map(|t| t.take);
@@ -1160,19 +1419,7 @@ fn room_card(
                             on:click=move |_| act("/take/stop", serde_json::json!({}), "Take stopped.")>{format!("Stop take {}", t.take)}</button>
                     })}
                     <a class="btn primary join-room" href=format!("/?room={}", name)>"Join"</a>
-                    <button class="btn icon copy-room-link" title="Copy the call link" on:click=move |_| copy(n1.clone(), l1.clone())>
-                        <Icon name="link" small=true/>
-                        {let n = name.clone(); move || {
-                            let c = copied.get();
-                            if c == n {
-                                view! { <span class="copy-state">"Copied"</span> }.into_any()
-                            } else if c.strip_prefix('!') == Some(n.as_str()) {
-                                view! { <span class="copy-state bad">"Could not copy"</span> }.into_any()
-                            } else {
-                                view! { <span class="sr-only">"Copy link"</span> }.into_any()
-                            }
-                        }}
-                    </button>
+                    {copy_button(name.clone(), link.clone(), copied, copy)}
                     <details class="room-menu" data-popup node_ref=menu>
                         <summary class="btn icon" title="More for this room" aria-label="More for this room">"..."</summary>
                         <div class="room-menu-items">
@@ -1236,35 +1483,7 @@ fn room_card(
                 </span>
             </div>
             <div class="room-people room-invite" hidden=move || !inviting()>
-                <span class="small muted">"Invite contacts to this room's call. Someone offline gets it when back online."</span>
-                <ul class="list invite-list">
-                    <For each=move || invites.get().contacts key=|c| c.id.clone() let:c>
-                        {
-                            let (person, room) = (c.id.clone(), i3.clone());
-                            let (pa, ra) = (person.clone(), room.clone());
-                            let state = move || {
-                                let v = invites.get();
-                                let online = v.contacts.iter().find(|x| x.id == person).is_some_and(|x| !x.online.is_empty());
-                                match v.invited.iter().find(|o| o.person == person && o.room == room) {
-                                    Some(o) if o.delivered => "Invited".to_string(),
-                                    Some(_) => "Gets it when back online".to_string(),
-                                    None if online => "Online".to_string(),
-                                    None => "Offline".to_string(),
-                                }
-                            };
-                            view! {
-                                <li class="call-row invite-contact" data-person=c.id.clone()>
-                                    <span class="contact-name">{c.label()}</span>
-                                    <span class="small muted invite-state">{state}</span>
-                                    <span class="call-actions">
-                                        <button class="btn tiny send-invite" on:click=move |_| act("/contacts/invite", serde_json::json!({ "person": pa.clone(), "room": ra.clone() }), "Invite sent.")>"Invite"</button>
-                                    </span>
-                                </li>
-                            }
-                        }
-                    </For>
-                </ul>
-                <Show when=move || invites.get().contacts.is_empty()><span class="small muted">"No contacts yet: add one under Contacts."</span></Show>
+                {invite_list(name.clone(), None, invites, act)}
             </div>
             <div class="room-people" hidden=move || !people()>
                 <div class="linkbar">

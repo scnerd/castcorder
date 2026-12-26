@@ -72,7 +72,9 @@ export async function videoRecChecks(A, B) {
   await waitFor(async () => A.isChecked('#record-video'), 'producer turned video recording on', 10000);
   const roomJson = join(LIBRARY, 'browser-test', 'room.json');
   if (existsSync(roomJson)) {
-    check(JSON.parse(readFileSync(roomJson, 'utf8')).record_video === true, 'the setting is saved with the call (room.json)');
+    // The box is checked at the click, before the host has the change.
+    await waitFor(() => JSON.parse(readFileSync(roomJson, 'utf8')).record_video === true, 'the setting reaches room.json', 10000);
+    check(true, 'the setting is saved with the call (room.json)');
   }
   if (chromium) {
     // B stands in for a browser whose MediaRecorder has no WebM VP9/VP8.

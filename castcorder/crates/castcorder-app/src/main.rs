@@ -3,9 +3,10 @@
 //! the window, where the person at the host joins the call explicitly.
 //! Closing the window hides it to the tray; the host keeps serving the call
 //! until Quit in the tray menu, which finishes the open files and stops it.
-//! "Start at login" in the tray menu is off until turned on there. The tray
-//! lists every room with its own "Copy call link"; replacing a link is in the
-//! room's menu on the home, which asks first (cast-7jv).
+//! "Start at login" is off until turned on in the tray menu or Settings
+//! ([`login`]). The tray lists every room with its own "Copy call link";
+//! replacing a link is in the room's menu on the home, which asks first
+//! (cast-7jv).
 //! `castcorder://` links (at startup, or handed over by a second launch) open
 //! the https call link in a call window. Closing that window leaves the call
 //! and hides it, so its page goes on delivering the recordings over a
@@ -25,6 +26,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+mod login;
 mod updates;
 
 use castcorder_app::AppArgs;
@@ -41,7 +43,7 @@ use tauri::webview::PageLoadEvent;
 use tauri::{
     AppHandle, Manager, RunEvent, State, Webview, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
-use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_deep_link::DeepLinkExt;
 
@@ -321,6 +323,14 @@ fn setup(app: &AppHandle, args: &AppArgs) {
             Err(e) => tracing::warn!(error = %e, "recordings folder not moved"),
         });
     }
+    // Settings turns start at login on and off, as the tray menu does; never
+    // in a smoke run, since it is per-user OS state.
+    if !args.smoke {
+        let (a, b) = (app.clone(), app.clone());
+        shell
+            .host
+            .allow_start_at_login(move || login::on(&a), move |on| login::set(&b, on));
+    }
     // The home offers a downloaded update (cast-b3k).
     if updates::configured(app) {
         let (a, b) = (app.clone(), app.clone());
@@ -438,8 +448,8 @@ fn data_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
 fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Castcorder", true, None::<&str>)?;
     // Never read or written in a smoke run: it is per-user OS state.
-    let at_login = !smoke && app.autolaunch().is_enabled().unwrap_or(false);
-    let login = CheckMenuItem::with_id(
+    let at_login = !smoke && login::on(app);
+    let login_item = CheckMenuItem::with_id(
         app,
         "login",
         "Start at login",
@@ -469,7 +479,7 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
             &folder,
             &rooms_menu,
             &report,
-            &login,
+            &login_item,
         ],
     )?;
     if let Some(u) = &update_item {
@@ -477,6 +487,7 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&quit_item)?;
+    let clicked_login = login_item.clone();
     let mut tray = TrayIconBuilder::with_id("castcorder")
         .tooltip("Castcorder: hosting")
         .menu(&menu)
@@ -484,17 +495,9 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
         .on_menu_event(move |app, event| match event.id.as_ref() {
             "open" => show(app, MAIN),
             "login" => {
-                let autostart = app.autolaunch();
-                let on = autostart.is_enabled().unwrap_or(false);
-                let r = if on {
-                    autostart.disable()
-                } else {
-                    autostart.enable()
-                };
-                if let Err(e) = r {
-                    tracing::warn!(error = %e, "start at login not changed");
-                }
-                let _ = login.set_checked(autostart.is_enabled().unwrap_or(false));
+                // A failure is logged; the check mark shows what is so.
+                let _ = login::set(app, !login::on(app));
+                let _ = clicked_login.set_checked(login::on(app));
             }
             "open_folder" => {
                 if let Err(e) = app.state::<Shell>().host.open_recordings_folder() {
@@ -548,8 +551,17 @@ fn tray(app: &AppHandle, smoke: bool) -> tauri::Result<()> {
         let mut arrivals = castcorder_app::notify::Arrivals::default();
         let mut listed: Vec<TrayRoom> = Vec::new();
         let mut tick = 0u32;
+        let mut shown_login = at_login;
         loop {
             std::thread::sleep(Duration::from_secs(1));
+            // Start at login may change outside this menu: in Settings, or in
+            // the system's own list of startup apps.
+            if !smoke {
+                let now = login::on(&app);
+                if now != shown_login && login_item.set_checked(now).is_ok() {
+                    shown_login = now;
+                }
+            }
             // The rooms menu follows the host's rooms (every few seconds: the
             // host answers on its own thread).
             tick = tick.wrapping_add(1);
@@ -830,13 +842,17 @@ fn new_window(u: tauri::Url) -> tauri::webview::NewWindowResponse<tauri::Wry> {
 /// pages (cast-40e.10): "Add as contact" and accepting an offer in a call.
 /// Remote pages reach no command unless a capability names their origin.
 fn bridge(app: &AppHandle, host: &HostControl) {
-    let Some(origin) = host.project_origin() else {
+    let origins = host.project_origins();
+    if origins.is_empty() {
         return;
-    };
-    let capability = CapabilityBuilder::new("call-window-contacts")
+    }
+    let mut capability = CapabilityBuilder::new("call-window-contacts")
         .local(false)
-        .window(CALL)
-        .remote(format!("{origin}/*"))
+        .window(CALL);
+    for origin in &origins {
+        capability = capability.remote(format!("{origin}/*"));
+    }
+    let capability = capability
         .permission("allow-contact-code")
         .permission("allow-contact-add")
         .permission("allow-joined-rooms-save")
@@ -851,7 +867,7 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         .permission("allow-install-key")
         .permission("allow-delegation-save");
     match app.add_capability(capability) {
-        Ok(()) => tracing::info!(%origin, "the call window may reach the contacts"),
+        Ok(()) => tracing::info!(?origins, "the call window may reach the contacts"),
         Err(e) => tracing::warn!(error = %e, "the call window cannot reach the contacts"),
     }
 }
@@ -859,8 +875,8 @@ fn bridge(app: &AppHandle, host: &HostControl) {
 /// The host, if `webview` may use the bridge ([`bridge_allows`]).
 fn bridged<'a>(webview: &Webview, shell: &'a State<'_, Shell>) -> Result<&'a HostControl, String> {
     let url = webview.url().map_err(|e| e.to_string())?;
-    let origin = shell.host.project_origin();
-    if bridge_allows(webview.label(), url.as_str(), origin.as_deref()) {
+    let origins = shell.host.project_origins();
+    if bridge_allows(webview.label(), url.as_str(), &origins) {
         Ok(&shell.host)
     } else {
         Err("only the call window on the project's pages may do that".into())
