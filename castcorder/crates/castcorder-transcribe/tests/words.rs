@@ -151,3 +151,34 @@ fn a_model_whose_word_times_are_not_known_is_refused() {
         .expect("refused");
     assert!(err.contains("ggml-other.bin"), "{err}");
 }
+
+/// The last phrase is heard and stays within the recording, however little
+/// comes after it.
+#[test]
+fn speech_may_end_anywhere_near_the_end_of_the_recording() {
+    let Some(path) = model() else { return };
+    let mut whisper = Whisper::load_for_words(&path, Device::Auto).unwrap();
+    let mut once = recording();
+    once.resize(once.len() + SAMPLE_RATE as usize, 0.0);
+    for (last, end) in [("um", 2.257), ("home", 4.84), ("microphone", 9.096)] {
+        for tail in 0..4 {
+            let length = end + f64::from(tail) * 0.09;
+            let all = whisper
+                .words(
+                    &once[..(length * SAMPLE_RATE as f64) as usize],
+                    PROMPT,
+                    |_| true,
+                )
+                .unwrap();
+            let shown = show(&all);
+            assert!(
+                all.iter().any(|w| words(&w.text).iter().any(|w| w == last)),
+                "{last:?} in {length:.2} s\n{shown}"
+            );
+            assert!(
+                all.iter().all(|w| w.end_ms as f64 <= length * 1000.0 + 1.0),
+                "{length:.2} s\n{shown}"
+            );
+        }
+    }
+}
