@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A cut copy that is kept up to date, and what is known of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +19,22 @@ pub struct Copy {
     recordings: BTreeMap<String, PathBuf>,
     /// What each file held when it was last written, so that a change by anyone else is noticed.
     written: BTreeMap<PathBuf, u64>,
+    /// The last time that all of it was brought up to date.
+    #[serde(default)]
+    pub saved: Option<Saved>,
+}
+
+/// What a cut copy held when it was last brought up to date.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    /// When that was, in seconds since 1970.
+    pub at: u64,
+    /// How many cuts it has.
+    pub cuts: usize,
+    /// How many markers it has.
+    pub markers: usize,
+    /// Stands for the project as it was.
+    project: u64,
 }
 
 impl Copy {
@@ -32,6 +49,12 @@ impl Copy {
     /// Whether the session itself was ever written: something may have gone wrong until now.
     pub fn is_written(&self) -> bool {
         self.written.contains_key(&self.path)
+    }
+
+    /// Whether it has everything that is in the project now.
+    pub fn is_current(&self, project: &Project) -> Result<bool> {
+        let now = stamp(project)?;
+        Ok(self.saved.as_ref().is_some_and(|s| s.project == now))
     }
 
     /// Writes one of its files, unless it holds this already.
@@ -54,6 +77,11 @@ impl Copy {
         self.written.insert(path.to_owned(), new);
         Ok(())
     }
+}
+
+fn stamp(project: &Project) -> Result<u64> {
+    let text = serde_json::to_string(project)?;
+    Ok(mark(text.as_bytes()))
 }
 
 /// Stands for what a file holds (FNV-1a). It only has to notice a change, not to withstand anyone.
@@ -82,6 +110,7 @@ pub fn follow(
     let left = copy.take_if(|c| c.is_taken()).map(|c| c.path);
     let edit = project.edit()?;
     let marks = handoff::marks(project, &edit)?;
+    let count = marks.len();
     let (mut session, found) = handoff::opened(project, original)?;
     if project.style.soften_edges {
         handoff::soften(project, &mut session, &edit, &found, recording)?;
@@ -102,6 +131,7 @@ pub fn follow(
                 path,
                 recordings: BTreeMap::new(),
                 written: BTreeMap::new(),
+                saved: None,
             }
         }
     };
@@ -152,5 +182,12 @@ pub fn follow(
     }
     let path = copy.path.clone();
     copy.write(&path, &text)?;
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    copy.saved = Some(Saved {
+        at: since.map_or(0, |since| since.as_secs()),
+        cuts: edit.len(),
+        markers: count,
+        project: stamp(project)?,
+    });
     Ok(left)
 }

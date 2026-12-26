@@ -25,44 +25,41 @@ function handing({ session, style }) {
   );
 }
 
-// The cut copy that is written while the person answers.
-function following(p, saved, reveal) {
+// The cut copy that is kept beside the session, and how it is doing.
+function kept(p, gone, reveal) {
   const copy = editor.copy();
+  const follows = state.preferences.follow;
   const name = (path) => path.split(/[\\/]/).pop();
   const outtakes = state.handoff?.outtakes;
+  const last = copy?.saved && `Saved ${editor.when(copy.saved)}, ${editor.contents(copy.saved)}.`;
   return [
     el(
       "p",
       { id: "copy", "aria-live": "polite" },
       copy?.error
-        ? `The cut copy could not be written: ${copy.error}. It is tried again after your next answer.`
+        ? `The cut copy is not saved: ${copy.error}. Your answers are safe in this app.`
         : copy?.busy
           ? "Writing the cut copy..."
-          : copy?.path
-            ? "The cut copy has everything you have answered so far."
-            : "The cut copy is written after your first answer.",
+          : !copy?.path
+            ? follows
+              ? "The cut copy is written after your first answer."
+              : "There is no cut copy yet."
+            : copy.current
+              ? `${last} The cut copy has everything you have answered so far.`
+              : `${last || ""} The cut copy does not have your last changes.`,
     ),
     copy?.path ? el("p", { class: "path" }, copy.path) : "",
     copy?.left
       ? el("p", {}, `You changed ${name(copy.left)} yourself, so that one stays as it is and this is another.`)
       : "",
     el(
-      "p",
-      { class: "soft" },
-      "Audition does not notice when it changes: open it again there to see newer answers. Once you save it in Audition it is yours, and your next answer here starts another. Your session and recordings are never changed.",
-    ),
-    el(
       "div",
       { class: "row" },
+      button("Save now", () => editor.save(), { class: "b go", id: "save-now" }),
       copy?.path ? reveal(copy.path) : "",
-      copy?.path
-        ? button("Start another copy", async () => {
-            await attempt(() => ask("new_copy"));
-            editor.follow();
-          })
-        : "",
-      copy?.path && saved
-        ? button(saved === 1 ? "Write the outtake" : "Write the outtakes", async () => {
+      copy?.path ? button("Start another copy", () => editor.save("new_copy")) : "",
+      copy?.path && gone
+        ? button(gone === 1 ? "Write the outtake" : "Write the outtakes", async () => {
             if (await change("outtakes")) await cover("Writing the outtakes");
             update();
           })
@@ -70,13 +67,9 @@ function following(p, saved, reveal) {
     ),
     outtakes ? el("p", { class: "path" }, `Outtakes: ${outtakes}`) : "",
     el(
-      "div",
-      { class: "row" },
-      el("p", { class: "soft" }, handing(p)),
-      button("Change that", () => {
-        editor.settings(true);
-        tuner.written();
-      }),
+      "p",
+      { class: "soft" },
+      "Audition does not notice when it changes: open it again there to see newer answers. Once you save it in Audition it is yours, and the next save here starts another. Your session and recordings are never changed.",
     ),
   ];
 }
@@ -99,7 +92,7 @@ export function render() {
     gone.reduce((t, part) => t + part.cut_in - part.cut_out, 0);
   const length = shorter >= 60 ? `${(shorter / 60).toFixed(1)} minutes` : `${shorter.toFixed(1)} seconds`;
   const given = state.handoff;
-  const to = el("input", { type: "text", id: "to", value: typed ?? p.suggested, "aria-label": "Write to" });
+  const to = el("input", { type: "text", id: "to", value: typed ?? editor.copy()?.suggested ?? p.suggested, "aria-label": "Write to" });
   to.addEventListener("input", () => (typed = to.value));
   const write = button(
     p.session ? "Write the cut copy" : "Write the edited tracks",
@@ -211,29 +204,29 @@ export function render() {
           "Keep a cut copy up to date with every answer",
         )
       : "",
-    ...(p.session && state.preferences.follow
-      ? following(p, saved, reveal)
-      : given?.path
+    ...(p.session ? kept(p, saved, reveal) : []),
+    p.session ? el("h3", {}, "Or write one under another name") : "",
+    ...(given?.path
       ? written()
       : [
           el(
             "p",
             { class: "soft" },
             p.session
-              ? "Writes a new session beside the old one. Your session and recordings are never changed. You can go on here afterwards and write another."
+              ? "A session of its own, that does not change with later answers."
               : "Writes one new WAV for each track, all the same length. Your recordings are never changed. You can go on here afterwards and write another.",
           ),
           el("div", { class: "row" }, to, choose, write),
-          el(
-            "div",
-            { class: "row" },
-            el("p", { class: "soft" }, handing(p)),
-            button("Change that", () => {
-              editor.settings(true);
-              tuner.written();
-            }),
-          ),
         ]),
+    el(
+      "div",
+      { class: "row" },
+      el("p", { class: "soft" }, handing(p)),
+      button("Change that", () => {
+        editor.settings(true);
+        tuner.written();
+      }),
+    ),
     ...habits,
     el(
       "ul",

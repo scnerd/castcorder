@@ -351,10 +351,15 @@ impl Studio {
             }
             "hand_over" => self.hand_over(read(input)?),
             "copy" => self.copy(),
+            "save_copy" => {
+                let project = self.desk().project.clone().ok_or("nothing is open")?;
+                self.save(project);
+                self.copy()
+            }
             "new_copy" => {
                 let project = self.desk().project.clone().ok_or("nothing is open")?;
                 lock(&self.0.follow).another = true;
-                self.follow(project);
+                self.save(project);
                 self.copy()
             }
             "outtakes" => self.write_outtakes(),
@@ -608,7 +613,12 @@ impl Studio {
         *lock(&self.0.audio) = Some(heard);
         let now = now.clone();
         drop(desk);
-        self.measure_ahead(now, number);
+        self.measure_ahead(now.clone(), number);
+        // Something may have been in the way of its cut copy the last time.
+        let copy = self.library().copy(&now.id)?;
+        if copy.is_none_or(|copy| !copy.is_written()) {
+            self.follow(now);
+        }
         Ok(())
     }
 
@@ -858,7 +868,14 @@ impl Studio {
     /// Has the cut copy of a session follow what was changed, a moment after the last change and on
     /// a thread of its own. Nothing waits for it.
     fn follow(&self, project: Project) {
-        if !matches!(project.input, Input::Session(_)) || !self.library().preferences().follow {
+        if self.library().preferences().follow {
+            self.save(project);
+        }
+    }
+
+    /// Brings the cut copy of a session up to date, a moment from now and on a thread of its own.
+    fn save(&self, project: Project) {
+        if !matches!(project.input, Input::Session(_)) {
             return;
         }
         let mut follow = lock(&self.0.follow);
@@ -977,18 +994,20 @@ impl Studio {
         Ok(left)
     }
 
-    /// What has become of the cut copy, or nothing if none follows this episode.
+    /// What has become of a session's cut copy.
     fn copy(&self) -> Result<Value> {
         let project = self.desk().project.clone();
-        let session = project.filter(|p| matches!(p.input, Input::Session(_)));
-        let Some(project) = session.filter(|_| self.library().preferences().follow) else {
+        let Some(project) = project.filter(|p| matches!(p.input, Input::Session(_))) else {
             return Ok(Value::Null);
         };
         let copy = self.library().copy(&project.id)?;
         let follow = lock(&self.0.follow);
         let ours = follow.id == project.id;
         Ok(json!({
-            "path": copy.map(|c| c.path),
+            "current": copy.as_ref().map_or(Ok(false), |c| c.is_current(&project))?,
+            "path": copy.as_ref().filter(|c| c.is_written()).map(|c| &c.path),
+            "saved": copy.as_ref().and_then(|c| c.saved.as_ref()),
+            "suggested": handoff::suggested(&project),
             "busy": ours && follow.busy,
             "left": follow.left.as_ref().filter(|_| ours),
             "error": follow.error.as_ref().filter(|_| ours),

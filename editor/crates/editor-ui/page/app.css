@@ -63,7 +63,8 @@ body {
 }
 p,
 h1,
-h2 {
+h2,
+h3 {
   margin: 0;
 }
 [hidden] {
@@ -366,6 +367,21 @@ dialog::backdrop {
   color: var(--soft);
   margin-left: auto;
   font-variant-numeric: tabular-nums;
+}
+#trouble {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 4px;
+  padding: 6px 12px;
+  background: color-mix(in srgb, var(--cut) 14%, transparent);
+  border: 1px solid var(--cut);
+  border-radius: 8px;
+}
+#why {
+  flex: 1 1 40ch;
 }
 #over {
   display: block;

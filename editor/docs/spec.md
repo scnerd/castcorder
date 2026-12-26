@@ -130,7 +130,8 @@ Rules carry an id so tests can name them. Never reuse an id.
   are copied for it once, and then only their marker files change; markers on other clips go on the
   session. The recordings are measured for it once the episode is open, not at the first answer. A
   copy that anyone else has changed is never written to again: another one goes on. This
-  can be turned off.
+  can be turned off, and the copy can be saved by hand either way, with a word on when that was and
+  what it has. A save that fails is shown on every tab until one works.
 
 - **I5** Markers can also go into the audio, so that they follow their clip through later edits. A
   recording is never written to: the cut copy plays copies that hold the same samples. For a FLAC

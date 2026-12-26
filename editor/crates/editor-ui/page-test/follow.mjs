@@ -8,7 +8,7 @@ import { RATE, open } from "./app.mjs";
 
 const LONG = 60;
 const say = [["one", 1, 4], ["um", 4.6, 5], ["two", 5.6, 12], ["um", 20, 20.4], ["three", 21, 30], ["um", 40, 40.4], ["four", 41, 58]];
-const { page, ok, shot, ask, project, until, recordings, run } = await open("Bread 20", LONG, { Ann: say }, false);
+const { page, ok, shot, ask, until, recordings, run } = await open("Bread 20", LONG, { Ann: say }, false);
 const n = LONG * RATE;
 const session = join(recordings, "Bread 20.sesx");
 const text = `<sesx><session sampleRate="${RATE}" duration="${n}"><tracks>
@@ -56,6 +56,7 @@ await run(async () => {
   await page.locator("#say", { hasText: "You changed the cut copy yourself" }).waitFor();
   await page.click("#tab-write");
   await page.getByText("You changed Bread 20 - tightened.sesx yourself").waitFor();
+  assert.equal(await page.inputValue("#to"), copy(" 3"), "a name that is free");
   await shot("follow-left");
   ok("a copy that the person changed is left alone, and another goes on");
 
@@ -63,10 +64,42 @@ await run(async () => {
   await wait(copy(" 3"), 3);
   await page.locator("#follow").uncheck();
   await page.locator("#write").waitFor();
-  const open = (await project()).cuts.find((c) => c.decision === "open");
-  await ask("answer", [{ id: open.id, decision: "accepted" }]);
+  await page.click("#tab-cuts");
+  await page.waitForSelector("#wave");
+  await page.keyboard.press("z");
   await page.waitForTimeout(1500);
   assert.equal(clips(copy(" 3")), 3);
+  await page.locator("#tally", { hasText: "from before your last change" }).waitFor();
+  ok("it can be turned off, and the page says what the copy lacks");
+
+  // Saved by hand all the same.
+  await page.keyboard.press("Control+s");
+  await wait(copy(" 3"), 2);
+  await page.locator("#say", { hasText: "Saved Bread 20 - tightened 3.sesx, with 1 cut and" }).waitFor();
+  await page.locator("#tally", { hasText: "also in the cut copy" }).waitFor();
+  await page.click("#tab-write");
+  await page.getByText("The cut copy has everything").waitFor();
+  await page.locator("#follow").check();
+  await page.click("#save-now");
+  await page.locator("#save", { hasText: "Saving..." }).waitFor();
+  await page.locator("#save:enabled", { hasText: "Save" }).waitFor();
+  ok("it can be saved by hand, whether or not it follows");
+
+  // A save that fails is seen on any tab, until one works out.
+  await page.click("#tab-cuts");
+  await page.waitForSelector("#wave");
+  writeFileSync(session, text.replace("<audioClip ", '<parameterKeyframe sampleOffset="0" value="1"/><audioClip '));
+  await page.keyboard.press("Enter");
+  await page.locator("#trouble", { hasText: "is not saved: track" }).waitFor();
+  await shot("follow-trouble");
+  await page.click("#tab-parts");
+  assert.ok(await page.locator("#trouble").isVisible());
+  assert.equal(clips(copy(" 3")), 2);
+  writeFileSync(session, text);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await wait(copy(" 3"), 3);
+  await page.locator("#trouble").waitFor({ state: "hidden" });
+  ok("a save that fails says so by itself, and can be tried again");
   assert.equal(readFileSync(session, "utf8"), text);
-  ok("it can be turned off, and the session itself never changes");
+  ok("the session itself never changes");
 });

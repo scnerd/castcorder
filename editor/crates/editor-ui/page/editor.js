@@ -91,10 +91,11 @@ export function update(autoplay = false) {
   return VIEWS[tab].render(autoplay);
 }
 
-// ---- the cut copy that follows every answer
+// ---- the cut copy of a session
 
 let kept = null; // what has become of it
 let asking = null;
+let wanted = false; // whether the person asked for it to be saved, and waits to hear of it
 export const copy = () => kept;
 
 // Asks until it is written, a moment after the last change.
@@ -107,20 +108,56 @@ export function follow() {
     const changed = JSON.stringify(now) !== JSON.stringify(kept);
     if (now?.left && now.left !== kept?.left && kept) say("You changed the cut copy yourself, so it stays as it is. Another one goes on from here.");
     kept = now;
+    if (wanted && now && !now.busy) {
+      wanted = false;
+      if (!now.error) say(now.path ? `Saved ${name(now.path)}, ${contents(now.saved)}.` : "There is nothing to save yet: accept a cut first.");
+    }
     if (changed && tab === "write") write.render();
-    if (changed) saved();
+    saved();
     if (now?.busy) follow();
   }, 400);
 }
 
+const name = (path) => path.split(/[\\/]/).pop();
+const many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+export const contents = ({ cuts, markers }) => `with ${many(cuts, "cut")} and ${many(markers, "marker")}`;
+export const when = ({ at }) => {
+  const then = new Date(at * 1000);
+  const time = then.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return then.toDateString() === new Date().toDateString() ? `at ${time}` : `on ${then.toLocaleDateString()} at ${time}`;
+};
+
+// Writes the cut copy now, whether or not it follows every answer.
+export const save = (call = "save_copy") =>
+  once(async () => {
+    if (!root || !project()?.session || wanted) return;
+    if (!(await attempt(() => ask(call)))) return;
+    wanted = true;
+    saved();
+    follow();
+  });
+
 let tally = "";
 function saved() {
-  const all = kept?.error
-    ? "The cut copy could not be written, see Write the edit."
-    : kept?.path && !kept.busy
-      ? "Every answer is saved, also in the cut copy."
-      : "Every answer is saved.";
+  const { saved: last, error, current, busy, path } = kept || {};
+  const all = error
+    ? "Every answer is kept in this app."
+    : path && last && current && !busy
+      ? `Every answer is saved, also in the cut copy ${when(last)}.`
+      : path && last && !busy && !state.preferences.follow
+        ? `Every answer is kept in this app. The cut copy is from before your last change, ${when(last)}.`
+        : "Every answer is saved.";
   $("tally").textContent = `${tally ? `${tally}. ` : ""}${all}`;
+  const button = $("save");
+  if (button) {
+    button.disabled = wanted;
+    button.textContent = wanted ? "Saving..." : "Save";
+  }
+  // It stays until a save works out, on every tab.
+  const trouble = $("trouble");
+  trouble.hidden = !error;
+  const text = error ? `The Audition copy is not saved: ${error}. Your answers are safe in this app.` : "";
+  if ($("why").textContent !== text) $("why").textContent = text;
 }
 
 // Opens a tab, at the part or cut with this id if there is one.
@@ -253,6 +290,9 @@ function build() {
           },
           ...Object.entries(SOUND).map(([value, text]) => el("option", { value, selected: value === state.preferences.sound }, text)),
         ),
+        project().session
+          ? plain("Save", () => save(), { id: "save", title: "Write the cut copy for Audition now (Ctrl+S)" })
+          : "",
         plain("Undo", undo, { id: "undo", title: "Z" }),
         plain("Settings", () => settings(!tuned), { id: "settings", "aria-controls": "tune" }),
         plain("Close", async () => (await change("close")) && show()),
@@ -271,6 +311,13 @@ function build() {
       el("p", { id: "clock" }),
       el("p", { id: "where" }),
       el("p", { id: "tally", "aria-live": "polite" }),
+      el(
+        "div",
+        { id: "trouble", role: "alert", hidden: true },
+        el("p", { id: "why" }),
+        plain("Try again", () => save()),
+        plain("Save it somewhere else", () => go("write")),
+      ),
     ),
     el("div", { id: "desk" }, el("div", { id: "bench" }), tuner.node),
     el("div", { id: "foot" }),
@@ -281,8 +328,11 @@ addEventListener("keydown", (e) => {
   if (!root || document.querySelector("dialog[open]")) return;
   const name = e.key.toLowerCase();
   if (!["z", "s"].includes(name) || e.altKey || e.shiftKey || e.repeat) return;
+  if (name === "s" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    return void save();
+  }
   if (e.target.matches("input:not([type=checkbox],[type=range]),select")) return;
-  if (name === "s" && (e.ctrlKey || e.metaKey)) return;
   e.preventDefault();
   if (name === "z") return void undo();
   const all = Object.keys(SOUND);
