@@ -1,5 +1,5 @@
 use crate::{Audio, Project, Result, Show};
-use editor_core::{Cut, Decision, Edit, Removal, Span, Suggestion, SuggestionId};
+use editor_core::{Cut, Decision, Edit, Kind, Removal, Review, Span, Suggestion, SuggestionId};
 use editor_find::{FoundPart, PartKind, Phrases};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -149,7 +149,95 @@ impl Project {
             self.check_clear(id, cut)?;
         }
         self.part_mut(id)?.choice = choice;
+        self.take_along(id);
         Ok(())
+    }
+
+    /// The small cuts that go as things stand, whether or not a part takes them out too.
+    fn wanted(&self) -> impl Iterator<Item = &Suggestion> {
+        let all = self.review().map_or(&[][..], Review::suggestions);
+        let scale = self.scale();
+        all.iter().filter(move |s| match s.decision() {
+            _ if s.is_quiet() => false,
+            Decision::Accepted => true,
+            Decision::Rejected => false,
+            Decision::Open => self
+                .line(s.proposal().kind)
+                .is_some_and(|line| scale.score(s.proposal()) >= line),
+        })
+    }
+
+    /// What a cut comes to if it takes along each small cut that it runs into (L12). Only one of the
+    /// two can be made, so what the small one takes out would be back otherwise.
+    fn with_small(&self, mut cut: Cut, mut said: Span) -> (Cut, Span) {
+        loop {
+            let whole = Span::new(cut.cut_out, cut.cut_in);
+            let beside = |s: &&Suggestion| {
+                s.removal().reaches().any(|r| r.overlaps(cut.reach())) && !holds(whole, taken(s))
+            };
+            let Some(small) = self.wanted().find(beside) else {
+                return (cut, said);
+            };
+            (cut, said) = joined(cut, said, small);
+        }
+    }
+
+    /// Has a part that goes take along the small cuts beside it, unless it would run into another
+    /// part.
+    fn take_along(&mut self, id: u64) {
+        let Some(part) = self.gone().find(|p| p.id == id) else {
+            return;
+        };
+        let (cut, said) = self.with_small(part.cut, part.said);
+        if cut == part.cut || self.check_clear(id, cut).is_err() {
+            return;
+        }
+        if let Ok(part) = self.part_mut(id) {
+            (part.cut, part.said) = (cut, said);
+        }
+        self.parts.sort_by_key(|p| (p.cut.cut_out, p.id));
+    }
+
+    /// The small cuts that would go if no part that goes ran into them: until L12, cutting a word
+    /// right beside one brought it back. The person may also have put it back, which looks the same.
+    pub fn lost(&self) -> Vec<&Suggestion> {
+        let beside = |s: &&Suggestion| {
+            let mut near = (self.gone())
+                .filter(|p| s.removal().reaches().any(|r| r.overlaps(p.cut.reach())))
+                .peekable();
+            let within = |p: &Part| holds(Span::new(p.cut.cut_out, p.cut.cut_in), taken(s));
+            near.peek().is_some() && !near.any(within)
+        };
+        self.wanted().filter(beside).collect()
+    }
+
+    /// Cuts these lost ones again, each with the part beside it, or leaves them in for good. Gives
+    /// what goes now.
+    pub fn settle(&mut self, lost: &[SuggestionId], go: bool) -> Result<Vec<Span>> {
+        let mut gone = Vec::new();
+        for id in lost {
+            if !self.lost().iter().any(|s| s.id() == *id) {
+                continue;
+            }
+            if !go {
+                self.answer(*id, Decision::Rejected)?;
+                continue;
+            }
+            let small = self.review()?.get(*id).ok_or("no such cut")?.clone();
+            let near = |p: &&Part| small.removal().reaches().any(|r| r.overlaps(p.cut.reach()));
+            let Some((part, cut, said)) = (self.gone().find(near)).map(|p| {
+                let (cut, said) = joined(p.cut, p.said, &small);
+                (p.id, cut, said)
+            }) else {
+                continue;
+            };
+            self.check_clear(part, cut)?;
+            let now = self.part_mut(part)?;
+            (now.cut, now.said, now.moved) = (cut, said, true);
+            gone.push(cut.reach());
+        }
+        self.parts.sort_by_key(|p| (p.cut.cut_out, p.id));
+        Ok(gone)
     }
 
     /// Puts a marker on a part or takes it away, whatever happens to the part (D3).
@@ -173,6 +261,7 @@ impl Project {
         let part = self.part_mut(id)?;
         (part.said, part.cut, part.moved) = (said, cut, true);
         self.parts.sort_by_key(|p| (p.cut.cut_out, p.id));
+        self.take_along(id);
         Ok(())
     }
 
@@ -199,8 +288,15 @@ impl Project {
         let style = self.style.clone();
         let mut said = picked;
         let mut joined: Vec<u64> = Vec::new();
+        // What went before still goes, wherever its edges were put.
+        let mut went: Option<Span> = None;
         let cut = loop {
-            let cut = audio.take_out_words(said, &style)?;
+            let mut cut = audio.take_out_words(said, &style)?;
+            if let Some(went) = went {
+                cut.cut_out = cut.cut_out.min(went.start);
+                cut.cut_in = cut.cut_in.max(went.end);
+            }
+            (cut, said) = self.with_small(cut, said);
             let joins = |p: &&Part| {
                 let open = Some(p.id) == on_screen && p.choice == Choice::Open;
                 p.cut.reach().overlaps(cut.reach())
@@ -212,6 +308,10 @@ impl Project {
             };
             joined.push(part.id);
             said = hull(said, part.said);
+            if part.choice.is_out() {
+                let gone = Span::new(part.cut.cut_out, part.cut.cut_in);
+                went = Some(went.map_or(gone, |w| hull(w, gone)));
+            }
         };
         let under: Vec<u64> = (self.parts.iter())
             .filter(|p| p.said.overlaps(said) && !joined.contains(&p.id))
@@ -251,12 +351,21 @@ impl Project {
         small: &[SuggestionId],
         audio: &mut Audio,
     ) -> Result<()> {
-        for id in small {
+        // Also the ones that went with a part, or they would go by themselves now.
+        let along = |s: &&Suggestion| {
+            let cut = s.proposal().cut;
+            s.proposal().kind == Kind::Um
+                && self.is_moot(s)
+                && (picked.start..picked.end).contains(&i64::midpoint(cut.cut_out, cut.cut_in))
+        };
+        let along: Vec<SuggestionId> = self.wanted().filter(along).map(Suggestion::id).collect();
+        for id in small.iter().chain(&along) {
             self.answer(*id, Decision::Rejected)?;
         }
         let style = self.style.clone();
         let there = |p: &&Part| p.choice != Choice::Keep && p.said.overlaps(picked);
         let touched: Vec<Part> = self.parts.iter().filter(there).cloned().collect();
+        let mut pieces = Vec::new();
         for part in touched {
             let sides = [
                 Span::new(part.said.start, picked.start),
@@ -279,6 +388,7 @@ impl Project {
             };
             let now = self.part_mut(part.id)?;
             (now.said, now.cut, now.moved) = (said, cut, true);
+            pieces.push(part.id);
             if two {
                 // The show starts after the last of them, and ends before the first.
                 if now.kind == PartKind::Before {
@@ -298,6 +408,7 @@ impl Project {
                 };
                 let id = self.add_part(found, cut, true);
                 self.part_mut(id)?.choice = part.choice;
+                pieces.push(id);
             }
         }
         self.parts.sort_by_key(|p| (p.cut.cut_out, p.id));
@@ -305,6 +416,8 @@ impl Project {
         if gone.windows(2).any(|w| w[0].reach().overlaps(w[1].reach())) {
             return Err("there is not enough room for these words between two cuts".into());
         }
+        // What went beside them still goes.
+        pieces.into_iter().for_each(|id| self.take_along(id));
         Ok(())
     }
 
@@ -381,6 +494,23 @@ impl Project {
     pub fn edit(&self) -> Result<Edit> {
         Ok(Edit::new(&self.removals(None)?).map_err(|e| e.to_string())?)
     }
+}
+
+/// A cut that takes a small one along.
+fn joined(mut cut: Cut, said: Span, small: &Suggestion) -> (Cut, Span) {
+    let all = hull(Span::new(cut.cut_out, cut.cut_in), taken(small));
+    (cut.cut_out, cut.cut_in) = (all.start, all.end);
+    cut.fade = cut.fade.min(small.cut().fade);
+    let um = small.proposal().kind == Kind::Um;
+    (cut, if um { hull(said, taken(small)) } else { said })
+}
+
+/// All that a small cut takes out, wherever it falls on each track.
+fn taken(small: &Suggestion) -> Span {
+    let removal = small.removal();
+    let own = removal.own.keys().filter_map(|track| removal.on(track));
+    let whole = Span::new(removal.cut.cut_out, removal.cut.cut_in);
+    own.fold(whole, |all, c| hull(all, Span::new(c.cut_out, c.cut_in)))
 }
 
 fn hull(a: Span, b: Span) -> Span {

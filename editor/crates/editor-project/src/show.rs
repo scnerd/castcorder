@@ -137,6 +137,8 @@ pub struct Preferences {
     pub follow: bool,
     /// `system`, `dark` or `light`.
     pub theme: String,
+    /// The tips that were shown.
+    pub tips: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -153,6 +155,7 @@ impl Default for Preferences {
             wrong: 0.05,
             follow: true,
             theme: "system".into(),
+            tips: Vec::new(),
         }
     }
 }

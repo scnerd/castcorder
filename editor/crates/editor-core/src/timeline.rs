@@ -184,7 +184,7 @@ fn slice(index: usize, clips: &[Clip], fades: &[Crossfade], pieces: &mut Vec<Pie
             } else if fade.brings_in(clip) {
                 start = fade.cut.incoming().start + fade.from;
                 start_edge = Edge::Join {
-                    fade: fade.to - fade.from,
+                    fade: fade.to - fade.from + fade.cut.longer.into,
                 };
             }
         }
@@ -196,7 +196,7 @@ fn slice(index: usize, clips: &[Clip], fades: &[Crossfade], pieces: &mut Vec<Pie
             } else if fade.takes_out(clip) {
                 end = fade.cut.outgoing().start + fade.to;
                 end_edge = Edge::Join {
-                    fade: fade.to - fade.from,
+                    fade: fade.to - fade.from + fade.cut.longer.out,
                 };
             }
         }
@@ -213,8 +213,12 @@ fn slice(index: usize, clips: &[Clip], fades: &[Crossfade], pieces: &mut Vec<Pie
                 fades: fit_fades(
                     clip,
                     Span::new(start, end),
-                    (start_edge, met(before)),
-                    (end_edge, met(after)),
+                    (
+                        start_edge,
+                        met(before),
+                        before.map_or(0, |f| f.cut.longer.into),
+                    ),
+                    (end_edge, met(after), after.map_or(0, |f| f.cut.longer.out)),
                 ),
             });
         }
@@ -247,15 +251,15 @@ fn follows(clip: &Clip, earlier: &Clip) -> bool {
 }
 
 /// The fades of what is left of a clip: `at` is in the uncut recording, and with each edge comes
-/// whether two clips meet in its cut.
-fn fit_fades(clip: &Clip, at: Span, start: (Edge, bool), end: (Edge, bool)) -> Fades {
+/// whether two clips meet in its cut, and how much of the fade is outside of that.
+fn fit_fades(clip: &Clip, at: Span, start: (Edge, bool, i64), end: (Edge, bool, i64)) -> Fades {
     let own_in = (clip.at.start + clip.fades.fade_in - at.start).max(0);
     let own_out = (at.end - (clip.at.end - clip.fades.fade_out)).max(0);
     // The two sides of a join fade together. One that meets silence can take longer.
-    let fade = |(edge, met): (Edge, bool), own: i64| match edge {
+    let fade = |(edge, met, longer): (Edge, bool, i64), own: i64| match edge {
         Edge::Original => (0, own),
-        Edge::Join { fade } if met => (fade, fade),
-        Edge::Join { fade } => (fade, fade.max(own)),
+        Edge::Join { fade } if met => (fade - longer, fade),
+        Edge::Join { fade } => (fade - longer, fade.max(own)),
     };
     let (least_in, mut fade_in) = fade(start, own_in);
     let (least_out, mut fade_out) = fade(end, own_out);

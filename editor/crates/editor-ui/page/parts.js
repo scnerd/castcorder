@@ -10,6 +10,7 @@ import { reach } from "/removal.js";
 import { stateOf } from "/scores.js";
 import * as strip from "/strip.js";
 import * as text from "/words.js";
+import { clear, tip } from "/tips.js";
 
 const LONG = 25; // a part longer than this is played as its start and its end
 const START = 10; // seconds of each
@@ -148,7 +149,10 @@ function toggle() {
 }
 
 // Where it goes on by itself. A before without its after was no use, so that starts over.
-const where = () => redo ?? pos;
+const where = () => {
+  if (redo !== null) tip("over");
+  return redo ?? pos;
+};
 
 function goOn(t) {
   if (t >= project().length - 0.1) t = 0;
@@ -253,7 +257,7 @@ function before(cut) {
 // The cut that is meant: the part on screen, or the one that the cursor is in.
 function meant() {
   const part = cur();
-  if (part) return { cut_out: part.cut_out, cut_in: part.cut_in, fade: part.fade, part: part.id };
+  if (part) return { cut_out: part.cut_out, cut_in: part.cut_in, fade: part.fade, longer: part.longer, part: part.id };
   const word = text.selection() || text.word();
   if (!word) return null;
   if (word.cuts.length) return made().find((c) => c.id === word.cuts[0]);
@@ -296,6 +300,7 @@ function resume() {
   const now = all.findIndex(([a, b]) => pos >= a - 0.1 && pos < b);
   const to = now === 0 && playing() ? (all[1] ?? all[0]) : all[0];
   if (!to) return;
+  if (project().cuts.some((c) => c.auto)) tip("auto");
   text.visit(to[0]);
   aim(to[0], to[0]);
   goOn(to[0]);
@@ -310,6 +315,7 @@ export function seek(t, track) {
   aim(t, t);
   if (playing()) return goOn(t);
   exact = { t, on: named(track) };
+  if (exact.on) tip("spot");
   [pos, placed, redo] = [t, false, null];
   strip.at(t, false);
   strip.show(t);
@@ -325,6 +331,7 @@ const near = () => ($("back").hidden = !strip.away());
 // The tracks show another stretch.
 function turned(from, to, hand) {
   if (hand) text.hold(strip.away());
+  if (hand && playing() && strip.away()) tip("away");
   text.stretch(from, to, hand);
   near();
   editor.redrawOver();
@@ -373,6 +380,10 @@ function sounds(kind, seg) {
 const SOON = 3; // seconds ahead
 function announce() {
   const fast = listen.speed > 1;
+  if (going !== null) {
+    if (doing === "before") tip(heardNow.about.length > 1 ? "close" : "twice");
+    if (fast && ["before", "edit"].includes(doing)) tip("slow");
+  }
   let [kind, says] = ["", ""];
   if (doing === "before") [kind, says] = [doing, "Before: as recorded"];
   else if (doing === "after") [kind, says] = [doing, "After: with it cut"];
@@ -414,19 +425,23 @@ function cuts() {
   const same = (c) => (one) => one.id === c.id && one.part === c.part;
   const back = doing === "before" ? heardNow.about : [];
   const all = made().map((c) => ({ ...c, on: !back.some(same(c)), now: c.part !== undefined && c.part === at }));
-  const open = opened().map(({ id, cut_out, cut_in, fade }) => ({ cut_out, cut_in, fade, part: id, on: false, now: id === at }));
+  const open = opened().map(({ id, cut_out, cut_in, fade, longer }) => ({ cut_out, cut_in, fade, longer, part: id, on: false, now: id === at }));
   return [...all, ...open];
 }
 
 // An edge was dragged on the tracks.
 function shaped(cut) {
-  const { id, part, cut_out, cut_in, fade } = cut;
+  const { id, part, cut_out, cut_in, fade, longer = [0, 0] } = cut;
   const c = id === undefined ? null : project().cuts.find((one) => one.id === id);
   return once(async () => {
-    const same = c && { own: c.own, quiet: c.quiet };
-    const done = await (c ? change("adjust", { id, cut_out, cut_in, fade, ...same }) : change("shape_part", [part, cut_out, cut_in, fade]));
+    const same = c && { own: cut.own, quiet: c.quiet };
+    const done = await (c ? change("adjust", { id, cut_out, cut_in, fade, longer, ...same }) : change("shape_part", [part, cut_out, cut_in, fade, longer]));
     if (!done || !root) return strip.draw();
     if (part !== undefined) at = part;
+    // It is another cut now, and playing it below is hearing it.
+    const [a, b] = reach(cut);
+    claim(Math.max(0, a - 1), Math.min(project().length, b + 1), false);
+    if (!state.preferences.play_after_drag) tip("changed");
     await changed();
     if (state.preferences.play_after_drag) aloud([alone(made().find((m) => m.id === id && m.part === part) || meant(), "after")]);
   });
@@ -695,6 +710,7 @@ export async function render(autoplay) {
   $("about").hidden = !part;
   $("answered").hidden = Boolean(part);
   latest();
+  showLost();
   await filling;
   if (!root || cur() !== part) return;
   // What plays on goes by the cuts as they are now.
@@ -734,6 +750,34 @@ function about(part, tally) {
     $(id).setAttribute("aria-pressed", String(part.choice === choice));
 }
 
+// ---- cuts that an earlier version may have undone (L12)
+
+let lostAt = 0;
+
+function showLost(by = 0) {
+  const all = project().lost;
+  $("lost").hidden = !all.length;
+  if (!all.length) return;
+  lostAt = (lostAt + by + all.length) % all.length;
+  const { from, kind } = all[lostAt];
+  $("lostone").textContent = `Lost cut? ${kind === "um" ? "Um" : "Pause"} at ${clock(from)} (${lostAt + 1} of ${all.length})`;
+  $("lostnext").hidden = $("lostall").hidden = all.length < 2;
+  if (by) hearLost();
+}
+
+// As it is now, with it left in.
+function hearLost() {
+  const { from, to } = project().lost[lostAt];
+  again({ from: from - 1.5, to: to + 1.5 });
+}
+
+const answerLost = (go, ids) =>
+  once(async () => {
+    const all = ids || [project().lost[lostAt].id];
+    if (!(await change("settle", [all, go])) || !root) return;
+    await changed();
+  });
+
 // No part is on screen: how many there are to go, or what to do after that.
 function finished() {
   for (const id of ["rej", "out", "acc"]) $(id).removeAttribute("aria-pressed");
@@ -766,6 +810,17 @@ function build() {
         el("div", { class: "row", id: "about" }, el("p", { id: "reason" }), el("span", { id: "new", class: "badge" }, "Unheard")),
         el("section", { id: "answered", class: "row", hidden: true }),
         el("p", { id: "which", role: "status", "data-kind": "" }),
+      ),
+      el(
+        "div",
+        { class: "row", id: "lost", hidden: true },
+        el("span", { id: "lostone", title: "Cutting a word next to it may have put it back." }),
+        el("span", { class: "gap" }),
+        small("losthear", "Listen", null, hearLost),
+        small("lostnext", "Next", null, () => showLost(1)),
+        small("lostkeep", "Leave in", null, () => answerLost(false)),
+        small("lostcut", "Cut", null, () => answerLost(true)),
+        small("lostall", "Cut all", null, () => answerLost(true, project().lost.map((c) => c.id))),
       ),
       el(
         "div",
@@ -1009,6 +1064,7 @@ export function stop() {
   quiet();
   text.stop();
   strip.stop();
+  clear();
   root = null;
   foot = null;
 }
@@ -1019,6 +1075,11 @@ export const place = () => at;
 export function pick(id) {
   [at, aside, shown] = [id, false, null];
 }
+export function sees({ cut_out, cut_in }) {
+  const { from, to } = strip.view();
+  return cut_out < to && cut_in > from;
+}
+
 export function forget() {
   [at, aside, spot, pos, held, ahead, heard, fresh] = [null, false, 0, 0, null, "", [], []];
 }

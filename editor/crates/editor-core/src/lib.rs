@@ -11,7 +11,7 @@ mod style;
 mod taste;
 mod timeline;
 
-pub use cut::{Cut, CutError, CutList, Span};
+pub use cut::{Cut, CutError, CutList, Longer, Span};
 pub use edges::{EdgeStyle, Recording, soften};
 pub use pause::{Pause, PauseCurve, propose_pause};
 pub use removal::{Edit, Own, Removal, TrackCuts};

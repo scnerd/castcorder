@@ -1,6 +1,6 @@
 // Pictures of the tracks: clips as a multitrack editor shows them, with the cut on top.
 
-import { on, reach, stretches } from "/removal.js";
+import { fades, fadesIn, fadesOut, on, reach, stretches } from "/removal.js";
 
 const HEAD = 20; // height of a clip's title bar, and in a low row
 const LOW = 13;
@@ -287,10 +287,9 @@ export function drawBefore(cv, view) {
     g.globalAlpha = 1;
     g.strokeStyle = colours.cut;
     g.lineWidth = 2;
-    for (const { cut_out, cut_in, fade } of own) {
-      const half = fade / 2;
-      curve(g, x(cut_out - half), x(cut_out + half), body + 2, bh - 4, true);
-      curve(g, x(cut_in - half), x(cut_in + half), body + 2, bh - 4, false);
+    for (const cut of own) {
+      curve(g, ...fadesOut(cut).map(x), body + 2, bh - 4, true);
+      curve(g, ...fadesIn(cut).map(x), body + 2, bh - 4, false);
     }
   }
   const floor = L.all - 10;
@@ -302,12 +301,12 @@ export function drawBefore(cv, view) {
       const [high, low] = [first.y, rows.length === L.rows.length ? floor : last.y + last.h];
       const grip = first.y + first.head + (first.h - first.head) / 2;
       const reach = Math.min(18, (first.h - first.head) / 2);
-      const half = cut.fade / 2;
+      const [begins, ends] = [fadesOut(cut)[0], fadesIn(cut)[1]];
       const [out, back] = [x(cut.cut_out), x(cut.cut_in)];
       g.globalAlpha = is ? 1 : 0.4;
       for (const [edge, end] of [
-        [out, x(cut.cut_out - half)],
-        [back, x(cut.cut_in + half)],
+        [out, x(begins)],
+        [back, x(ends)],
       ]) {
         g.fillStyle = colours.cut;
         g.fillRect(edge - 1, high, 2, low - high);
@@ -328,14 +327,14 @@ export function drawBefore(cv, view) {
       }
       g.globalAlpha = 1;
       font(g, 13, 600);
-      const label = is ? `fade ${cut.fade.toFixed(2)} s` : "left out";
+      const label = is ? `fade ${[...new Set(fades(cut).map((f) => f.toFixed(2)))].join(" / ")} s` : "left out";
       const wide = g.measureText(label).width;
       if (back - out > wide + 22 && first.h - first.head > 30) {
         g.fillStyle = colours.cut;
         g.fillText(label, (out + back) / 2 - wide / 2, high + first.head + 15);
       } else if (cuts.length === 1) {
         g.fillStyle = colours.on;
-        g.fillText(label, Math.min(w - wide - 4, x(cut.cut_in + half) + 13), high + first.head * 0.72);
+        g.fillText(label, Math.min(w - wide - 4, x(ends) + 13), high + first.head * 0.72);
       }
     }
   }
@@ -408,6 +407,9 @@ export function drawAfter(cv, view) {
   if (view.playing === "after") needle(g, x(view.head), L.all);
 }
 
+// Where the squares of the two fades are, never on the edges of the cut.
+const knobs = (cut, x) => [Math.min(x(fadesOut(cut)[0]), x(cut.cut_out) - 9), Math.max(x(fadesIn(cut)[1]), x(cut.cut_in) + 9)];
+
 // Where the mouse is on the tracks, and the edge of a cut that is there, if any.
 export function stripAt(cv, { from, to, cuts, tracks, notes = [] }, { clientX, clientY }) {
   const box = cv.getBoundingClientRect();
@@ -417,7 +419,15 @@ export function stripAt(cv, { from, to, cuts, tracks, notes = [] }, { clientX, c
   const [near] = edges.sort((a, b) => b.cut.now - a.cut.now || a.far - b.far).filter(({ far }) => far <= (tracks.length ? 8 : 0));
   // A marker is taken by its flag at the top.
   const note = clientY - box.top < RULER && notes.find(([t]) => px > x(t) - 5 && px < x(t) + 14);
-  const row = Math.floor(((clientY - box.top - RULER) / (box.height - RULER)) * tracks.length);
+  const tall = (box.height - RULER) / tracks.length;
+  const row = Math.floor((clientY - box.top - RULER) / tall);
+  // A fade is taken by its square, at the top of a track.
+  if (!note && tracks[row] && clientY - box.top - RULER - row * tall < 14)
+    for (const cut of cuts) {
+      const there = cut.on && on(cut, tracks[row].name);
+      const side = there ? knobs(there, x).findIndex((at) => Math.abs(at - px) <= 7) : -1;
+      if (side >= 0) return { t: from + (px / box.width) * (to - from), track: tracks[row].index, cut, side };
+    }
   return { t: from + (px / box.width) * (to - from), track: tracks[row]?.index, ...(note ? { note } : { cut: near?.cut, edge: near?.edge }) };
 }
 
@@ -495,12 +505,17 @@ export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cu
       g.globalAlpha = 1;
       g.fillRect(a - 1, y, cut.now ? 3 : 2, each);
       g.fillRect(b - 1, y, cut.now ? 3 : 2, each);
-      if (!cut.on || there.fade * (w / (to - from)) < 5) continue;
+      if (!cut.on) continue;
       g.strokeStyle = colours.cut;
       g.lineWidth = 1.5;
-      const half = there.fade / 2;
-      curve(g, x(there.cut_out - half), x(there.cut_out + half), y + 2, each - 4, true);
-      curve(g, x(there.cut_in - half), x(there.cut_in + half), y + 2, each - 4, false);
+      curve(g, ...fadesOut(there).map(x), y + 2, each - 4, true);
+      curve(g, ...fadesIn(there).map(x), y + 2, each - 4, false);
+      // The squares that make each fade longer or shorter.
+      for (const t of knobs(there, x)) {
+        g.beginPath();
+        g.roundRect(t - 5, y + 1, 10, 10, 2);
+        g.fill();
+      }
     }
     const cover = (span, colour, alpha) => {
       g.globalAlpha = alpha;
@@ -766,14 +781,14 @@ export function grab(cv, view, px, py) {
       .sort((a, b) => a.far - b.far || b.now - a.now);
     return best?.far <= reach ? best : null;
   };
-  const fades = ({ cut_out, cut_in, fade }) => [
-    ["fade_out", cut_out - fade / 2],
-    ["fade_in", cut_in + fade / 2],
+  const ends = (cut) => [
+    ["fade_out", fadesOut(cut)[0]],
+    ["fade_in", fadesIn(cut)[1]],
   ];
   const edges = ({ cut_out, cut_in }) => [
     ["cut_out", cut_out],
     ["cut_in", cut_in],
   ];
   const title = all.some(({ rows: [row] }) => py < row.y + row.head + 2);
-  return (title && near(fades, 14)) || near(edges, title ? 10 : 14);
+  return (title && near(ends, 14)) || near(edges, title ? 10 : 14);
 }

@@ -70,6 +70,7 @@ pub fn propose_cut(around: &Surroundings, style: &JoinStyle, rate: u32) -> Optio
                     cut_out: outgoing.start + fade / 2,
                     cut_in: incoming.start + fade / 2,
                     fade,
+                    longer: crate::Longer::default(),
                 };
                 let first = *generous.get_or_insert(cut);
                 if fade * 2 < longest {

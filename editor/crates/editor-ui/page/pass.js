@@ -4,8 +4,9 @@ import { drawAfter, drawBefore, grab, layout, readColours } from "/draw.js";
 import * as editor from "/editor.js";
 import { FIT, go as open, key, once, shows, tracks, tuner, update } from "/editor.js";
 import { name, paragraphs, set } from "/lines.js";
-import { cutFrom, cutTo, edited, on, reach, steps, touch } from "/removal.js";
+import { cutFrom, cutTo, edited, fades, fadesIn, fadesOut, fadeTo, on, reach, steps, touch, withFades } from "/removal.js";
 import { panel, stateOf } from "/scores.js";
+import { again as tips } from "/tips.js";
 
 let root = null; // the tab's part of the page while it is open
 let foot = null; // and what stays at the bottom of the window
@@ -559,11 +560,13 @@ function judge(c) {
 }
 
 function numbers() {
-  const { cut_out, cut_in, fade } = edges(cur());
+  const cut = edges(cur());
+  const { cut_out, cut_in } = cut;
   for (const [id, value] of [
     ["nout", cut_out],
     ["nback", cut_in],
-    ["nfade", fade],
+    ["nfadeout", fades(cut)[0]],
+    ["nfadein", fades(cut)[1]],
   ])
     if (document.activeElement !== $(id)) $(id).value = value.toFixed(2);
   $("takes").textContent = `${cur().quiet ? "Silences" : "Takes out"} ${(cut_in - cut_out).toFixed(2)} s`;
@@ -614,8 +617,8 @@ const answer = (decision) =>
 
 const move = (cut, replay = true) =>
   here(async (c) => {
-    const { cut_out, cut_in, fade, own } = cut;
-    const ok = await change("adjust", { id: c.id, cut_out, cut_in, fade, ...(own && !c.quiet ? { own } : {}) });
+    const { cut_out, cut_in, fade, longer, own } = cut;
+    const ok = await change("adjust", { id: c.id, cut_out, cut_in, fade, longer, ...(own && !c.quiet ? { own } : {}) });
     drag = null;
     update();
     if (ok && replay && likes().play_after_drag) play("after");
@@ -629,11 +632,11 @@ const way = (to) =>
     // The same again goes back to where all are alike.
     if (to === now) to = "alike";
     if (to === now) return;
-    const { cut_out, cut_in, fade } = c.cut;
+    const { cut_out, cut_in, fade, longer } = c.cut;
     const quiet = to === "quiet";
     const heard = c.quiet || quiet || Object.keys(c.own).length > 0;
     if (heard) {
-      const cut = { cut_out, cut_in, fade: quiet ? Math.min(fade, cut_in - cut_out) : fade };
+      const cut = { cut_out, cut_in, fade: quiet ? Math.min(fade, cut_in - cut_out) : fade, longer };
       if (!(await change("adjust", { id: c.id, ...cut, own: {}, quiet }))) return;
     }
     if (to === "apart") apart.add(c.id);
@@ -797,7 +800,7 @@ const toggle = (name, text) =>
   );
 
 function build() {
-  const field = (id, text, part) => [
+  const field = (id, text, change) => [
     el("label", { for: id }, text),
     el("input", {
       id,
@@ -806,7 +809,7 @@ function build() {
       min: 0,
       onchange: (e) => {
         const value = e.target.valueAsNumber;
-        if (Number.isFinite(value)) move({ ...cur().cut, [part]: value });
+        if (Number.isFinite(value)) move(change(cur().cut, Math.max(0, value)));
         else numbers();
       },
     }),
@@ -848,9 +851,10 @@ function build() {
         el(
           "div",
           { id: "nums" },
-          ...field("nout", "Cut out", "cut_out"),
-          ...field("nback", "Cut in", "cut_in"),
-          ...field("nfade", "Fade", "fade"),
+          ...field("nout", "Cut out", (cut, cut_out) => ({ ...cut, cut_out })),
+          ...field("nback", "Cut in", (cut, cut_in) => ({ ...cut, cut_in })),
+          ...field("nfadeout", "Fade out", (cut, long) => withFades(cut, long, fades(cut)[1])),
+          ...field("nfadein", "Fade in", (cut, long) => withFades(cut, fades(cut)[0], long)),
           el("span", { id: "takes" }),
           button("Reset", reset, { id: "reset" }),
         ),
@@ -901,6 +905,7 @@ export const listening = () =>
       toggle("play_before", "Play before and after"),
       toggle("play_after_drag", "Play after each change"),
       toggle("tape", "Show gap lengths"),
+      tips(),
     ),
   );
 
@@ -927,27 +932,28 @@ function room(v, cut, track) {
   for (const { id, cut: one, on: made } of v.cuts) {
     const there = id !== drag.id && made && on(one, track);
     if (!there) continue;
-    if (there.cut_in < cut.cut_in) from = Math.max(from, there.cut_in + there.fade / 2 + 0.01);
-    else to = Math.min(to, there.cut_out - there.fade / 2 - 0.01);
+    if (there.cut_in < cut.cut_in) from = Math.max(from, fadesIn(there)[1] + 0.01);
+    else to = Math.min(to, fadesOut(there)[0] - 0.01);
   }
   return [from, to];
 }
 
-// Another fade, no longer than there is room for on both sides.
+// Another length for the fade that is dragged, and none longer than there is room for on its side.
 function faded(cut, t, from, to, most = Infinity) {
-  let { fade } = cut;
-  if (drag.part === "fade_out") fade = 2 * (cut.cut_out - t);
-  if (drag.part === "fade_in") fade = 2 * (t - cut.cut_in);
-  return Math.max(0.01, Math.min(fade, 2 * Math.min(cut.cut_out - from, to - cut.cut_in), most));
+  if (drag.part === "fade_out") cut = fadeTo(cut, 0, Math.max(from, t), most);
+  if (drag.part === "fade_in") cut = fadeTo(cut, 1, Math.min(to, t), most);
+  const { fade, longer } = cut;
+  return { fade, longer };
 }
 
 // The cut with the edge that is dragged at `t`.
 function moved(v, t, cut) {
   const [from, to] = room(v, cut, main(cur()));
-  let { cut_out, cut_in, fade } = cut;
-  if (drag.part === "cut_out") cut_out = Math.max(from + fade / 2, Math.min(t, cut_in - 0.02));
-  if (drag.part === "cut_in") cut_in = Math.min(to - fade / 2, Math.max(t, cut_out + 0.02));
-  return { cut_out, cut_in, fade: faded({ cut_out, cut_in, fade }, t, from, to, cut.quiet ? cut_in - cut_out : Infinity) };
+  let { cut_out, cut_in } = cut;
+  const [before, after] = [cut_out - fadesOut(cut)[0], fadesIn(cut)[1] - cut_in];
+  if (drag.part === "cut_out") cut_out = Math.max(from + before, Math.min(t, cut_in - 0.02));
+  if (drag.part === "cut_in") cut_in = Math.min(to - after, Math.max(t, cut_out + 0.02));
+  return { cut_out, cut_in, ...faded({ ...cut, cut_out, cut_in }, t, from, to, cut.quiet ? cut_in - cut_out : Infinity) };
 }
 
 // One track's own edges, dragged there. Both go together, as every track loses the same time.
@@ -956,9 +962,9 @@ function pulled(v, t, there) {
   let by = 0;
   if (drag.part === "cut_out") by = t - there.cut_out;
   if (drag.part === "cut_in") by = t - there.cut_in;
-  by = Math.min(to - there.fade / 2 - there.cut_in, Math.max(from + there.fade / 2 - there.cut_out, by));
-  const now = { cut_out: there.cut_out + by, cut_in: there.cut_in + by, fade: there.fade };
-  return { by: now.cut_out - drag.cut.cut_out, fade: faded(now, t, from, to) };
+  by = Math.min(to - fadesIn(there)[1], Math.max(from - fadesOut(there)[0], by));
+  const now = { ...there, cut_out: there.cut_out + by, cut_in: there.cut_in + by };
+  return { by: now.cut_out - drag.cut.cut_out, ...faded(now, t, from, to) };
 }
 
 function pull() {

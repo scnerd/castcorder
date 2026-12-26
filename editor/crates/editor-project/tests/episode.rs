@@ -477,6 +477,7 @@ fn accepted(change: impl Fn(usize, Cut) -> Cut) -> Project {
                 cut_out: um - at(0.3),
                 cut_in: um + at(0.7),
                 fade: at(0.4),
+                longer: editor_core::Longer::default(),
             },
             kind: Kind::Um,
             speaker: Some("ann".into()),
@@ -578,6 +579,8 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     );
     project.choose(parts[0].0, Choice::Cut).unwrap();
     project.choose(parts[1].0, Choice::Outtake).unwrap();
+    // With what they took along.
+    let parts: Vec<_> = project.parts().iter().map(|p| (p.id, p.cut)).collect();
     let cuts = project.edit().unwrap().time().clone();
     assert!(cuts.as_slice().len() < small + 2, "the first um went along");
     let (all, answered) = project.progress();
@@ -614,7 +617,13 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     project.propose_parts(Vec::new());
     let marks = handoff::marks(&project, &project.edit().unwrap()).unwrap();
     let marks: Vec<_> = marks.iter().map(|m| (m.at, m.name.as_str())).collect();
-    assert_eq!(marks, [(at(16.6), "check - After the show, 0:01")]);
+    assert_eq!(
+        marks,
+        [(
+            project.parts()[1].said.start,
+            "check - After the show, 0:01"
+        )]
+    );
     project.choose(parts[1].0, Choice::Cut).unwrap();
     let marks = handoff::marks(&project, &project.edit().unwrap()).unwrap();
     assert!(marks[0].name.starts_with("check - Cut chatter after"));
@@ -835,4 +844,136 @@ fn l7_words_are_cut_and_put_back_like_text() {
     let part = &project.parts()[0];
     assert_eq!((part.id, part.kind, part.said), (id, PartKind::Picked, two));
     assert_eq!(project.parts().len(), 1);
+}
+
+/// Everything that is taken out, joined up.
+fn taken_out(project: &Project) -> Vec<(i64, i64)> {
+    let edit = project.edit().unwrap();
+    let cuts = edit.time().as_slice().iter();
+    cuts.map(|c| (c.cut_out, c.cut_in)).collect()
+}
+
+#[test]
+fn l12_cutting_a_word_never_brings_back_what_was_cut() {
+    // Ums and long pauses right beside words, with less and less room between them.
+    for gap in [0.04, 0.1, 0.2, 0.35, 0.6] {
+        let desk = Desk::new();
+        let mut words: Vec<(&str, f64, f64)> = Vec::new();
+        let mut t = 1.0;
+        for text in [
+            "so", "um", "well", "um", "um", "yes", "no", "um", "then", "right", "um", "now",
+        ] {
+            words.push((text, t, t + 0.4));
+            t += 0.4 + gap;
+            if text == "yes" {
+                t += 2.5;
+            }
+        }
+        let ann = desk.speaker("Ann.wav", &words);
+        let ben = desk.speaker("Ben.wav", &[("mhm", 16.0, 16.4)]);
+        let file = |path| LooseFile { path, at: 0.0 };
+        let (first, _) = desk.open(Input::Files(vec![file(ann), file(ben)]));
+        let texts: Vec<usize> = (0..words.len()).filter(|i| words[*i].0 != "um").collect();
+        // One after the other, in a few orders.
+        for step in [1, 3, 5] {
+            let (mut project, mut audio) = (first.clone(), None);
+            let (_, opened) = desk.open(first.input.clone());
+            let audio = audio.insert(opened);
+            accept_unheard(&mut project);
+            for k in 0..texts.len() {
+                let (_, from, to) = words[texts[(k * step) % texts.len()]];
+                let before = taken_out(&project);
+                let word = Span::new(at(from), at(to));
+                project.cut_words(word, Choice::Cut, None, audio).unwrap();
+                let after = taken_out(&project);
+                for (a, b) in before {
+                    assert!(
+                        after.iter().any(|(from, to)| *from <= a && *to >= b),
+                        "{a}..{b} is back after cutting {from}..{to} with gaps of {gap}: {after:?}"
+                    );
+                }
+                let middle = i64::midpoint(word.start, word.end);
+                assert!(after.iter().any(|(a, b)| *a < middle && *b > middle));
+            }
+        }
+    }
+}
+
+#[test]
+fn l12_what_went_with_a_part_comes_back_only_when_asked_for() {
+    let desk = Desk::new();
+    let words = [
+        ("so", 2.0, 2.5),
+        ("um", 2.7, 3.1),
+        ("right", 3.3, 3.8),
+        ("then", 4.0, 4.5),
+    ];
+    let path = desk.speaker("Ann.wav", &words);
+    let files = Input::Files(vec![LooseFile { path, at: 0.0 }]);
+    let (mut project, mut audio) = desk.open(files);
+    accept_unheard(&mut project);
+    let goes = |project: &Project, from: f64, to: f64| {
+        let middle = at(f64::midpoint(from, to));
+        let all = taken_out(project);
+        all.iter().any(|(a, b)| *a < middle && *b > middle)
+    };
+    let word = |from, to| Span::new(at(from), at(to));
+    assert!(goes(&project, 2.7, 3.1), "the um goes by itself");
+    let right = word(3.3, 3.8);
+    project
+        .cut_words(right, Choice::Cut, None, &mut audio)
+        .unwrap();
+    assert!(goes(&project, 2.7, 3.1) && goes(&project, 3.3, 3.8));
+    assert!(!goes(&project, 2.0, 2.5) && !goes(&project, 4.0, 4.5));
+    assert!(project.lost().is_empty());
+    // The word alone comes back, and the um still goes.
+    project.keep_words(right, &[], &mut audio).unwrap();
+    assert!(goes(&project, 2.7, 3.1) && !goes(&project, 3.3, 3.8));
+    // Both again, and then the um alone.
+    project
+        .cut_words(right, Choice::Cut, None, &mut audio)
+        .unwrap();
+    project.keep_words(word(2.7, 3.1), &[], &mut audio).unwrap();
+    assert!(!goes(&project, 2.7, 3.1) && goes(&project, 3.3, 3.8));
+}
+
+#[test]
+fn l12_what_was_lost_is_listed_and_cut_only_when_asked_for() {
+    let desk = Desk::new();
+    let words = [
+        ("so", 2.0, 2.5),
+        ("um", 2.7, 3.1),
+        ("right", 3.3, 3.8),
+        ("um", 4.0, 4.4),
+        ("then", 4.6, 5.1),
+    ];
+    let path = desk.speaker("Ann.wav", &words);
+    let files = Input::Files(vec![LooseFile { path, at: 0.0 }]);
+    let (mut project, mut audio) = desk.open(files);
+    accept_unheard(&mut project);
+    let right = Span::new(at(3.3), at(3.8));
+    (project.cut_words(right, Choice::Cut, None, &mut audio)).unwrap();
+    // As it was saved before: only the word goes, with half of the ums beside it.
+    let mut alone = project.parts()[0].cut;
+    (alone.cut_out, alone.cut_in) = (at(2.9), at(4.2));
+    let id = project.parts()[0].id;
+    let mut saved = serde_json::to_value(&project).unwrap();
+    saved["parts"][0]["cut"] = serde_json::to_value(alone).unwrap();
+    saved["parts"][0]["said"] = serde_json::to_value(right).unwrap();
+    let mut project: Project = serde_json::from_value(saved).unwrap();
+    assert_eq!(project.parts()[0].id, id);
+    assert_eq!(taken_out(&project), [(alone.cut_out, alone.cut_in)]);
+
+    let lost: Vec<_> = project.lost().iter().map(|s| s.id()).collect();
+    assert_eq!(lost.len(), 2);
+    let before = taken_out(&project);
+    assert!(project.settle(&lost[1..], false).unwrap().is_empty());
+    assert_eq!(taken_out(&project), before, "left in for good");
+    assert_eq!(project.lost().len(), 1);
+    assert_eq!(project.settle(&lost, true).unwrap().len(), 1);
+    assert!(project.lost().is_empty());
+    let [(from, to)] = taken_out(&project)[..] else {
+        panic!("one cut")
+    };
+    assert!(from <= at(2.7) && to == at(4.2), "{from} {to}");
 }

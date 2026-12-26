@@ -21,7 +21,7 @@ export function made() {
     .map((c) => ({ ...c.cut, own: c.own, quiet: c.quiet ? [c.who, ...c.also].filter(Boolean) : null, id: c.id, auto: c.auto }));
   const long = project()
     .parts.filter(isOut)
-    .map(({ cut_out, cut_in, fade, id }) => ({ cut_out, cut_in, fade, part: id }));
+    .map(({ cut_out, cut_in, fade, longer, id }) => ({ cut_out, cut_in, fade, longer, part: id }));
   return [...small, ...long].sort((a, b) => a.cut_out - b.cut_out);
 }
 

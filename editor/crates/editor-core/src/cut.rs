@@ -51,6 +51,22 @@ impl Span {
     }
 }
 
+/// How much longer one side of a cut fades than the crossfade that joins the two, all of it in what
+/// stays (T9). At most one of them is above zero, as the crossfade is as long as the shorter fade.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Longer {
+    /// How much sooner the side before the cut begins to fade out.
+    pub out: i64,
+    /// How much later the side after the cut is faded in.
+    pub into: i64,
+}
+
+impl Longer {
+    const fn is_none(&self) -> bool {
+        self.out == 0 && self.into == 0
+    }
+}
+
 /// Removes `cut_out..cut_in` from the episode and joins the two sides with a crossfade (T1).
 ///
 /// The fade is centred on both edges: the outgoing side fades across [`Cut::outgoing`] while the
@@ -64,6 +80,9 @@ pub struct Cut {
     pub cut_in: i64,
     /// Crossfade length.
     pub fade: i64,
+    /// Where one of the sides fades longer than that.
+    #[serde(default, skip_serializing_if = "Longer::is_none")]
+    pub longer: Longer,
 }
 
 impl Cut {
@@ -94,16 +113,19 @@ impl Cut {
 
     /// Everything the cut changes: the removed time and both fades.
     pub const fn reach(self) -> Span {
-        Span::new(self.cut_out - self.lead(), self.cut_in + self.tail())
+        Span::new(
+            self.cut_out - self.lead() - self.longer.out,
+            self.cut_in + self.tail() + self.longer.into,
+        )
     }
 
     /// Refuses a cut that makes no sense by itself.
     pub fn check(self) -> Result<Self, CutError> {
         if self.cut_in <= self.cut_out {
             Err(CutError::Empty)
-        } else if self.fade < 0 {
+        } else if self.fade < 0 || self.longer.out < 0 || self.longer.into < 0 {
             Err(CutError::NegativeFade)
-        } else if self.cut_out - self.lead() < 0 {
+        } else if self.reach().start < 0 {
             Err(CutError::BeforeStart)
         } else {
             Ok(self)

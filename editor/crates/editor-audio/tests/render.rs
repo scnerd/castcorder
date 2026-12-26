@@ -75,11 +75,13 @@ fn cuts() -> CutList {
             cut_out: 60_000,
             cut_in: 70_000,
             fade: 2001,
+            longer: editor_core::Longer::default(),
         },
         Cut {
             cut_out: 131_072,
             cut_in: 140_000,
             fade: 1000,
+            longer: editor_core::Longer::default(),
         },
     ])
     .unwrap()
@@ -208,6 +210,7 @@ fn a_join_keeps_background_noise_level() {
         cut_out: 50_000,
         cut_in: 100_000,
         fade: 40_000,
+        longer: editor_core::Longer::default(),
     };
     let out = render(
         &[track("A", ClipKind::Speech, &[(input, 0)])],

@@ -451,15 +451,29 @@ impl Audio {
         let inside = |at: &i64| *at > said.start && *at < said.end;
         let first = middles().filter(inside).min().unwrap_or(said.start);
         let last = middles().filter(inside).max().unwrap_or(said.end);
+        // An um is in what counts as a pause, so an edge that leaves some of that can be in the um.
+        // Most of the first and the last word goes, whatever they are.
+        let most = samples(0.05, self.episode.rate).min(said.len() / 4);
+        let (first, last) = (first.min(said.start + most), last.max(said.end - most));
         let before = middles().filter(|at| *at <= said.start).max().unwrap_or(0);
         let after = middles().filter(|at| *at >= said.end).min();
         let after = after.unwrap_or(length);
+        // For the same reason an edge can be in the middle of an um that stays.
+        let ums = self.room.speakers().iter().flat_map(|s| &s.words);
+        let ums: Vec<Span> = (ums.filter(|w| editor_find::is_um(&w.text)))
+            .map(|w| w.at)
+            .filter(|at| {
+                let middle = i64::midpoint(at.start, at.end);
+                middle <= said.start || middle >= said.end
+            })
+            .collect();
+        let splits = |edge: i64| ums.iter().any(|um| um.start < edge && edge < um.end);
         let mut tight = false;
-        if cut.cut_out < before || cut.cut_out > first {
+        if splits(cut.cut_out) || cut.cut_out < before || cut.cut_out > first {
             cut.cut_out = self.quietest(Span::new(before, first), said.start)?;
             tight = true;
         }
-        if cut.cut_in < last || cut.cut_in > after {
+        if splits(cut.cut_in) || cut.cut_in < last || cut.cut_in > after {
             cut.cut_in = self.quietest(Span::new(last, after), said.end)?;
             tight = true;
         }
@@ -536,6 +550,7 @@ impl Audio {
         Ok(Own {
             by: best.map_or(0, |p| p.0),
             fade: cut.fade,
+            longer: editor_core::Longer::default(),
         })
     }
 

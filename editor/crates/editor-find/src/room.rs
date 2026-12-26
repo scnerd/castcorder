@@ -96,6 +96,7 @@ impl Room {
             cut_out,
             cut_in: cut_in.max(cut_out + 1),
             fade,
+            longer: editor_core::Longer::default(),
         }
     }
 

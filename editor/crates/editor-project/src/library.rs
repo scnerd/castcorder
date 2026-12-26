@@ -129,6 +129,17 @@ impl Library {
         write(&self.project_file(&project.id)?, project)
     }
 
+    /// Keeps a copy of a project as it was before lost cuts were settled (L12), the first time.
+    pub fn keep_before(&self, project: &Project) -> Result<()> {
+        let folder = self.0.join("before-l12");
+        let path = folder.join(format!("{}.json", project.id));
+        if path.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&folder).map_err(ProjectError::about(folder.display()))?;
+        write(&path, project)
+    }
+
     /// The cut copy that follows a project, if there is one.
     pub fn copy(&self, id: &str) -> Result<Option<Copy>> {
         Ok(read::<Option<Copy>>(&self.copy_file(id)?)?.flatten())

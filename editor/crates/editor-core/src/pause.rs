@@ -100,6 +100,7 @@ pub fn propose_pause(
                         cut_out: cut_in - removed,
                         cut_in,
                         fade,
+                        longer: crate::Longer::default(),
                     };
                     best = Some((rank, cut));
                 }

@@ -244,12 +244,15 @@ const undo = () =>
       if (same(was.cuts, now.cuts) && same(was.parts, now.parts)) return go("cuts");
     }
     const said = {
-      parts: (p) => JSON.stringify([p.choice, p.marker, p.cut_out, p.cut_in, p.fade]),
+      parts: (p) => JSON.stringify([p.choice, p.marker, p.cut_out, p.cut_in, p.fade, p.longer]),
       cuts: (c) => JSON.stringify([c.decision, c.marker, c.cut, c.own, c.quiet]),
     };
     for (const name of ["parts", "cuts"]) {
       const before = new Map(was[name].map((one) => [one.id, said[name](one)]));
       const back = now[name].find((one) => before.has(one.id) && before.get(one.id) !== said[name](one));
+      // An edge or a fade that was dragged in the transcript is seen to go back there.
+      const shaped = name === "cuts" && back && was.cuts.find((one) => one.id === back.id).decision === back.decision;
+      if (shaped && VIEWS[tab].sees?.(back.cut)) return update();
       if (back) return go(name, back.id, true);
       // One that was pointed out, or found by a language model, is gone again.
       if (name === "parts" && now.parts.length !== was.parts.length) return go("parts");

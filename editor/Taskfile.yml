@@ -31,6 +31,9 @@ tasks:
       - node crates/editor-ui/page-test/words.mjs
       - node crates/editor-ui/page-test/listen.mjs
       - node crates/editor-ui/page-test/close.mjs
+      - node crates/editor-ui/page-test/beside.mjs
+      - node crates/editor-ui/page-test/fades.mjs
+      - node crates/editor-ui/page-test/tips.mjs
       - node crates/editor-ui/page-test/lines.mjs
       - node crates/editor-ui/page-test/sound.mjs
       - node crates/editor-ui/page-test/wait.mjs

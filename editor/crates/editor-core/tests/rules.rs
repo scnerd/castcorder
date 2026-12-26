@@ -11,6 +11,7 @@ fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
         cut_out,
         cut_in,
         fade,
+        longer: editor_core::Longer::default(),
     }
 }
 
@@ -238,6 +239,43 @@ fn j3_no_room_means_no_proposal() {
         breaths: vec![],
     };
     assert_eq!(propose_cut(&around, &STYLE, 1000), None);
+}
+
+#[test]
+fn t9_one_side_of_a_cut_can_fade_longer_than_the_other() {
+    let clips = [speech(0, 10_000)];
+    let longer = |out, into| Cut {
+        longer: Longer { out, into },
+        ..cut(4000, 6000, 200)
+    };
+    let pieces = |cut: Cut| -> Vec<(Span, i64, i64)> {
+        let cuts = CutList::new([cut]).unwrap();
+        let pieces = arrange(&clips, &TrackCuts::from(&cuts));
+        let fades = |p: &Piece| (p.at, p.fades.fade_in, p.fades.fade_out);
+        pieces.iter().map(fades).collect()
+    };
+    // They cross over for as long as before, and nothing moves.
+    let span = Span::new;
+    assert_eq!(
+        pieces(longer(0, 0)),
+        [(span(0, 4100), 0, 200), (span(3900, 8000), 200, 0)]
+    );
+    assert_eq!(
+        pieces(longer(700, 0)),
+        [(span(0, 4100), 0, 900), (span(3900, 8000), 200, 0)]
+    );
+    assert_eq!(
+        pieces(longer(0, 1500)),
+        [(span(0, 4100), 0, 200), (span(3900, 8000), 1700, 0)]
+    );
+    // It is part of what the cut changes, so another cut has to stay clear of it.
+    assert_eq!(longer(700, 1500).reach(), span(3200, 7600));
+    assert!(CutList::new([longer(700, 0), cut(3000, 3300, 0)]).is_err());
+    assert!(CutList::new([longer(0, 0), cut(3000, 3300, 0)]).is_ok());
+    assert!(longer(-1, 0).check().is_err());
+    // A cut that was saved before there was such a thing has none.
+    let old: Cut = serde_json::from_str(r#"{"cut_out":4000,"cut_in":6000,"fade":200}"#).unwrap();
+    assert_eq!(old, longer(0, 0));
 }
 
 #[test]
@@ -740,7 +778,11 @@ fn plays(track: &str, edit: &Edit) -> Vec<(Span, i64)> {
 }
 
 fn own(by: i64, fade: i64) -> Own {
-    Own { by, fade }
+    Own {
+        by,
+        fade,
+        longer: editor_core::Longer::default(),
+    }
 }
 
 proptest! {

@@ -70,6 +70,9 @@ Rules carry an id so tests can name them. Never reuse an id.
   cut takes out is gone. A crossfade of two clips gets shorter, to be over before the cut's own fade
   or to begin after it, so that no more than two clips ever play over each other on a track. Any other
   fade is shortened to make room, or where the cut meets silence, becomes one with the cut's.
+- **T9** The side before a cut can fade out for longer or shorter than the side after it fades in. They
+  cross over for as long as the shorter of the two, and the rest of the longer one lies in what stays,
+  so that a cut takes out the same time whatever its fades are.
 - **T5** All exported tracks of one episode have equal length.
 
 ### Joins
@@ -159,32 +162,40 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **L1** Chatter before and after the show is told apart by how a show opens and closes: by common
   phrases, and by how its own earlier episodes did.
+
 - **L2** What is said again soon after in the same words is an earlier take, if most of it comes
   again. Sentences that only start alike are not, nor is a whole one followed by less of itself. One
   that somebody says while someone else is talking stays, as a cut would take both.
+
 - **L3** Talk about the recording is found by what people say about it, from pause to pause. One
   remark that could be about anything is not enough, and two close together are. Where somebody then
   takes up again what they were saying, it goes from the first time they said it to the second, and
   that is the surest sign.
+
 - **L4** Each longer part stays in until the person says otherwise. It can be cut, or cut and saved
   as an outtake. They come up one at a time like the cuts, and play as recorded and then without
   the part; of a long one, its start and its end. Its edges are dragged on the tracks or through the
   words. It is faded like any other cut, never shorter
   than the style's shortest fade even where there is no pause. The person can also say where the show starts
   and ends.
+
 - **L5** Small cuts inside a part that goes no longer count and are not asked about. They come back
   with the part.
+
 - **L6** A language model of the person's own choice can look for more. It is asked only when they
   say so, and is sent words, never sound.
+
 - **L7** The whole transcript is there to be edited like a document. It has a cursor; words are
   selected with the mouse or the keys; Backspace and Delete cut the word beside the cursor or what is
   selected, and a right click offers the rest. What goes is struck out, accepted ums too, and what is
   only suggested is tinted. The cursor moves past what it cut. A cut takes the words that were picked
   and no others: without a pause beside them, its edge is where it is quietest between two words.
   Words right beside a cut join it, and putting some back can leave a cut on either side.
+
 - **L8** What is said is laid out by turns, not word by word. Where people talk at the same time, each
   has a line, lined up in time under the one whose turn it is, for as long as it lasts. As a cut
   takes that time from everyone, what others say meanwhile is selected along with it.
+
 - **L9** The transcript is listened to as it is cut, from where the cursor was put or else from where
   it stopped. Moving the cursor, selecting and cutting do not stop it. It plays at normal speed until
   the person picks another, from 0.5x to 5x, which keeps the pitch, and never faster than normal
@@ -194,20 +205,31 @@ Rules carry an id so tests can name them. Never reuse an id.
   each other, up to four, are one before and one after. It counts as heard only once it was heard as
   cut: left before that, it starts over. What was heard is remembered beside the project, not in it,
   so undo leaves it alone; it is shown, and can be marked by hand.
+
 - **L10** The tracks hold still while the playhead crosses them, and turn a page at the edge. Every cut
   is where it falls on each track, and any edge can be dragged there. The tracks and the text go
   together: the stretch on the tracks is shaded in the text and in view there, and what is pointed at
   or selected in one shows in the other. Either can be moved away by hand until it is sent back.
+
 - **L11** A marker can be left at any moment, not only at a cut. A click on the tracks puts it on that
   very spot and that person's track, also where nobody speaks, and it can be dragged from there. The
   note of the last one before the playhead can be written while it plays on, and so can the note for
   the next one. What is being written stays with its marker, whatever others are passed meanwhile.
 
+- **L12** Cutting something never brings back what was cut before. A small cut that a new one runs into
+  goes with it, as only one of the two can be made there. Putting words back leaves what is beside them
+  as it was. Where an earlier version lost a small cut like this, it is listed to listen to, cut again
+  or leave in: it cannot be told from one that was put back by hand, so nothing is done unasked.
+
+- **L13** What playback does by itself is said when it first happens: a cut that is played as recorded
+  and then as cut, close cuts played as one, the drop to 1x, a pair that starts over. Such a tip never
+  stops the sound or takes the keys. It is shown once, and the settings can bring all of them back.
+
 ### The fast pass
 
 - **P1** For each proposed cut: play a little around it (length is a setting) as recorded, then as
   cut, then take accept or reject. The order is a setting.
-- **P2** Cut-out, cut-in and fade length can always be dragged on the waveform. There is no adjust
+- **P2** Cut-out, cut-in and the length of each fade (T9) can always be dragged on the waveform. There is no adjust
   mode to enter.
 - **P3** The gap as recorded and as cut is measured out on the two waveforms. This can be turned off.
 - **P5** Cuts so close that one is heard while another is played are one unit: heard together, with

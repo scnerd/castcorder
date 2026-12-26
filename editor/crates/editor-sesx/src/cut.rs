@@ -212,8 +212,10 @@ fn set_fade(
 fn meets(before: &Piece, after: &Piece) -> bool {
     match (before.end, after.start) {
         (Edge::Join { fade: out }, Edge::Join { fade: into }) => {
-            // A cut with no fade is a hard join, which Audition does not link.
-            out == into && out > 0 && before.at.end - out == after.at.start
+            // They cross over for as long as the shorter fade (T9). A cut with no fade is a hard join,
+            // which Audition does not link.
+            let shared = out.min(into);
+            shared > 0 && before.at.end - shared == after.at.start
         }
         _ => false,
     }

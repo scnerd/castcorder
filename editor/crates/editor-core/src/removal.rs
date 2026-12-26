@@ -1,4 +1,4 @@
-use crate::{Cut, CutError, CutList, Span};
+use crate::{Cut, CutError, CutList, Longer, Span};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,6 +10,9 @@ pub struct Own {
     pub by: i64,
     /// Crossfade length on this track.
     pub fade: i64,
+    /// Where one of the sides fades longer than that here.
+    #[serde(default)]
+    pub longer: Longer,
 }
 
 /// What one decision takes out, on every track.
@@ -49,6 +52,7 @@ impl Removal {
                 cut_out: self.cut.cut_out + own.by,
                 cut_in: self.cut.cut_in + own.by,
                 fade: own.fade,
+                longer: own.longer,
             },
             None => self.cut,
         })

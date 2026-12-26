@@ -107,6 +107,7 @@ fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
         cut_out,
         cut_in,
         fade,
+        longer: editor_core::Longer::default(),
     }
 }
 
@@ -304,6 +305,7 @@ fn t6_t7_a_cut_falls_elsewhere_on_one_track_and_a_silence_stays_on_its_own() {
             Own {
                 by: 30_000,
                 fade: 4000,
+                longer: editor_core::Longer::default(),
             },
         )]
         .into(),
@@ -344,6 +346,35 @@ fn t6_t7_a_cut_falls_elsewhere_on_one_track_and_a_silence_stays_on_its_own() {
     let doc = xml(&after);
     let duration = int(all(&doc, "session").next().unwrap(), "duration");
     assert_eq!(duration, LENGTH - 20_000);
+}
+
+#[test]
+fn t9_a_longer_fade_on_one_side_leaves_the_crossfade_linked() {
+    let made = two_voices_and_music();
+    let uneven = Cut {
+        longer: editor_core::Longer { out: 0, into: 7000 },
+        ..cut(100_000, 120_000, 1000)
+    };
+    let (even, uneven) = (
+        cut_text(&made, &[cut(100_000, 120_000, 1000)]).unwrap(),
+        cut_text(&made, &[uneven]).unwrap(),
+    );
+    check_consistent(&uneven);
+    let fades = |text: &str| -> Vec<(i64, i64, i64)> {
+        let doc = xml(text);
+        let bob = all(&doc, "audioTrack").nth(1).unwrap();
+        let clips = bob.children().filter(|n| n.has_tag_name("audioClip"));
+        let long = |clip: roxmltree::Node, name: &str| {
+            let fade = clip.children().find(|n| n.has_tag_name(name));
+            fade.map_or(0, |fade| int(fade, "endPoint") - int(fade, "startPoint"))
+        };
+        clips
+            .map(|c| (int(c, "startPoint"), long(c, "fadeIn"), long(c, "fadeOut")))
+            .collect()
+    };
+    let (even, uneven) = (fades(&even), fades(&uneven));
+    assert_eq!(even[0], uneven[0]);
+    assert_eq!((even[1].0, even[1].1 + 7000), (uneven[1].0, uneven[1].1));
 }
 
 #[test]

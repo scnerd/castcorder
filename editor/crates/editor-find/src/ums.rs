@@ -202,6 +202,7 @@ fn hush(around: &Surroundings, style: &JoinStyle, rate: u32) -> Option<(Span, (C
         cut_out: um.start - (fade - fade / 2),
         cut_in: um.end + fade / 2,
         fade,
+        longer: editor_core::Longer::default(),
     };
     (fade >= samples(0.02)).then_some((um, (cut, quiet)))
 }

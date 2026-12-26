@@ -262,6 +262,7 @@ impl PlanCut {
             cut_out: samples(self.cut_out, rate),
             cut_in: samples(self.cut_in, rate),
             fade: samples(self.fade, rate),
+            longer: editor_core::Longer::default(),
         }
     }
 }

@@ -579,7 +579,7 @@ function listen() {
   });
   // Scrolled by hand, the tracks show what is read then.
   box.addEventListener("scroll", () => {
-    if (Math.abs(box.scrollTop - scrolled) < 2) return;
+    if (!box || Math.abs(box.scrollTop - scrolled) < 2) return;
     scrolled = box.scrollTop;
     act.scrolled();
   });

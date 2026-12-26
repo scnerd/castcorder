@@ -1,5 +1,7 @@
 use crate::read;
-use editor_core::{Cut, Decision, Kind, Own, Recording, Review, Span, SuggestionId};
+use editor_core::{
+    Cut, Decision, Kind, Longer, Own, Recording, Review, Span, Suggestion, SuggestionId,
+};
 use editor_project::{
     Audio, Choice, Flag, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences,
     Progress, Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, TrackKind, episode,
@@ -117,6 +119,8 @@ struct Edges {
     cut_out: f64,
     cut_in: f64,
     fade: f64,
+    #[serde(default)]
+    longer: (f64, f64),
     /// Where it falls on tracks that do not go along, if that changes.
     own: Option<BTreeMap<String, OwnEdges>>,
     /// Whether it only silences who says it, if that changes.
@@ -128,6 +132,8 @@ struct Edges {
 struct OwnEdges {
     by: f64,
     fade: f64,
+    #[serde(default)]
+    longer: (f64, f64),
 }
 
 #[derive(Deserialize)]
@@ -291,11 +297,13 @@ impl Studio {
                         cut_out: samples(edges.cut_out, p.rate),
                         cut_in: samples(edges.cut_in, p.rate),
                         fade: samples(edges.fade, p.rate),
+                        longer: longer(edges.longer, p.rate),
                     };
                     let now = p.review()?.get(edges.id).ok_or("no such cut")?;
                     let samples = |own: &OwnEdges| Own {
                         by: samples(own.by, p.rate),
                         fade: samples(own.fade, p.rate),
+                        longer: longer(own.longer, p.rate),
                     };
                     let own = match &edges.own {
                         Some(own) => own.iter().map(|(t, o)| (t.clone(), samples(o))).collect(),
@@ -327,12 +335,13 @@ impl Studio {
             }
             "heard" => self.heard(read(input)?),
             "shape_part" => {
-                let (id, from, to, fade): (u64, f64, f64, f64) = read(input)?;
+                let (id, from, to, fade, more): (u64, f64, f64, f64, (f64, f64)) = read(input)?;
                 self.change(|p| {
                     let cut = Cut {
                         cut_out: samples(from, p.rate),
                         cut_in: samples(to, p.rate),
                         fade: samples(fade, p.rate),
+                        longer: longer(more, p.rate),
                     };
                     let audio = lock(&self.0.audio);
                     p.shape_part(
@@ -392,6 +401,7 @@ impl Studio {
                     p.keep_words(said, &words.cuts, audio)
                 })
             }
+            "settle" => self.settle(read(input)?),
             "ask_helper" => {
                 self.ask_helper()?;
                 self.state()
@@ -838,6 +848,20 @@ impl Studio {
         Ok(())
     }
 
+    /// Cuts what a cut beside it brought back, or leaves it in (L12), as one change.
+    fn settle(&self, (lost, go): (Vec<SuggestionId>, bool)) -> Result<Value> {
+        self.change(|project| {
+            self.library().keep_before(project)?;
+            let gone = project.settle(&lost, go)?;
+            // It is to be heard, with a little of what is around it.
+            let seconds = |samples: i64| samples as f64 / f64::from(project.rate);
+            gone.iter().try_for_each(|span| {
+                let (from, to) = (seconds(span.start) - 1.5, seconds(span.end) + 1.5);
+                (self.library()).keep_heard(&project.id, from.max(0.0), to, false)
+            })
+        })
+    }
+
     /// Makes a habit the show's setting, for this episode and the next.
     fn adopt(&self, setting: Setting) -> Result<Value> {
         let handoff = self.desk().handoff.clone();
@@ -1207,6 +1231,7 @@ fn describe(project: &Project, wrong: f64) -> Result<Value> {
         "length": review.map(|r| r.length() as f64 / f64::from(project.rate)),
         "cuts": cuts,
         "parts": project.parts().iter().map(|p| describe_part(p, project.rate)).collect::<Vec<_>>(),
+        "lost": project.lost().iter().map(|s| describe_lost(s, project.rate)).collect::<Vec<_>>(),
         "notes": (project.notes.iter())
             .map(|(at, f)| json!([*at as f64 / f64::from(project.rate), f.text, f.on]))
             .collect::<Vec<_>>(),
@@ -1220,6 +1245,19 @@ fn describe(project: &Project, wrong: f64) -> Result<Value> {
 }
 
 /// How a part looks to the page.
+fn describe_lost(small: &Suggestion, rate: u32) -> Value {
+    let seconds = |samples: i64| samples as f64 / f64::from(rate);
+    let Cut {
+        cut_out, cut_in, ..
+    } = small.cut();
+    json!({
+        "id": small.id(),
+        "kind": small.proposal().kind,
+        "from": seconds(cut_out),
+        "to": seconds(cut_in),
+    })
+}
+
 fn describe_part(part: &Part, rate: u32) -> Value {
     let seconds = |samples: i64| samples as f64 / f64::from(rate);
     json!({
@@ -1230,6 +1268,7 @@ fn describe_part(part: &Part, rate: u32) -> Value {
         "cut_out": seconds(part.cut.cut_out),
         "cut_in": seconds(part.cut.cut_in),
         "fade": seconds(part.cut.fade),
+        "longer": [seconds(part.cut.longer.out), seconds(part.cut.longer.into)],
         "why": part.why,
         "quoted": part.quoted,
         "confidence": part.confidence,
@@ -1255,6 +1294,13 @@ fn auto(project: &Project, kind: Kind, wrong: f64) -> Value {
     })
 }
 
+fn longer((out, into): (f64, f64), rate: u32) -> Longer {
+    Longer {
+        out: samples(out, rate),
+        into: samples(into, rate),
+    }
+}
+
 /// Where the cuts are that nobody has approved, in seconds.
 fn unheard(project: &Project) -> Vec<(f64, f64)> {
     let auto = project.auto();
@@ -1273,6 +1319,7 @@ fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
             "cut_out": seconds(cut.cut_out),
             "cut_in": seconds(cut.cut_in),
             "fade": seconds(cut.fade),
+            "longer": [seconds(cut.longer.out), seconds(cut.longer.into)],
         })
     };
     let scale = project.scale();
@@ -1289,7 +1336,11 @@ fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
                 "id": s.id(),
                 "cut": edges(s.cut()),
                 "own": s.own().iter().map(|(track, own)| {
-                    (track, json!({ "by": seconds(own.by), "fade": seconds(own.fade) }))
+                    (track, json!({
+                        "by": seconds(own.by),
+                        "fade": seconds(own.fade),
+                        "longer": [seconds(own.longer.out), seconds(own.longer.into)],
+                    }))
                 }).collect::<BTreeMap<_, _>>(),
                 "quiet": s.is_quiet(),
                 "was": edges(p.cut),

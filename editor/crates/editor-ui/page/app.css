@@ -162,6 +162,25 @@ input[type="checkbox"] {
   overflow-wrap: anywhere;
 }
 
+/* Something that the app does by itself, said once */
+#tip {
+  position: fixed;
+  right: 24px;
+  bottom: 88px;
+  width: min(320px, 80vw);
+  padding: 12px 14px;
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  background: var(--panel);
+  border: 2px solid var(--go);
+  border-radius: 8px;
+  z-index: 8;
+}
+#tip p {
+  margin: 0 0 4px;
+}
+
 /* Opening, setting up, waiting */
 .sheet {
   width: min(760px, 100%);
@@ -597,13 +616,28 @@ dialog::backdrop {
 }
 #nums {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 10px;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 6px 8px;
   align-items: center;
   font-variant-numeric: tabular-nums;
 }
 #nums label {
   color: var(--soft);
+  white-space: nowrap;
+}
+#nums input {
+  width: 100%;
+  padding-inline: 5px 2px;
+  appearance: textfield;
+}
+#nums input::-webkit-inner-spin-button {
+  display: none;
+}
+#nums #takes {
+  grid-column: span 2;
+}
+#nums #reset {
+  grid-column: span 2;
 }
 #way {
   display: grid;
@@ -632,7 +666,7 @@ dialog::backdrop {
 }
 /* Room for the list of cuts that are heard together. */
 #side:has(#several:not([hidden])) #nums {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px 6px;
   font-size: 13px;
 }
@@ -646,7 +680,10 @@ dialog::backdrop {
 }
 #side:has(#several:not([hidden])) #takes {
   grid-row: 3;
-  grid-column: 1 / 3;
+  grid-column: 1 / 4;
+}
+#side:has(#several:not([hidden])) #nums #reset {
+  grid-column: 4;
 }
 #side:has(#several:not([hidden])) #reset {
   grid-row: 3;

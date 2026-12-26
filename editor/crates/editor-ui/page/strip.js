@@ -3,6 +3,7 @@
 import { ask, attempt, state } from "/app.js";
 import { drawStrip, stripAt } from "/draw.js";
 import * as editor from "/editor.js";
+import { fadesOut, fadeTo, on as onTrack, reach } from "/removal.js";
 
 const NEAR = 10; // seconds that are shown
 const EDGE = 0.97; // how far across the page it turns,
@@ -147,6 +148,23 @@ export function shine(span) {
   draw();
 }
 
+// Makes one fade reach to `t`: on the one track if that has its own edges, or else on all. It stops
+// short of the cuts beside it.
+function faded({ cut, side, track }, t) {
+  const name = editor.tracks().find((one) => one.index === track)?.name;
+  const others = act.cuts().filter((c) => c.on && !same(c, cut));
+  for (const other of others) {
+    const [a, b] = reach(other);
+    if (side && a > cut.cut_in) t = Math.min(t, a - 0.01);
+    if (!side && b < cut.cut_out) t = Math.max(t, b + 0.01);
+  }
+  t = Math.max(0, Math.min(end(), t));
+  const own = cut.own?.[name];
+  const { fade, longer } = fadeTo(own ? onTrack(cut, name) : cut, side, t, cut.quiet ? cut.cut_in - cut.cut_out : Infinity);
+  if (own) cut.own = { ...cut.own, [name]: { ...own, fade, longer } };
+  else Object.assign(cut, { fade, longer });
+}
+
 const same = (a, b) => a.id === b.id && a.part === b.part;
 
 // What is shown, for finding what is at a place in it.
@@ -159,7 +177,7 @@ function listen() {
     e.preventDefault(); // the middle button would scroll by itself
     const on = stripAt(node, view(), e);
     if (!e.button && on.note) carried = { from: on.note[0], to: on.note[0] };
-    else if (!e.button && on.edge) drag = { ...on, cut: { ...on.cut }, moved: false };
+    else if (!e.button && on.cut && (on.edge || on.side >= 0)) drag = { ...on, cut: { ...on.cut }, moved: false };
     else down = { x: e.clientX, t: time(e), first, pans: e.button === 1, moved: false };
     node.setPointerCapture(e.pointerId);
   });
@@ -170,9 +188,10 @@ function listen() {
       return draw();
     }
     if (drag) {
-      const { cut, edge } = drag;
+      const { cut, edge, side } = drag;
       const least = cut.fade + 0.02;
-      if (edge === "cut_out") cut.cut_out = Math.max(cut.fade / 2, Math.min(on.t, cut.cut_in - least));
+      if (side >= 0) faded(drag, on.t);
+      else if (edge === "cut_out") cut.cut_out = Math.max(cut.cut_out - fadesOut(cut)[0], Math.min(on.t, cut.cut_in - least));
       else cut.cut_in = Math.min(end(), Math.max(on.t, cut.cut_out + least));
       drag.moved = true;
       return draw();
@@ -184,7 +203,7 @@ function listen() {
       node.style.cursor = "grabbing";
       return turn(down.first - ((e.clientX - down.x) / node.clientWidth) * wide, true);
     }
-    node.style.cursor = on.edge || on.note ? "ew-resize" : "text";
+    node.style.cursor = on.edge || on.note || on.side >= 0 ? "ew-resize" : "text";
     act.point(on);
   });
   node.addEventListener("pointerup", (e) => {
