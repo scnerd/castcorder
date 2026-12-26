@@ -11,14 +11,17 @@ const { page, ok, shot, project, until, run } = await open("Bread 22", 90, {
     ...speak(20, "What do you do with yours?"),
     ...speak(40, "The starter wants to be fed every day or it goes sour and then you have to begin again from the start which nobody likes."),
     ...speak(70, "Right, let us bake."),
+    ...speak(80, "So then we"),
+    ...speak(82, "leave it alone until the whole kitchen smells of bread and everyone comes down", 0.35),
   ],
   Ben: [
     ["Yeah.", 6.1, 6.5],
     ...speak(22.6, "Mine stays on the counter."),
     ...speak(44, "I never feed mine that often and it is still alive after ten years on a shelf."),
     ...speak(71.3, "Bake it is, and then we eat all of it."),
+    ["Hmmmm.", 82.5, 86.5],
   ],
-  Cat: [...speak(46, "Mine died twice.")],
+  Cat: [...speak(46, "Mine died twice."), ["Really?", 81.3, 81.8]],
 });
 await run(async () => {
   await page.click("#tab-parts");
@@ -30,7 +33,13 @@ await run(async () => {
       return `${p.querySelector(".who").textContent} ${lanes ? "over" : "alone"} ${p.querySelectorAll(".word").length}`;
     }),
   );
-  assert.deepEqual(lines, ["Ann over 28", "Ann alone 6", "Ben alone 5", "Ann over 45", "Ann alone 4", "Ben alone 10"]);
+  assert.deepEqual(lines, ["Ann over 28", "Ann alone 6", "Ben alone 5", "Ann over 45", "Ann alone 4", "Ben alone 10", "Ann over 19"]);
+  const boxes = await page.evaluate(() =>
+    [...document.querySelectorAll("#words p:last-of-type .lanes")].map((box) => [...box.children].map((n) => n.textContent).join(" ")),
+  );
+  assert.equal(boxes[0], "Cat Really?");
+  assert.ok(boxes.length === 2 && boxes[1].startsWith("Ann ") && boxes[1].endsWith("Ben Hmmmm."), JSON.stringify(boxes));
+  ok("only those who say something then have a line, and one's own words alone need none");
   ok("each turn is a paragraph, with those who talk during it");
   // Every word is at the same place across as what is said at that time.
   const words = await page.evaluate(() =>

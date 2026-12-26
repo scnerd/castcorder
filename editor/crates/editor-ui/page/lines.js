@@ -108,14 +108,16 @@ function broken(words, first, some) {
     now.push(i);
   }
   out.push(now);
-  return out.map((piece) => lined(words, first, piece));
+  // Where nobody else speaks, the words need no lines.
+  return out.flatMap((piece) => (piece.every((i) => words[i][0] === first) ? piece : [lined(words, first, piece)]));
 }
 
 function lined(words, first, piece) {
   const starts = [];
   for (const i of piece) if (!starts.length || words[i][2] > starts.at(-1) + 0.08) starts.push(words[i][2]);
   const column = (i) => starts.findLastIndex((t) => t <= words[i][2]) + 1;
-  const tracks = [first, ...new Set(piece.map((i) => words[i][0]).filter((t) => t !== first))];
+  const speak = new Set(piece.map((i) => words[i][0]));
+  const tracks = [first, ...[...speak].filter((t) => t !== first)].filter((t) => speak.has(t));
   const lines = tracks.map((track) => {
     const own = piece.filter((i) => words[i][0] === track);
     const at = own.map(column);
