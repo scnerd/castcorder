@@ -308,7 +308,7 @@ mod tests {
         let um = [vec![0.0; 9 * SAMPLE_RATE as usize], loud(200)].concat();
         assert!(worth_hearing(&um), "a short um after a long pause");
         // Nor can a phrase at the very start be that short.
-        assert!(LEAD >= LEFTOVER);
+        const { assert!(LEAD >= LEFTOVER) };
     }
 
     fn part(bytes: &[u8], start_ms: u64, end_ms: u64, probability: f32) -> Part {
