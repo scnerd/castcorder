@@ -118,6 +118,8 @@ pub struct App {
     pub relocate: Option<crate::library::Relocate>,
     /// The embedding app's update (cast-b3k).
     pub update: Option<crate::appupdate::AppUpdate>,
+    /// The embedding app's start at login (Settings, App).
+    pub start_at_login: Option<crate::loginitem::StartAtLogin>,
     /// The host's default for keeping WAVs after a verified FLAC (cast-yztg).
     pub keep_wav: crate::wavpolicy::KeepWav,
 }
@@ -143,6 +145,8 @@ fn settings_json(app: &App) -> String {
         "library": std::path::absolute(&app.library).unwrap_or_else(|_| app.library.clone()).display().to_string(),
         "library_movable": app.relocate.is_some(),
         "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "start_at_login": app.start_at_login.as_ref().map(|s| (s.on)()),
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
         "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
         "auto_updates": app.update.as_ref().and_then(|u| u.auto.as_ref()).map(|a| (a.on)()),
@@ -1171,7 +1175,7 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
         | (
             "POST",
             "/settings/library" | "/settings/update" | "/settings/update-check" | "/settings/beta"
-            | "/settings/auto-updates" | "/settings/storage",
+            | "/settings/auto-updates" | "/settings/start-at-login" | "/settings/storage",
         )
         | (
             "POST",
@@ -1258,6 +1262,24 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 None => text(409, "this app does not update itself".to_string()),
                 Some(a) => match (a.set)(on) {
                     Ok(()) => json(200, serde_json::json!({ "auto_updates": on }).to_string()),
+                    Err(e) => text(409, e),
+                },
+            }
+        }
+        // Start the app at login, as the tray menu's item does.
+        ("POST", "/settings/start-at-login") => {
+            #[derive(serde::Deserialize)]
+            struct Login {
+                on: bool,
+            }
+            let on = match serde_json::from_slice::<Login>(&req.body) {
+                Ok(l) => l.on,
+                Err(e) => return text(400, format!("bad json: {e}")),
+            };
+            match &app.start_at_login {
+                None => text(409, "this host has no app to start at login".to_string()),
+                Some(s) => match (s.set)(on) {
+                    Ok(()) => json(200, serde_json::json!({ "start_at_login": on }).to_string()),
                     Err(e) => text(409, e),
                 },
             }
@@ -1692,6 +1714,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1776,6 +1799,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1857,6 +1881,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1956,6 +1981,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2014,6 +2040,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2049,6 +2076,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2094,6 +2122,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2191,6 +2220,7 @@ mod tests {
             contact_links: None,
             relocate: None,
             update: None,
+            start_at_login: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();

@@ -1,6 +1,6 @@
 //! Home > Settings (docs/design.md "UI layout v2", cast-n56.2): you and
-//! your devices ([`super::person::PersonCard`]), appearance, the recordings
-//! folder with its free space, and how this host is reachable, in plain
+//! your devices ([`super::person::PersonCard`]), appearance, the app itself
+//! (start at login, reporting a bug), the recordings folder with its free space, and how this host is reachable, in plain
 //! words with the technical details folded.
 
 use serde::Deserialize;
@@ -75,6 +75,13 @@ struct SettingsView {
     /// The version running here; empty from a host older than the field.
     #[serde(default)]
     version: String,
+    /// The operating system the host runs on, for a bug report.
+    #[serde(default)]
+    os: String,
+    /// The app starts at login; `None` where no app embeds the host, which
+    /// hides the choice.
+    #[serde(default)]
+    start_at_login: Option<bool>,
 }
 
 /// How a status row reads: fine, needs a look, or off.
@@ -224,6 +231,27 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
             }
         })
     };
+    let set_login = move |input: web_sys::HtmlInputElement| {
+        let on = input.checked();
+        spawn_local(async move {
+            let body = serde_json::json!({ "on": on }).to_string();
+            match home_request("POST", "/settings/start-at-login", Some(body)).await {
+                Ok(_) => {
+                    data.update(|d| d.start_at_login = Some(on));
+                    message.set(if on {
+                        "Castcorder starts in the tray when you log in.".into()
+                    } else {
+                        "Castcorder no longer starts when you log in.".into()
+                    });
+                }
+                Err(e) => {
+                    // The switch goes back to what is so.
+                    input.set_checked(!on);
+                    message.set(e);
+                }
+            }
+        })
+    };
     // Check for an update now, as the tray menu does (the status line says
     // what it finds), or install the one downloaded.
     let check_updates = move |_| {
@@ -368,6 +396,23 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                 <div class="settings-line start">
                     <span class="settings-key">"Theme"</span>
                     <ThemeToggle ui=ui/>
+                </div>
+            </section>
+            <section id="settings-app" class="settings-card" aria-labelledby="h-app">
+                <h2 id="h-app">"App"</h2>
+                <Show when=move || data.get().start_at_login.is_some()>
+                    <label class="settings-line start">
+                        <input id="start-at-login" type="checkbox" role="switch" class="switch"
+                            prop:checked=move || data.get().start_at_login == Some(true)
+                            on:change=move |ev| set_login(event_target(&ev))/>
+                        <span class="settings-key">"Start at login"</span>
+                    </label>
+                    <span class="small muted">"Castcorder starts in the tray when you log in to this computer, so your call links work and contacts can reach you without opening it first."</span>
+                </Show>
+                <div class="settings-line start">
+                    <a id="settings-report-bug" class="btn tiny outline" target="_blank" rel="noopener noreferrer"
+                        href=move || data.with(|d| castcorder_core::bugreport::url(&d.version, &d.os))>"Report a bug"</a>
+                    <span class="small muted">"Opens a form on GitHub in your browser, with this version and system filled in."</span>
                 </div>
             </section>
             <section id="settings-storage" class="settings-card" aria-labelledby="h-storage">
