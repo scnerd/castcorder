@@ -176,6 +176,13 @@ impl Project {
         Ok(())
     }
 
+    /// Puts a part's edges exactly here, with a fade of this length, wherever the words are.
+    pub fn shape_part(&mut self, id: u64, cut: Cut, audio: &Audio) -> Result<()> {
+        let all = Span::new(cut.cut_out, cut.cut_in);
+        let said = audio.spoken(all).unwrap_or(all);
+        self.move_part(id, said, cut)
+    }
+
     /// Takes out words that the person picked, wherever they are (L7). What goes right beside them
     /// becomes one part with them, and so does the part `on_screen` if it is not answered yet. Any
     /// other part that they are in is about just these words from then on.

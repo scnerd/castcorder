@@ -62,7 +62,7 @@ await run(async () => {
   const shown = async () => (await project()).cuts.find((c) => c.kind === "um");
   const width = async () => (await shown()).cut.cut_in - (await shown()).cut.cut_out;
   const [id, narrow] = [(await shown()).id, await width()];
-  const slider = page.getByRole("slider", { name: "Pause left where an um was" });
+  const slider = page.getByRole("slider", { name: "Pause left in its place" });
   await slider.focus();
   for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowLeft");
   await until(async () => (await width()) > narrow + 0.1, "the cut to follow");
@@ -183,7 +183,7 @@ await run(async () => {
   ok("a line accepts what scores above it, and gives it back when it is moved again");
 
   assert.equal((await project()).auto.um.missing, 57, "two of the 59 that it takes");
-  assert.equal(await page.getByText("until a line can be suggested").count(), 0, "there are not that many");
+  assert.equal(await page.getByText("before a line is suggested").count(), 0, "there are not that many");
   await line.focus();
   await page.keyboard.press("Home");
   await until(async () => (await auto()) > 0, "some to be automatic");
@@ -193,12 +193,12 @@ await run(async () => {
   await page.keyboard.press("Enter");
   await until(async () => (await project()).cuts.filter((c) => c.decision === "accepted").length > earlier.filter((c) => c.decision === "accepted").length, "the next answer");
   await page.locator("#scores").getByRole("button", { name: "Accepted automatically" }).click();
-  await page.getByText("Accept or reject it to decide yourself").waitFor();
+  await page.getByText("Accepted automatically: score").waitFor();
   const had = await auto();
   await page.keyboard.press("r");
   await until(async () => (await auto()) === had - 1, "the person's answer to win");
-  await page.getByText("Accept or reject it to decide yourself").waitFor();
-  await page.getByText("You rejected 1 above the line").waitFor();
+  await page.getByText("Accepted automatically: score").waitFor();
+  await page.getByText("You rejected 1 above it").waitFor();
   await shot("through");
   await page.locator("#scores").getByRole("button", { name: "Accepted automatically" }).click();
   // A dot leads to its cut.

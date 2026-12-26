@@ -7,54 +7,78 @@ const GROUPS = [
     title: "Ums",
     ticks: [
       ["ums", "Find ums"],
-      ["talked_over", "Silence those that someone else talks over"],
+      ["talked_over", "Silence ums under other speech"],
     ],
     kind: "um",
-    numbers: [["joins.pause", "Pause left where an um was", 0, 3, 0.05, "s"]],
+    numbers: [["joins.pause", "Pause left in its place", 0, 3, 0.05, "s"]],
   },
   {
     title: "Pauses",
     tick: ["shorten_pauses", "Shorten long pauses"],
     kind: "pause",
     numbers: [
-      ["pauses.leave", "Leave pauses alone up to", 0.3, 5, 0.1, "s"],
-      ["pauses.longest", "Shorten longer ones to at most", 0.1, 5, 0.1, "s"],
-      ["pauses.share", "Share kept of the time past that limit", 0, 1, 0.05, ""],
+      ["pauses.leave", "Keep pauses up to", 0.3, 5, 0.1, "s"],
+      ["pauses.longest", "Shorten to at most", 0.1, 5, 0.1, "s"],
+      ["pauses.share", "Share of the excess to keep", 0, 1, 0.05, ""],
     ],
   },
   {
     title: "Fades",
     numbers: [
-      ["joins.fade_share", "Length, as a share of the quiet around the cut", 0.05, 1, 0.05, ""],
+      ["joins.fade_share", "Length, as a share of the quiet", 0.05, 1, 0.05, ""],
       ["joins.min_fade", "Shortest", 0, 1, 0.05, "s"],
       ["joins.max_fade", "Longest", 0.1, 3, 0.05, "s"],
-      ["joins.before_next", "Quiet kept before the next word", 0, 1, 0.05, "s"],
+      ["joins.before_next", "Quiet before the next word", 0, 1, 0.05, "s"],
     ],
   },
   {
     title: "Longer parts",
-    tick: ["parts", "Look for chatter around the show, retakes and production talk"],
+    tick: ["parts", "Suggest longer parts to cut"],
   },
   {
     title: "Clip edges",
     session: true,
     written: true,
-    tick: ["soften_edges", "Extend and fade every remaining clip"],
+    tick: ["soften_edges", "Extend and fade clips"],
     numbers: [
-      ["edges.extend", "Start clips earlier and end them later by", 0, 3, 0.05, "s"],
-      ["edges.fade", "Of that, faded", 0, 3, 0.05, "s"],
+      ["edges.extend", "Extend by", 0, 3, 0.05, "s"],
+      ["edges.fade", "Fade", 0, 3, 0.05, "s"],
     ],
   },
   {
     title: "Markers",
     written: true,
     ticks: [
-      ["mark_cuts", "Mark every cut, saying what it did"],
-      ["mark_left", "Mark ums that could not be cut, saying why"],
-      ["markers_in_files", "Put markers on the clips, in copies of the recordings", true],
+      ["mark_cuts", "Mark cuts"],
+      ["mark_left", "Mark ums that could not be cut"],
+      ["markers_in_files", "Put markers on the clips", true],
     ],
   },
 ];
+
+// What is only needed once is behind a "?" (docs/ui-text.md).
+const HINTS = {
+  talked_over: "Silences only the speaker of the um, and takes out no time",
+  "joins.pause": "How long the pause is where an um was cut",
+  "pauses.share": "How much of a pause is kept beyond the longest one allowed: 0 cuts all of it",
+  "joins.fade_share": "How much of the quiet around a cut the crossfade takes",
+  parts: "Chatter before and after the show, retakes and production talk",
+  soften_edges: "Starts every clip earlier and ends it later, with a fade",
+  mark_cuts: "A marker at every cut that says what was cut",
+  mark_left: "A marker that says why it could not be cut",
+  markers_in_files: "The markers move with the clips. They are saved in copies of the recordings.",
+};
+
+// The "?" of a setting and what it shows, or nothing if its name says it all.
+function help(key) {
+  if (!HINTS[key]) return [];
+  const text = el("p", { class: "soft hint", hidden: true }, HINTS[key]);
+  const mark = button("?", () => {
+    text.hidden = !text.hidden;
+    mark.setAttribute("aria-expanded", String(!text.hidden));
+  }, { class: "info", title: HINTS[key], "aria-label": "Help", "aria-expanded": "false" });
+  return [mark, text];
+}
 
 const sum = (all) => all.filter((c) => !c.quiet).reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0);
 const time = (s) => (s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`);
@@ -68,13 +92,13 @@ function impact({ cuts, left, parts }) {
   const typical = fades[fades.length >> 1]?.toFixed(2);
   const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
   return {
-    all: [`${count(cuts.length, "cut")}, ${time(sum(cuts))} shorter with all of them`, time(sum(cuts))],
-    Ums: [`${count(ums.length, "um")} to cut, ${left} that can't be cut cleanly`, ums.length],
+    all: [`${count(cuts.length, "cut")}, ${time(sum(cuts))} in all`, time(sum(cuts))],
+    Ums: [`${count(ums.length, "um")} to cut${left ? `, ${left} can't be cut cleanly` : ""}`, ums.length],
     Pauses: [
       `${count(pauses.length, "pause")} to shorten, ${time(sum(pauses))} less`,
       `${pauses.length}, ${time(sum(pauses))}`,
     ],
-    Fades: fades.length ? [`Half are longer than ${typical} s`, `${typical} s`] : ["", ""],
+    Fades: fades.length ? [`Typical length ${typical} s`, `${typical} s`] : ["", ""],
     "Longer parts": [`${count(parts.length, "part")} found`, parts.length],
   };
 }
@@ -114,7 +138,7 @@ export function panel(state, { tune, rest, find, episode, finder, more }) {
       },
     });
     inputs.push([key, (value) => (box.checked = value)]);
-    return el("label", { class: "tick" }, box, text);
+    return el("div", { class: "ticked" }, el("label", { class: "tick" }, box, text), ...help(key));
   };
   const number = ([key, text, min, max, step, unit]) => {
     const id = key.replace(".", "-");
@@ -157,7 +181,7 @@ export function panel(state, { tune, rest, find, episode, finder, more }) {
     return el(
       "div",
       { class: "knob" },
-      el("label", { for: id }, text),
+      el("div", { class: "ticked" }, el("label", { for: id }, text), ...help(key)),
       slider,
       el("span", { class: "unit" }, exact, el("span", {}, unit)),
     );
@@ -189,12 +213,12 @@ export function panel(state, { tune, rest, find, episode, finder, more }) {
     el(
       "p",
       { class: "soft" },
-      "Cuts you have answered, moved or marked stay as they are. The show remembers these settings for its next episode.",
+      "Saved for this show. Cuts you have answered do not change.",
     ),
     el(
       "div",
       { class: "row" },
-      button("Back to the defaults", () => {
+      button("Reset to defaults", () => {
         const { hearing, prompt } = style;
         style = { ...structuredClone(state.defaults), hearing, prompt };
         fill();

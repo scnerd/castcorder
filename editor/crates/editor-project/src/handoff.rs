@@ -142,6 +142,14 @@ pub fn marks(project: &Project, edit: &Edit) -> Result<Vec<Mark>> {
             });
         }
     }
+    for (at, text) in &project.notes {
+        marks.push(Mark {
+            at: cuts_free(*at, cuts),
+            or: Vec::new(),
+            track: None,
+            name: if text.is_empty() { "Marker" } else { text }.into(),
+        });
+    }
     if project.style.mark_left {
         marks.extend(project.left.iter().filter_map(|left| left_mark(left, cuts)));
     }

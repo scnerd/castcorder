@@ -63,6 +63,9 @@ pub struct Project {
     pub(crate) parts: Vec<Part>,
     #[serde(default)]
     pub(crate) next_part: u64,
+    /// Markers the person put anywhere, by when they are, with what they say.
+    #[serde(default)]
+    pub notes: BTreeMap<i64, String>,
     /// Habits that became settings during this episode.
     #[serde(default)]
     pub adopted: Vec<Setting>,
@@ -93,6 +96,7 @@ impl Project {
             scale: None,
             parts: Vec::new(),
             next_part: 0,
+            notes: BTreeMap::new(),
             adopted: Vec::new(),
             handed_over: None,
         }
@@ -293,6 +297,7 @@ impl Project {
             || self.gone().next().is_some()
             || self.parts.iter().any(|p| p.marker.is_some())
             || !self.auto().is_empty()
+            || !self.notes.is_empty()
     }
 
     /// How many cuts are proposed, and how many are answered. One in a part that goes needs none.

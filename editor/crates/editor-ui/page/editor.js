@@ -106,11 +106,11 @@ export function follow() {
     const now = await ask("copy").catch(() => null);
     if (!root) return;
     const changed = JSON.stringify(now) !== JSON.stringify(kept);
-    if (now?.left && now.left !== kept?.left && kept) say("You changed the cut copy yourself, so it stays as it is. Another one goes on from here.");
+    if (now?.left && now.left !== kept?.left && kept) say("You changed the cut copy, so it is left alone. The next save starts a new one.");
     kept = now;
     if (wanted && now && !now.busy) {
       wanted = false;
-      if (!now.error) say(now.path ? `Saved ${name(now.path)}, ${contents(now.saved)}.` : "There is nothing to save yet: accept a cut first.");
+      if (!now.error) say(now.path ? `Saved ${name(now.path)}, ${contents(now.saved)}.` : "Nothing to save yet.");
     }
     if (changed && tab === "write") write.render();
     saved();
@@ -141,13 +141,13 @@ let tally = "";
 function saved() {
   const { saved: last, error, current, busy, path } = kept || {};
   const all = error
-    ? "Every answer is kept in this app."
+    ? ""
     : path && last && current && !busy
-      ? `Every answer is saved, also in the cut copy ${when(last)}.`
+      ? `Cut copy saved ${when(last)}.`
       : path && last && !busy && !state.preferences.follow
-        ? `Every answer is kept in this app. The cut copy is from before your last change, ${when(last)}.`
-        : "Every answer is saved.";
-  $("tally").textContent = `${tally ? `${tally}. ` : ""}${all}`;
+        ? `Cut copy out of date, saved ${when(last)}.`
+        : "";
+  $("tally").textContent = [tally, all].filter(Boolean).join(". ");
   const button = $("save");
   if (button) {
     button.disabled = wanted;
@@ -156,7 +156,7 @@ function saved() {
   // It stays until a save works out, on every tab.
   const trouble = $("trouble");
   trouble.hidden = !error;
-  const text = error ? `The Audition copy is not saved: ${error}. Your answers are safe in this app.` : "";
+  const text = error ? `The cut copy could not be saved: ${error}. Your answers are safe.` : "";
   if ($("why").textContent !== text) $("why").textContent = text;
 }
 
@@ -188,18 +188,22 @@ export function at(seconds) {
 
 function whole() {
   if (!root) return;
-  const { length, cuts, parts: longer } = project();
+  const { length, cuts, parts: longer, notes } = project();
   const now = { cut: tab === "cuts" ? pass.place() : null, part: tab === "parts" ? parts.place() : null };
-  drawOver($("over"), { peaks, tracks: tracks(), length, cuts, parts: longer, ...now });
+  const heard = tab === "parts" ? parts.listened() : [];
+  const head = tab === "parts" ? parts.head() : null;
+  drawOver($("over"), { peaks, tracks: tracks(), length, cuts, parts: longer, notes: notes.map(([t]) => t), heard, head, ...now });
 }
+export const redrawOver = whole;
 
-// A click on the whole episode goes to a longer part if it is on one, and to the nearest cut if
-// not. The marks along the bottom are always the cuts.
+// A click on the whole episode goes to a longer part if it is on one. If not, it goes there in the
+// transcript, or to the nearest cut on the other tabs. The marks along the bottom are always the cuts.
 function jump(e) {
   const { length, cuts, parts: longer } = project();
   const { t, reach, marks } = overAt($("over"), e, length);
   const on = longer.find((p) => t > p.cut_out - reach && t < p.cut_in + reach);
   if (on && !marks) return go("parts", on.id, true);
+  if (tab === "parts" && !marks) return parts.seek(t);
   const far = (c) => Math.abs(c.cut.cut_out - t);
   const nearest = [...cuts].sort((a, b) => far(a) - far(b))[0];
   if (nearest) go("cuts", nearest.id, true);
@@ -228,7 +232,7 @@ async function look(sound) {
 const undo = () =>
   once(async () => {
     if (!root || !state.undo) return;
-    VIEWS[tab].quiet();
+    (VIEWS[tab].settle || VIEWS[tab].quiet)();
     const { style, auto, ...was } = structuredClone(project());
     if (!(await change("undo")) || !root) return;
     const now = project();
@@ -239,7 +243,7 @@ const undo = () =>
       if (same(was.cuts, now.cuts) && same(was.parts, now.parts)) return go("cuts");
     }
     const said = {
-      parts: (p) => JSON.stringify([p.choice, p.marker, p.cut_out, p.cut_in]),
+      parts: (p) => JSON.stringify([p.choice, p.marker, p.cut_out, p.cut_in, p.fade]),
       cuts: (c) => JSON.stringify([c.decision, c.marker, c.cut, c.own, c.quiet]),
     };
     for (const name of ["parts", "cuts"]) {
@@ -316,7 +320,7 @@ function build() {
         { id: "trouble", role: "alert", hidden: true },
         el("p", { id: "why" }),
         plain("Try again", () => save()),
-        plain("Save it somewhere else", () => go("write")),
+        plain("Save under another name", () => go("write")),
       ),
     ),
     el("div", { id: "desk" }, el("div", { id: "bench" }), tuner.node),

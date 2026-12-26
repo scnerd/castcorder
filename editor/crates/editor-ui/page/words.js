@@ -1,5 +1,5 @@
-// The transcript as a document: words are selected as in any text editor, and what goes is struck
-// out where it was said (L7).
+// The transcript as a document: it has a cursor, words are selected and deleted as in any text
+// editor, and what goes is struck out where it was said (L7).
 import { button, el, state } from "/app.js";
 import { clock } from "/draw.js";
 import { name, paragraphs, set } from "/lines.js";
@@ -10,17 +10,22 @@ const WORDS = 120; // a part with more words than this is folded, down to the on
 const ENDS = 45;
 
 let box = null; // the document while it is on the page
-let pop = null; // what can be done with the words that are selected
-let act = {}; // what the tab does: {cut, keep, play, shift, drop, back, quiet, chosen}
+let caret = null; // the cursor
+let menu = null; // what a right click offers
+let act = {}; // what the tab does: {cut, shift, drop, back, moved, menu, ear}
 let all = []; // every word: [track, text, start, end], in the order they start
 let nodes = []; // and what shows it
 let marks = []; // what becomes of each: "", "gone", "maybe" or "small"
+let turns = []; // the paragraphs: {from, to, ear}, with the button that shows what was heard
+let flags = []; // the markers in the text
 let small = new Map(); // the small cut that a word goes with
 let lit = new Set(); // the words that are being said
-let sel = null; // what is selected, as places in `all`: {anchor, focus}
+let sel = null; // from where to where is selected: {anchor, focus, side}. A place is before the word
+// with that number, and the cursor is shown beside the word after it, or before it if side is -1.
 let part = null; // the part on screen, with its edges as they are shown
 let fold = null; // the words of it that are folded, as first and last place
 let whole = false; // whether they were asked for
+let looked = 0; // when the person last scrolled by hand
 
 const project = () => state.project;
 const middle = ([, , a, b]) => (a + b) / 2;
@@ -42,8 +47,9 @@ function since(t) {
 export function start(node, doing) {
   box = node;
   act = doing;
-  [all, nodes, marks, lit, sel, part, fold, whole] = [[], [], [], new Set(), null, null, null, false];
-  pop = el("div", { id: "pop", role: "toolbar", "aria-label": "The selected words", hidden: true });
+  [all, nodes, marks, turns, flags, lit, sel, part, fold, whole] = [[], [], [], [], [], new Set(), null, null, null, false];
+  caret = el("i", { id: "caret", hidden: true });
+  menu = el("div", { id: "menu", role: "menu", hidden: true });
   listen();
 }
 export function stop() {
@@ -60,17 +66,51 @@ export function fill(words) {
     return node;
   });
   marks = all.map(() => "");
-  const lines = paragraphs(all).map((turn) =>
-    el("p", {}, el("span", { class: "soft" }, clock(turn.start)), " ", name(turn.track), " ", ...set(all, turn, (i) => nodes[i])),
+  const laid = paragraphs(all);
+  turns = laid.map((turn, i) => {
+    // Until its last word ends, as the silence after that need not be heard.
+    const next = laid[i + 1]?.start ?? project().length;
+    const to = Math.max(turn.start + 0.1, ...all.slice(since(turn.start), since(next)).map((word) => word[3]));
+    const ear = button("", () => act.ear(turn.start, to), { class: "ear", tabIndex: -1 });
+    return { from: turn.start, to, ear };
+  });
+  const lines = laid.map((turn, i) =>
+    el("p", {}, turns[i].ear, el("span", { class: "soft" }, clock(turn.start)), " ", name(turn.track), " ", ...set(all, turn, (i) => nodes[i])),
   );
   if (!lines.length) lines.push(el("p", { class: "soft" }, "Nothing is said in this episode."));
-  box.replaceChildren(...lines, pop);
+  box.replaceChildren(...lines, caret);
+  document.body.append(menu);
+}
+
+// Shows how much of each paragraph was listened to, as `share(from, to)` says, from 0 to 1.
+export function heard(share) {
+  for (const { from, to, ear } of turns) {
+    const much = Math.round(share(from, to) * 100);
+    if (ear.dataset.much === String(much)) continue;
+    ear.dataset.much = much;
+    ear.style.setProperty("--much", `${much}%`);
+    ear.title = `${much === 100 ? "Heard" : much ? `${much}% heard` : "Unheard"}. Click to change.`;
+    ear.setAttribute("aria-label", ear.title);
+  }
+}
+
+// Shows the markers, which are at these moments and say this.
+export function flag(notes) {
+  flags.forEach((n) => n.remove());
+  flags = [];
+  for (const [t, text] of notes) {
+    const word = nodes[Math.min(since(t - 0.01), nodes.length - 1)];
+    if (!word) return;
+    flags.push(el("span", { class: "flag", title: text || "Marker" }, "\u2691"));
+    word.before(flags.at(-1));
+  }
 }
 
 // Shows what goes and what may go, as the project is now. `now` is the part on screen.
-export function draw(now) {
+// `still` keeps the words where they are, so a long one is not folded.
+export function draw(now, still = false) {
   if (!box) return;
-  if (now?.id !== part?.id) whole = false;
+  if (now?.id !== part?.id) whole = still;
   part = now && { ...now };
   small = new Map();
   for (const c of project().cuts) {
@@ -80,7 +120,7 @@ export function draw(now) {
   }
   strike();
   handles();
-  offer();
+  place();
 }
 
 // Shows an edge of the part somewhere else while it is dragged.
@@ -117,7 +157,7 @@ function handles() {
     if (t > part.cut_out && t < part.cut_in) going.push(i);
   }
   if (!going.length) return;
-  const edge = (name) => el("span", { class: "edge", "data-edge": name, title: "Drag this through the words" });
+  const edge = (name) => el("span", { class: "edge", "data-edge": name, title: "Drag to move this edge" });
   nodes[going[0]].before(edge("cut_out"));
   // Words of several people may end the part together. The last to start is not always the last line.
   nodes[going.at(-1)].after(edge("cut_in"));
@@ -137,15 +177,29 @@ function unfold() {
   handles();
 }
 
+// Where something is in the document, however far that is scrolled.
+function spot(node) {
+  const [r, area] = [node.getBoundingClientRect(), box.getBoundingClientRect()];
+  return { left: r.left - area.left, top: r.top - area.top + box.scrollTop, width: r.width, height: r.height };
+}
+
 // Brings the part on screen into view.
 export function show() {
   const first = box?.querySelector(".edge");
-  if (first) box.scrollTop = first.offsetTop - box.clientHeight / 3;
+  if (first) box.scrollTop = spot(first).top - box.clientHeight / 3;
+}
+
+// Brings what is said at `t` into view, with the cursor there.
+export function visit(t) {
+  if (!box || !nodes.length) return;
+  put(Math.min(since(t), all.length - 1), 1);
+  reveal(nodes[sel.focus]);
 }
 
 function reveal(node) {
-  const top = node.offsetTop - box.scrollTop;
-  if (top < 0 || top + node.offsetHeight * 2 > box.clientHeight) box.scrollTop = node.offsetTop - box.clientHeight / 3;
+  const { top, height } = spot(node);
+  const seen = top - box.scrollTop;
+  if (seen < 0 || seen + height * 2 > box.clientHeight) box.scrollTop = top - box.clientHeight / 3;
 }
 
 // Lights up what is said at `t`, or nothing.
@@ -159,7 +213,8 @@ export function now(t) {
   for (const i of lit) if (!said.has(i)) nodes[i].classList.remove("now");
   for (const i of said) {
     if (lit.has(i)) continue;
-    reveal(nodes[i]);
+    // Someone who looks around while it plays is left alone.
+    if (performance.now() - looked > 5000) reveal(nodes[i]);
     nodes[i].classList.add("now");
   }
   lit = said;
@@ -167,30 +222,31 @@ export function now(t) {
 
 // ---- what is selected
 
-// From when to when the words are that were picked, and the places of all words in between. A cut
-// takes that time from everyone, so what others say meanwhile is selected with it.
-const span = () => {
-  const [a, b] = [all[sel.anchor], all[sel.focus]];
-  return [Math.min(a[2], b[2]), Math.max(a[3], b[3])];
-};
-function chosen() {
-  if (!sel) return [];
-  const [from, to] = span();
+const isGone = (i) => marks[i] === "gone" || marks[i] === "small";
+const range = () => (sel && sel.anchor !== sel.focus ? [Math.min(sel.anchor, sel.focus), Math.max(sel.anchor, sel.focus) - 1] : null);
+// The word the cursor is at.
+const beside = () => (sel ? Math.max(0, Math.min(all.length - 1, sel.side < 0 ? sel.focus - 1 : sel.focus)) : null);
+
+// The places of all words from one to another. A cut takes that time from everyone, so what others
+// say meanwhile is selected with it.
+const span = (first, last) => [Math.min(all[first][2], all[last][2]), Math.max(all[first][3], all[last][3])];
+function between(first, last) {
+  const [from, to] = span(first, last);
   const some = [];
   for (let i = since(from - 15); i < all.length && all[i][2] < to; i++) {
     const t = middle(all[i]);
-    if (i === sel.anchor || i === sel.focus || (t > from && t < to)) some.push(i);
+    if (i === first || i === last || (t > from && t < to)) some.push(i);
   }
   return some;
 }
+const chosen = () => (range() ? between(...range()) : []);
 
-// What is selected: from when to when, how many words, whether some of them stay or go as it is
-// now, and the small cuts they are in.
-export function selection() {
-  if (!sel) return null;
-  const places = chosen();
+// From when to when some words are, how many, whether some of them stay or go as it is now, the
+// small cuts they are in, who says them, and what is said.
+function about(first, last) {
+  const places = between(first, last);
   const has = (...wanted) => places.some((i) => wanted.includes(marks[i]));
-  const [from, to] = span();
+  const [from, to] = span(first, last);
   return {
     from,
     to,
@@ -198,47 +254,120 @@ export function selection() {
     stays: has("", "maybe", "small"),
     goes: has("gone", "maybe", "small"),
     cuts: [...new Set(places.map((i) => small.get(all[i])).filter((id) => id !== undefined))],
+    text: places.map((i) => all[i][1]).join(" "),
   };
 }
 
-export function select(anchor, focus) {
+// What is selected, or nothing if there is only the cursor.
+export const selection = () => (range() ? about(...range()) : null);
+// The word that the cursor is at, in the same way.
+export const word = () => (sel && all.length ? about(beside(), beside()) : null);
+// The moment that the cursor is at.
+export const cursor = () => (sel && all.length ? all[beside()][sel.side < 0 ? 3 : 2] : null);
+
+function select(anchor, focus, side = 1) {
   const before = chosen();
-  sel = anchor === null ? null : { anchor, focus };
+  sel = { anchor, focus, side: focus === 0 ? 1 : focus >= all.length ? -1 : side };
   const after = new Set(chosen());
   for (const i of before) if (!after.has(i)) nodes[i].classList.remove("sel");
   for (const i of after) nodes[i].classList.add("sel");
-  offer();
-  act.chosen();
+  place();
 }
-export const clear = () => sel && select(null);
+const put = (at, side) => select(at, at, side);
 
-// What can be done with them, right below them.
-let dragging = false;
-function offer() {
-  if (!box) return;
-  pop.hidden = !sel || dragging;
-  if (pop.hidden) return;
-  const now = selection();
-  const tool = (text, hint, does, more) => {
-    const node = button(text, does, { class: "b small", ...more });
-    node.append(" ", el("small", {}, hint));
-    return node;
-  };
-  pop.replaceChildren(
-    ...(now.stays ? [tool("Cut", "Delete", () => act.cut("cut"), { class: "b small go" })] : []),
-    ...(now.goes ? [tool(marks[chosen()[0]] === "maybe" ? "Keep" : "Put back", "R", act.keep)] : []),
-    tool(now.count > 1 ? "Play these" : "Play from here", "Space", act.play),
-  );
-  const places = chosen().filter((i) => !nodes[i].hidden);
-  const height = (i) => nodes[i].offsetTop;
-  const first = nodes[places.reduce((a, b) => (height(b) < height(a) ? b : a), places[0])];
-  const last = nodes[places.reduce((a, b) => (height(b) >= height(a) ? b : a), places[0])];
-  const below = last.offsetTop + last.offsetHeight + 4;
-  const fits = below + pop.offsetHeight < box.scrollTop + box.clientHeight || first.offsetTop < pop.offsetHeight + 4;
-  pop.style.top = `${fits ? below : Math.max(first.offsetTop, box.scrollTop + pop.offsetHeight + 4) - pop.offsetHeight - 4}px`;
-  const left = (fits ? last : first).offsetLeft;
-  pop.style.left = `${Math.max(4, Math.min(left, box.clientWidth - pop.offsetWidth - 8))}px`;
+// Puts the cursor at what is said at `t`, without anyone having asked for it.
+export function follow(t) {
+  if (!box || !all.length || range()) return;
+  let i = since(t + 0.001) - 1;
+  if (i < 0 || all[i][3] < t) i++;
+  put(Math.min(i, all.length - 1), 1);
 }
+
+// Shows the cursor where it is.
+export function place() {
+  if (!box) return;
+  const node = sel && nodes[beside()];
+  caret.hidden = !node || node.hidden || Boolean(range());
+  if (caret.hidden) return;
+  const { left, top, width, height } = spot(node);
+  caret.style.left = `${left + (sel.side < 0 ? width : 0) - 1}px`;
+  caret.style.top = `${top}px`;
+  caret.style.height = `${height}px`;
+  // It is seen right where it went, and blinks after that.
+  caret.style.animation = "none";
+  caret.offsetWidth;
+  caret.style.animation = "";
+}
+
+// The person moved the cursor, or selected something else.
+function moved(...to) {
+  select(...to);
+  act.moved();
+}
+
+// Cuts the word before the cursor or the one after it. The cursor goes past it, so that doing it
+// again takes the next one.
+function erase(by) {
+  let i = by < 0 ? sel.focus - 1 : sel.focus;
+  while (nodes[i] && (isGone(i) || nodes[i].hidden)) i += by;
+  if (!nodes[i]) return;
+  const now = about(i, i);
+  if (by < 0) put(i, 1);
+  else put(i + 1, -1);
+  reveal(nodes[i]);
+  act.cut("cut", now);
+}
+
+// Once what was selected is cut, the cursor is where it began.
+export function collapse() {
+  if (range()) put(range()[0], 1);
+}
+
+// ---- what a right click offers
+
+function offer(x, y) {
+  const all = act.menu();
+  const items = all.map((one) =>
+    one
+      ? button([one.text], () => {
+          hide();
+          one.does();
+        }, { role: "menuitem", disabled: Boolean(one.off) })
+      : el("hr", {}),
+  );
+  all.forEach((one, i) => one?.hint && items[i].append(el("small", {}, one.hint)));
+  menu.replaceChildren(...items);
+  menu.hidden = false;
+  menu.style.left = `${Math.max(4, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(4, y + menu.offsetHeight > innerHeight - 4 ? y - menu.offsetHeight : y)}px`;
+  menu.querySelector("button:enabled")?.focus({ focusVisible: false });
+}
+function hide() {
+  if (!menu || menu.hidden) return false;
+  menu.hidden = true;
+  box?.focus({ preventScroll: true });
+  return true;
+}
+addEventListener("pointerdown", (e) => menu && !menu.contains(e.target) && hide(), true);
+addEventListener("blur", hide);
+addEventListener("resize", () => {
+  hide();
+  place();
+});
+addEventListener(
+  "keydown",
+  (e) => {
+    if (!menu || menu.hidden) return;
+    const items = [...menu.querySelectorAll("button:enabled")];
+    const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (by) items.at((items.indexOf(document.activeElement) + by) % items.length)?.focus();
+    else if (e.key === "Escape" || e.key === "Tab") hide();
+    else if (e.key !== "Enter" && e.key !== " ") return void hide();
+    if (by || e.key === "Escape" || e.key === "Tab") e.preventDefault();
+    e.stopPropagation();
+  },
+  true,
+);
 
 // ---- the mouse
 
@@ -258,37 +387,55 @@ function wordAt(x, y) {
   return best?.i ?? null;
 }
 
+// Which side of a word is closer: 1 for its start and -1 for its end.
+function sideOf(i, x) {
+  const r = nodes[i].getBoundingClientRect();
+  return x > (r.left + r.right) / 2 ? -1 : 1;
+}
+
 function listen() {
   let edge = null; // the edge that is dragged, and the word it is at
   let word = null;
+  let first = null; // the word that a selection was started at
   let mouse = null; // where it is while words are selected
   let timer = null;
+  let taps = { n: 0, at: 0, x: 0, y: 0 }; // clicks right after each other in one place
   const follow = () => {
     const i = wordAt(mouse.x, mouse.y);
-    if (i !== null && i !== sel?.focus) select(sel.anchor, i);
+    if (i === null || (i === first && !range())) return;
+    if (i >= first) select(first, i + 1, -1);
+    else select(first + 1, i, 1);
   };
   const end = () => {
     clearInterval(timer);
+    if (mouse) act.moved();
     mouse = null;
-    dragging = false;
   };
   box.addEventListener("pointerdown", (e) => {
-    if (e.button || e.target.closest("#pop,.folded")) return;
+    if (e.button || e.target.closest(".folded,.ear")) return;
     // The scroll bar is not a place in the text.
     if (e.target === box && e.offsetX > box.clientWidth) return;
     edge = e.target.closest(".edge")?.dataset.edge ?? null;
     word = null;
     const i = edge ? null : wordAt(e.clientX, e.clientY);
-    act.quiet();
-    if (!edge && i === null) return clear();
+    if (!edge && i === null) return;
     e.preventDefault();
-    // The keys that do not mean anything for words stay with the part.
-    document.activeElement?.blur();
+    box.focus({ preventScroll: true, focusVisible: false });
     box.setPointerCapture(e.pointerId);
-    if (edge) return clear();
-    dragging = true;
+    if (edge) return;
     mouse = { x: e.clientX, y: e.clientY };
-    select(e.shiftKey && sel ? sel.anchor : i, i);
+    first = i;
+    const more = e.timeStamp - taps.at < 450 && Math.hypot(e.clientX - taps.x, e.clientY - taps.y) < 6;
+    taps = { n: more ? taps.n + 1 : 1, at: e.timeStamp, x: e.clientX, y: e.clientY };
+    const line = taps.n > 2 && [...nodes[i].closest("p").querySelectorAll(".word")].map((n) => +n.dataset.i);
+    if (line) select(Math.min(...line), Math.max(...line) + 1, -1);
+    else if (taps.n === 2) select(i, i + 1, -1);
+    else if (e.shiftKey && sel) select(sel.anchor, i >= sel.anchor ? i + 1 : i, i >= sel.anchor ? -1 : 1);
+    else {
+      const side = sideOf(i, e.clientX);
+      put(side < 0 ? i + 1 : i, side);
+    }
+    if (e.shiftKey) first = sel.anchor;
     // Past the top or the bottom, the rest comes into view.
     timer = setInterval(() => {
       const area = box.getBoundingClientRect();
@@ -300,6 +447,7 @@ function listen() {
   });
   box.addEventListener("pointermove", (e) => {
     if (mouse) {
+      if (Math.abs(e.clientX - mouse.x) + Math.abs(e.clientY - mouse.y) < 1) return;
       mouse = { x: e.clientX, y: e.clientY };
       return follow();
     }
@@ -313,47 +461,73 @@ function listen() {
   box.addEventListener("pointerup", () => {
     const was = edge;
     edge = null;
-    if (mouse) {
-      end();
-      offer();
-    }
+    end();
     if (was && word) act.drop(was, ...word);
   });
   box.addEventListener("pointercancel", () => {
     if (edge) act.back();
     edge = null;
     end();
-    offer();
   });
+  box.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!all.length) return;
+    // The key for it means the cursor, and the mouse what it is over.
+    if (e.pointerType === "mouse" || e.button === 2) {
+      const i = wordAt(e.clientX, e.clientY);
+      if (i === null) return;
+      if (!chosen().includes(i)) {
+        const side = sideOf(i, e.clientX);
+        moved(side < 0 ? i + 1 : i, side < 0 ? i + 1 : i, side);
+      }
+      return offer(e.clientX, e.clientY);
+    }
+    if (!sel) put(0, 1);
+    const r = nodes[beside()].getBoundingClientRect();
+    offer(r.left, r.bottom + 2);
+  });
+  box.addEventListener("wheel", () => (looked = performance.now()), { passive: true });
 }
 
 // ---- the keys
 
 // The word straight above or below another one, or the same if there is none.
-function beside(i, by) {
-  const at = nodes[i];
-  const x = at.offsetLeft + at.offsetWidth / 2;
+function level(i, by) {
+  const at = spot(nodes[i]);
+  const x = at.left + at.width / 2;
   let best = i;
   let line = Infinity; // how far away the line is that `best` is on
   let away = Infinity;
   // Lines that belong together are not in the order of their words, so some more are looked at.
   for (let j = i - 150; j < i + 150; j++) {
-    const node = nodes[j];
-    const down = node && !node.hidden ? (node.offsetTop - at.offsetTop) * by : 0;
+    if (!nodes[j] || nodes[j].hidden) continue;
+    const node = spot(nodes[j]);
+    const down = (node.top - at.top) * by;
     if (down < 4 || down > line + 4) continue;
-    const far = Math.abs(node.offsetLeft + node.offsetWidth / 2 - x);
+    const far = Math.abs(node.left + node.width / 2 - x);
     if (down < line - 4 || far < away) [best, away, line] = [j, far, Math.min(line, down)];
   }
   return best;
 }
 
-function step(i, name) {
-  if (name === "arrowup") return beside(i, -1);
-  if (name === "arrowdown") return beside(i, 1);
-  const by = name === "arrowleft" ? -1 : 1;
-  let to = i + by;
-  while (nodes[to]?.hidden) to += by;
-  return nodes[to] ? to : i;
+// Where a key takes the cursor: a place, and which side of it.
+function step(name, ctrl) {
+  const now = beside();
+  if (ctrl && name === "home") return [0, 1];
+  if (ctrl && name === "end") return [all.length, -1];
+  if (name === "home" || name === "end") {
+    const { top } = spot(nodes[now]);
+    const line = nodes.map((n, i) => i).slice(Math.max(0, now - 60), now + 60).filter((i) => !nodes[i].hidden && Math.abs(spot(nodes[i]).top - top) < 4);
+    return name === "home" ? [Math.min(...line), 1] : [Math.max(...line) + 1, -1];
+  }
+  if (name === "arrowup" || name === "arrowdown") {
+    const to = level(now, name === "arrowup" ? -1 : 1);
+    return sel.side < 0 ? [to + 1, -1] : [to, 1];
+  }
+  let to = name === "arrowleft" ? sel.focus - 1 : sel.focus;
+  while (nodes[to]?.hidden) to += name === "arrowleft" ? -1 : 1;
+  if (!nodes[to]) return [sel.focus, sel.side];
+  return name === "arrowleft" ? [to, 1] : [to + 1, -1];
 }
 
 // Does what a key means in the text. False if it means nothing there.
@@ -361,36 +535,22 @@ export function press(e) {
   if (!box || !nodes.length || e.altKey || document.querySelector("dialog[open]")) return false;
   if (e.target.matches("input,select,summary")) return false;
   const name = e.key.toLowerCase();
-  if (e.target.matches("button") && (name === "enter" || name === " ") && !e.target.closest("#bar")) return false;
-  const arrow = /^arrow(left|right|up|down)$/.test(name);
   const ctrl = e.ctrlKey || e.metaKey;
-  if (!sel) {
-    if (!arrow || ctrl || e.target !== box) return false;
-    const first = part ? since(part.cut_out) : 0;
-    select(Math.min(first, all.length - 1), Math.min(first, all.length - 1));
-  } else if (arrow && !ctrl) {
-    const to = step(sel.focus, name);
-    act.quiet();
-    select(e.shiftKey ? sel.anchor : to, to);
-    reveal(nodes[to]);
-    offer();
-  } else {
-    const does = {
-      delete: () => act.cut("cut"),
-      backspace: () => act.cut("cut"),
-      enter: () => act.cut("cut"),
-      o: () => act.cut("outtake"),
-      r: act.keep,
-      " ": act.play,
-      escape: () => {
-        act.quiet();
-        clear();
-      },
-    };
-    const run = ctrl ? name === "x" && does.delete : does[name];
-    if (!run) return false;
-    if (!e.repeat) run();
-  }
+  if (!sel) put(0, 1);
+  if (/^(arrow(left|right|up|down)|home|end)$/.test(name)) {
+    // Without Shift, a selection ends at the side that the key points to.
+    const edge = !e.shiftKey && range() && { arrowleft: [range()[0], 1], arrowright: [range()[1] + 1, -1] }[name];
+    const [to, side] = edge || step(name, ctrl);
+    moved(e.shiftKey ? sel.anchor : to, to, side);
+    reveal(nodes[beside()]);
+  } else if (ctrl && name === "a") moved(0, all.length, -1);
+  else if (ctrl && name === "c" && range()) navigator.clipboard?.writeText(selection().text).catch(() => {});
+  else if (name === "delete" || name === "backspace" || (ctrl && name === "x" && range())) {
+    // Held down, it goes on from word to word once each is cut.
+    if (range()) act.cut("cut", selection());
+    else erase(name === "backspace" ? -1 : 1);
+  } else if (name === "escape" && range()) moved(sel.focus, sel.focus, sel.side);
+  else return false;
   e.preventDefault();
   return true;
 }

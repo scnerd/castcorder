@@ -74,6 +74,14 @@ fn page(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../page/lines.js"),
         ),
+        "/listen.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../page/listen.js"),
+        ),
+        "/strip.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../page/strip.js"),
+        ),
         "/removal.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../page/removal.js"),

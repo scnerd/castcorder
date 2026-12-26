@@ -19,9 +19,9 @@ function handing({ session, style }) {
   return (
     (session
       ? style.soften_edges
-        ? `Clips start and end ${style.edges.extend} s wider, ${style.edges.fade} s of it faded. `
-        : "Clips keep their edges. "
-      : "") + (marks.length ? `Markers for ${marks.join(" and ")}, ${place}.` : "Only your own markers.")
+        ? `Clips extended by ${style.edges.extend} s, with a ${style.edges.fade} s fade. `
+        : "Clip edges unchanged. "
+      : "") + (marks.length ? `Markers for ${marks.join(" and ")}, ${place}.` : "Your own markers only.")
   );
 }
 
@@ -37,20 +37,20 @@ function kept(p, gone, reveal) {
       "p",
       { id: "copy", "aria-live": "polite" },
       copy?.error
-        ? `The cut copy is not saved: ${copy.error}. Your answers are safe in this app.`
+        ? `The cut copy could not be saved: ${copy.error}. Your answers are safe.`
         : copy?.busy
           ? "Writing the cut copy..."
           : !copy?.path
             ? follows
-              ? "The cut copy is written after your first answer."
-              : "There is no cut copy yet."
+              ? "Saved after your first answer."
+              : "Not saved yet."
             : copy.current
-              ? `${last} The cut copy has everything you have answered so far.`
-              : `${last || ""} The cut copy does not have your last changes.`,
+              ? `${last} Up to date.`
+              : `${last || ""} Out of date.`,
     ),
     copy?.path ? el("p", { class: "path" }, copy.path) : "",
     copy?.left
-      ? el("p", {}, `You changed ${name(copy.left)} yourself, so that one stays as it is and this is another.`)
+      ? el("p", {}, `You changed ${name(copy.left)}, so it is left alone.`)
       : "",
     el(
       "div",
@@ -69,7 +69,7 @@ function kept(p, gone, reveal) {
     el(
       "p",
       { class: "soft" },
-      "Audition does not notice when it changes: open it again there to see newer answers. Once you save it in Audition it is yours, and the next save here starts another. Your session and recordings are never changed.",
+      "Reopen it in Audition to see new changes. If you save it there, the next save here starts a new copy.",
     ),
   ];
 }
@@ -152,9 +152,9 @@ export function render() {
         "p",
         {},
         `You ${did} on ${h.changed} of ${h.accepted} cuts. ` +
-          `${name}: ${h.from.toFixed(2)}${unit} now, ${h.to.toFixed(2)}${unit} would match that.`,
+          `${name}: ${h.from.toFixed(2)}${unit} now, ${h.to.toFixed(2)}${unit} would match.`,
       ),
-      button("Use it from now on", async () => (await change("adopt", h.setting)) && update()),
+      button("Use for this show", async () => (await change("adopt", h.setting)) && update()),
     );
   });
   root.replaceChildren(
@@ -162,13 +162,13 @@ export function render() {
     el(
       "p",
       {},
-      `${mine.length} of ${cuts().length} cuts accepted by you, ${auto.length} automatically, and ${no} rejected` +
-        (open ? `. ${open} not answered: those stay in the recording. ` : ". "),
-      open ? button("Go on with them", () => go("cuts"), { class: "link" }) : "",
+      `${mine.length} of ${cuts().length} cuts accepted, ${auto.length} more automatically, ${no} rejected` +
+        (open ? `. ${open} not answered, so not cut. ` : ". "),
+      open ? button("Review", () => go("cuts"), { class: "link" }) : "",
       open && auto.length ? " " : "",
       auto.length
         ? button(
-            "Check the automatic ones",
+            "Review automatic cuts",
             () => {
               go("cuts");
               through("auto");
@@ -183,10 +183,11 @@ export function render() {
           {},
           `${gone.length} of ${p.parts.length} longer part${p.parts.length === 1 ? "" : "s"} taken out` +
             (saved ? `, ${saved} saved as ${saved === 1 ? "an outtake" : "outtakes"}` : "") +
-            (undecided ? `, and ${undecided} not answered. Those stay in the recording. ` : "."),
-          undecided ? button("Go on with them", () => go("parts"), { class: "link" }) : "",
+            (undecided ? `. ${undecided} not answered, so not cut. ` : "."),
+          undecided ? button("Review", () => go("parts"), { class: "link" }) : "",
         )
       : "",
+    p.session ? el("h3", {}, "Cut copy for Audition") : "",
     p.session
       ? el(
           "label",
@@ -201,11 +202,11 @@ export function render() {
               update();
             },
           }),
-          "Keep a cut copy up to date with every answer",
+          "Save automatically",
         )
       : "",
     ...(p.session ? kept(p, saved, reveal) : []),
-    p.session ? el("h3", {}, "Or write one under another name") : "",
+    p.session ? el("h3", {}, "Save another copy") : "",
     ...(given?.path
       ? written()
       : [
@@ -213,8 +214,8 @@ export function render() {
             "p",
             { class: "soft" },
             p.session
-              ? "A session of its own, that does not change with later answers."
-              : "Writes one new WAV for each track, all the same length. Your recordings are never changed. You can go on here afterwards and write another.",
+              ? "Later answers do not change it."
+              : "One new WAV per track, all the same length.",
           ),
           el("div", { class: "row" }, to, choose, write),
         ]),
@@ -222,7 +223,7 @@ export function render() {
       "div",
       { class: "row" },
       el("p", { class: "soft" }, handing(p)),
-      button("Change that", () => {
+      button("Change", () => {
         editor.settings(true);
         tuner.written();
       }),

@@ -66,8 +66,7 @@ await run(async () => {
   assert.ok(chosen.includes("often") && chosen.includes("alive") && chosen.includes("died") && chosen.length > 9, chosen.join(" "));
   await shot("lines-selected");
   await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowUp");
-  assert.ok((await page.locator(".word.sel").count()) < 4, "one word, and what is said over it");
+  assert.equal(await page.locator(".word.sel").count(), 0, "only the cursor is left");
   await word("often").click();
   await word("alive").click({ modifiers: ["Shift"] });
   await page.keyboard.press("Delete");

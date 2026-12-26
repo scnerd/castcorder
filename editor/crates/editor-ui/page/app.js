@@ -145,7 +145,7 @@ function home() {
       el(
         "p",
         { class: "soft" },
-        "Finds ums and long pauses, lets you hear each cut, and writes a new cut copy. Your recordings and sessions are never changed.",
+        "Your recordings and sessions are never changed.",
       ),
       el(
         "div",
@@ -211,8 +211,8 @@ function setup() {
           "p",
           { class: "soft wide" },
           again
-            ? "Listening starts again if a track is something else now. Cuts you have answered, moved or marked stay as they are."
-            : "Check what each track is, and that is all it needs. Everything else is set next to the cuts, where you see and hear what it does.",
+            ? "Changing what a track is transcribes it again. Your answers are kept."
+            : "Check what each track is.",
         ),
       ),
       el("h2", {}, "Tracks"),
@@ -307,7 +307,7 @@ function wait(after) {
         ? el(
             "p",
             { class: "soft" },
-            "Listening to a new recording can take many minutes. Each one is only written down once, so if you stop, the ones that are done are kept.",
+            "This can take many minutes. If you stop, finished recordings are kept.",
           )
         : null,
       el(

@@ -443,8 +443,10 @@ dialog::backdrop {
   gap: 2px 10px;
   align-items: center;
 }
-.knob label {
+.knob .ticked {
   grid-column: 1 / -1;
+}
+.knob label {
   color: var(--soft);
   font-size: 14px;
 }
@@ -536,7 +538,7 @@ dialog::backdrop {
   background: var(--c);
 }
 #wave {
-  touch-action: pan-y;
+  touch-action: none;
 }
 #side {
   padding: 12px 14px;
@@ -901,7 +903,7 @@ label.tick {
   width: auto;
   min-height: 32px;
 }
-#tracks {
+#strip {
   display: block;
   width: 100%;
   background: var(--well);
@@ -922,7 +924,7 @@ label.tick {
 }
 #bar.three {
   white-space: nowrap;
-  grid-template-columns: repeat(4, auto) 1fr minmax(max-content, 0.5fr) auto minmax(max-content, 0.5fr);
+  grid-template-columns: repeat(5, auto) 1fr minmax(max-content, 0.5fr) auto minmax(max-content, 0.5fr);
 }
 .badge {
   color: var(--cut);
@@ -940,20 +942,30 @@ label.tick {
   overflow-y: auto;
   background: var(--bg);
   border-radius: 6px;
-  padding: 8px 12px;
+  padding: 8px 12px 8px 4px;
   font-size: 17px;
   line-height: 1.5;
 }
 .edge {
   display: inline-block;
-  width: 7px;
+  position: relative;
+  z-index: 1;
+  width: 4px;
   height: 1.3em;
-  margin: 0 3px;
+  margin: 0 0 0 -4px;
   vertical-align: middle;
   border-radius: 3px;
   background: var(--cut);
   cursor: ew-resize;
   touch-action: none;
+}
+.edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+}
+.edge[data-edge="cut_in"] {
+  margin: 0 -4px 0 0;
 }
 #words {
   user-select: none;
@@ -963,7 +975,9 @@ label.tick {
   outline: 2px solid var(--line);
 }
 #words p {
+  position: relative;
   margin: 6px 0;
+  padding-left: 18px;
 }
 .who,
 .lane-of {
@@ -1020,25 +1034,136 @@ label.tick {
   color: var(--on);
   opacity: 1;
 }
-#pop {
+#caret {
   position: absolute;
-  z-index: 2;
+  z-index: 1;
+  width: 2px;
+  background: var(--ink);
+  pointer-events: none;
+  animation: blink 1.1s steps(1) infinite;
+}
+#caret[hidden] {
+  display: none;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+/* How much of a paragraph was heard: it fills up beside it. */
+.ear {
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 14px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.ear::before {
+  content: "";
+  position: absolute;
+  inset: 0 5px;
+  border-radius: 2px;
+  background: linear-gradient(var(--go) var(--much, 0%), var(--line) var(--much, 0%));
+}
+.ear:hover::before {
+  inset: 0 3px;
+}
+.flag {
+  color: var(--cut);
+  margin-right: 2px;
+}
+.ticked {
   display: flex;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+}
+.ticked .tick {
+  flex: 0 1 auto;
+}
+.info {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: none;
+  color: var(--soft);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.hint[hidden] {
+  display: none;
+}
+.hint {
+  flex-basis: 100%;
+  font-size: 14px;
+}
+#menu {
+  position: fixed;
+  z-index: 9;
+  display: grid;
+  min-width: 230px;
   padding: 4px;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
   box-shadow: 0 4px 16px #0006;
-  white-space: nowrap;
-  cursor: default;
 }
-#pop[hidden] {
+#menu[hidden] {
   display: none;
 }
-/* The arrows move through the words while some are selected. */
-#bar.words :is(#prev, #skip) small {
-  visibility: hidden;
+#menu .b {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 30px;
+  padding: 3px 10px;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-weight: 400;
+}
+#menu .b:is(:hover, :focus):enabled {
+  background: var(--well);
+}
+#menu hr {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+#topic {
+  min-height: 34px;
+}
+#reason {
+  font-size: 17px;
+  text-wrap: pretty;
+}
+#speeds {
+  display: flex;
+}
+#speeds .b {
+  border-radius: 0;
+  margin-left: -1px;
+}
+#speeds .b:first-child {
+  border-radius: 6px 0 0 6px;
+}
+#speeds .b:last-child {
+  border-radius: 0 6px 6px 0;
+}
+#one #speeds .b[aria-pressed="true"] {
+  background: var(--go);
+  color: var(--on);
+  outline: none;
 }
 
 /* Everything fits the window: the tracks take the room that is left, and only lists scroll. */

@@ -116,19 +116,24 @@ function plot(kind, place, pick) {
     slider.setAttribute("aria-valuetext", at === null ? "none" : `${percent(at)} or more`);
     text.textContent =
       at === null
-        ? `${name}: none accepted automatically`
-        : `${name}: ${auto} of ${shown.length} accepted automatically, scoring ${percent(at)} or more`;
+        ? `${name}: none auto-accepted`
+        : `${name}: ${auto} of ${shown.length} auto-accepted, score ${percent(at)} or more`;
     hint.replaceChildren();
-    if (at !== null && no) hint.append(`You rejected ${no} above the line. `);
+    if (at !== null && no) hint.append(`You rejected ${no} above it. `);
     if (trusted) {
       const { heard, rejected, wrong } = trusted;
       hint.append(
-        `Suggested: ${percent(trusted.score)}. You accepted ${rejected ? `${heard - rejected} of` : "all"} ${heard} you heard above it, so with 95% confidence at most ${(wrong * 100).toFixed(1)}% are wrong. `,
+        el(
+          "span",
+          { title: `You accepted ${heard - rejected} of the ${heard} you heard above it. With 95% confidence, at most ${(wrong * 100).toFixed(1)}% are wrong.` },
+          `Suggested: ${percent(trusted.score)}`,
+        ),
+        " ",
       );
       if (at !== trusted.score)
-        hint.append(button("Put the line there", () => line(kind, trusted.score), { class: "link" }));
+        hint.append(button("Use", () => line(kind, trusted.score), { class: "link" }));
     } else if (missing <= shown.filter((c) => c.decision === "open").length)
-      hint.append(`About ${missing} more accepted ${one}${missing === 1 ? "" : "s"} until a line can be suggested.`);
+      hint.append(`${missing} more to accept before a line is suggested.`);
     const count = (is) => shown.filter((c) => stateOf(c) === is).length;
     dots.setAttribute(
       "aria-label",
@@ -166,7 +171,7 @@ export function panel({ place, pick, through, walking, fold, strict }) {
       { class: "row" },
       unfold,
       el("div", { class: "row", role: "group", "aria-label": "Go through" }, ...legend),
-      el("label", { class: "row strict" }, "Suggest a line with at most", wrong, "wrong"),
+      el("label", { class: "row strict" }, "Suggested line: at most", wrong, "wrong"),
     ),
     crossing,
     plotted,
@@ -191,7 +196,7 @@ export function panel({ place, pick, through, walking, fold, strict }) {
       if (!more && !fewer) return;
       const said = [more && `${more} more would be accepted`, fewer && `${fewer} would no longer be`];
       crossing.append(
-        `The scores are from when you set the line. With your answers since, ${said.filter(Boolean).join(" and ")}. `,
+        `Updated scores are available: ${said.filter(Boolean).join(" and ")}. `,
         button("Update the scores", () => once(async () => (await change("rescore")) && update()), {
           class: "link",
         }),

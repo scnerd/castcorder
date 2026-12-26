@@ -17,7 +17,7 @@ const { page, ok, shot, ask, project, until, run } = await open("Bread 16", 1 + 
 
 await run(async () => {
   await page.waitForSelector("#wave");
-  await page.getByText("59 more accepted ums until a line can be suggested").waitFor();
+  await page.getByText("59 more to accept before a line is suggested").first().waitFor();
   await shot("line-missing");
   // The person accepts what comes out well and rejects the rest.
   const ums = (await project()).cuts.filter((c) => c.kind === "um");
@@ -35,16 +35,16 @@ await run(async () => {
   await shot("line-suggested");
   ok("a line is suggested once enough was heard above it");
 
-  await plot.getByRole("button", { name: "Put the line there" }).click();
+  await plot.getByRole("button", { name: "Use", exact: true }).click();
   const open = (await project()).cuts.filter((c) => c.kind === "um" && c.decision === "open");
   const above = open.filter((c) => c.score >= trusted.score).length;
   assert.ok(above > 0);
   await until(async () => (await project()).cuts.filter((c) => c.auto).length === above, "the ums above it");
-  await page.getByText(`${above} of ${ums.length} accepted automatically`).waitFor();
+  await page.getByText(`${above} of ${ums.length} auto-accepted`).waitFor();
   await shot("line-set");
-  await page.getByLabel("Suggest a line with at most").selectOption("0.01");
+  await page.getByLabel("Suggested line: at most").selectOption("0.01");
   await until(async () => (await project()).auto.um.trusted === null, "nothing to be suggested any more");
-  await until(async () => (await plot.getByText(/Suggested/).count()) === 0, "the page to follow");
+  await until(async () => (await plot.getByText(/Suggested: /).count()) === 0, "the page to follow");
   assert.equal((await project()).cuts.filter((c) => c.auto).length, above, "the line stays where it is");
   ok("it is put there by a click, and a stricter suggestion does not move it");
   await page.keyboard.press("z");

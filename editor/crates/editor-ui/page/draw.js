@@ -1,6 +1,6 @@
 // Pictures of the tracks: clips as a multitrack editor shows them, with the cut on top.
 
-import { on, stretches } from "/removal.js";
+import { on, reach, stretches } from "/removal.js";
 
 const HEAD = 20; // height of a clip's title bar, and in a low row
 const LOW = 13;
@@ -408,50 +408,100 @@ export function drawAfter(cv, view) {
   if (view.playing === "after") needle(g, x(view.head), L.all);
 }
 
-// A longer part and what is around it: what goes is dimmed, between two edges that can be dragged.
-export function drawPart(cv, { peaks, sounds, mode, tracks, from, to, cut_out, cut_in, out, head, room }) {
-  const shown = tracks.filter((t) => peaks[t.index]);
-  // The tracks share `room` pixels, if that is given.
-  const fair = room ? Math.min(90, room / shown.length - 4) : shown.length > 3 ? 30 : 40;
-  const each = Math.max(20, Math.floor(fair));
-  const h = shown.length * (each + 4) + 4;
+// Where a click on the tracks is, and the edge of a cut that is there, if any.
+export function stripAt(cv, { from, to, cuts, tracks }, clientX) {
+  const box = cv.getBoundingClientRect();
+  const x = across({ from, to }, box.width);
+  const px = clientX - box.left;
+  const edges = cuts.flatMap((cut) => ["cut_out", "cut_in"].map((edge) => ({ cut, edge, far: Math.abs(x(cut[edge]) - px) })));
+  const [near] = edges.sort((a, b) => b.cut.now - a.cut.now || a.far - b.far).filter(({ far }) => far <= (tracks.length ? 8 : 0));
+  return { t: from + (px / box.width) * (to - from), cut: near?.cut, edge: near?.edge };
+}
+
+// The tracks around the playhead. `tiles` has the pictures: {from, to, peaks, sounds}. `cuts` is all
+// that goes or may go, `on` if it goes, and `now` for the one that is worked on.
+export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cuts, notes, room }) {
+  const fair = room ? Math.min(100, (room - RULER) / tracks.length - 4) : tracks.length > 3 ? 34 : 48;
+  const each = Math.max(22, Math.floor(fair));
+  const h = RULER + tracks.length * (each + 4);
   const [g, w] = canvas(cv, h);
   const x = across({ from, to }, w);
-  shown.forEach((track, i) => {
-    const y = 4 + i * (each + 4);
-    g.fillStyle = colours[`t${track.colour}body`];
+  const step = [0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600].find((s) => (w / (to - from)) * s > 74) || 1200;
+  font(g, 12);
+  for (let t = Math.max(0, Math.ceil(from / step) * step); t < to; t += step) {
+    g.fillStyle = colours.soft;
+    g.fillRect(x(t), RULER - 7, 1, 6);
+    g.fillText(clock(t).replace(/\.0$/, ""), x(t) + 4, RULER - 5);
+  }
+  const shown = cuts.filter((c) => reach(c)[1] > from && reach(c)[0] < to);
+  tracks.forEach((track, i) => {
+    const y = RULER + i * (each + 4);
+    g.save();
     g.beginPath();
     g.roundRect(0, y, w, each, 4);
-    g.fill();
+    g.clip();
+    g.fillStyle = colours[`t${track.colour}body`];
+    g.fillRect(0, y, w, each);
     const show = split(mode, y, each);
-    if (show.sound) frequencies(g, sounds.get(track.index), track, from, to, 0, w, ...show.sound);
-    if (show.wave) {
+    for (const { from: a, to: b, peaks, sounds } of tiles) {
+      const [start, end] = [Math.max(a, from), Math.min(b, to)];
+      if (end <= start) continue;
+      if (show.sound) frequencies(g, sounds.get(track.index), track, start, end, x(start), x(end), ...show.sound);
+      const data = peaks?.[track.index];
+      if (!show.wave || !data) continue;
       const [top, tall] = show.wave;
-      shape(g, peaks[track.index], 0, w, top + tall / 2, tall / 2 - 2, colours[`t${track.colour}wave`]);
+      const place = (t) => Math.round(((t - a) / (b - a)) * data.length);
+      shape(g, data.slice(place(start), place(end) + 1), x(start), x(end), top + tall / 2, tall / 2 - 2, colours[`t${track.colour}wave`]);
     }
+    for (const cut of shown) {
+      const there = on(cut, track.name);
+      if (!there) continue;
+      const [a, b] = [x(there.cut_out), x(there.cut_in)];
+      g.globalAlpha = cut.on ? 0.7 : 0.35;
+      g.fillStyle = colours.well;
+      g.fillRect(a, y, b - a, each);
+      g.globalAlpha = cut.on ? 0.16 : 0.1;
+      g.fillStyle = colours.cut;
+      g.fillRect(a, y, b - a, each);
+      g.globalAlpha = 1;
+      g.fillRect(a - 1, y, cut.now ? 3 : 2, each);
+      g.fillRect(b - 1, y, cut.now ? 3 : 2, each);
+      if (!cut.on || there.fade * (w / (to - from)) < 5) continue;
+      g.strokeStyle = colours.cut;
+      g.lineWidth = 1.5;
+      const half = there.fade / 2;
+      curve(g, x(there.cut_out - half), x(there.cut_out + half), y + 2, each - 4, true);
+      curve(g, x(there.cut_in - half), x(there.cut_in + half), y + 2, each - 4, false);
+    }
+    g.restore();
     font(g, 12);
     g.fillStyle = colours.ink;
     g.fillText(track.name, 6, y + 13);
   });
-  const [a, b] = [x(cut_out), x(cut_in)];
-  g.globalAlpha = out ? 0.7 : 0.35;
-  g.fillStyle = colours.well;
-  g.fillRect(a, 0, b - a, h);
-  g.globalAlpha = 1;
+  for (const cut of shown) {
+    if (!cut.now) continue;
+    g.fillStyle = colours.cut;
+    for (const edge of [x(cut.cut_out), x(cut.cut_in)]) {
+      g.beginPath();
+      g.roundRect(edge - 6, RULER - 5, 13, 14, 3);
+      g.fill();
+    }
+  }
   g.fillStyle = colours.cut;
-  for (const [edge, way] of [
-    [a, 1],
-    [b, -1],
-  ]) {
-    g.fillRect(edge - 1, 0, 2, h);
+  for (const t of notes) {
+    if (t < from || t > to) continue;
+    g.fillRect(x(t) - 1, 0, 2, h);
     g.beginPath();
-    g.moveTo(edge, 0);
-    g.lineTo(edge + 9 * way, 0);
-    g.lineTo(edge, 11);
+    g.moveTo(x(t), 0);
+    g.lineTo(x(t) + 12, 5);
+    g.lineTo(x(t), 10);
     g.fill();
   }
-  if (head !== null) needle(g, x(head), h);
+  g.globalAlpha = playing ? 1 : 0.55;
+  if (head >= from && head <= to) needle(g, x(head), h);
+  g.globalAlpha = 1;
 }
+const RULER = 20;
 
 const FOOT = 16; // the strip along the bottom where the cuts are marked
 
@@ -467,8 +517,9 @@ export function overAt(cv, e, length) {
 }
 
 // The whole episode, with its longer parts as blocks and a mark for each cut. `cut` and `part` are
-// the ones on screen.
-export function drawOver(cv, { peaks, tracks, length, cuts, parts, cut, part }) {
+// the ones on screen. `heard` has from when to when the person has listened, and `head` is where it
+// plays.
+export function drawOver(cv, { peaks, tracks, length, cuts, parts, notes, heard, head, cut, part }) {
   const shown = tracks.filter((t) => peaks[t.index]);
   const each = short() ? 9 : shown.length > 3 ? 14 : 20;
   const h = shown.length * (each + 3) + 3 + FOOT;
@@ -528,7 +579,22 @@ export function drawOver(cv, { peaks, tracks, length, cuts, parts, cut, part }) 
       }
     }
   }
+  g.fillStyle = colours.cut;
+  for (const t of notes) {
+    g.beginPath();
+    g.moveTo(x(t), 0);
+    g.lineTo(x(t) + 9, 4);
+    g.lineTo(x(t), 8);
+    g.fill();
+  }
   g.globalAlpha = 1;
+  // What was listened to, along the very bottom.
+  g.fillStyle = colours.go;
+  for (const [a, b] of heard) g.fillRect(x(a), h - 3, Math.max(1, x(b) - x(a)), 3);
+  if (head !== null) {
+    g.fillStyle = colours.ink;
+    g.fillRect(x(head) - 1, 0, 2, h);
+  }
 }
 
 // A dot for each cut, stacked where it scores, and the line from which they are accepted unheard.

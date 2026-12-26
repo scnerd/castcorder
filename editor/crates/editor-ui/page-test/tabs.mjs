@@ -41,7 +41,7 @@ await app.run(async () => {
   // Straight to the end, back to the cuts, and only then the longer parts.
   await tab("write");
   await page.getByText(`${all} not answered`).waitFor();
-  await page.getByText("never changed").waitFor();
+  await page.getByText("all the same length").waitFor();
   await page.fill("#to", join(folder, "elsewhere"));
   await shot("tab-write");
   await tab("cuts");
@@ -60,7 +60,7 @@ await app.run(async () => {
   await until(async () => (await project()).cuts.length === all - inside, "the cuts in it to go");
   await shot("tab-parts");
   await until(async () => /^Part 2/.test(await page.textContent("#where")), "the next part");
-  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("p");
   await until(async () => /^Part 1/.test(await page.textContent("#where")), "the first part to be back");
   await page.click("#rej");
   await until(async () => (await project()).cuts.length === all, "the cuts in it to come back");
@@ -107,8 +107,8 @@ await app.run(async () => {
   ok("leaving a tab stops what it was playing");
 
   // The settings stay beside all of them.
-  await page.getByLabel("Look for chatter around the show").uncheck();
-  await page.getByText("Nothing was found that sounds like").waitFor();
+  await page.getByLabel("Suggest longer parts to cut").uncheck();
+  await page.getByText("No longer parts").waitFor();
   assert.equal(await count("parts"), "none");
   await page.getByRole("button", { name: "Show an um" }).click();
   await here("cuts");

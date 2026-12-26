@@ -176,14 +176,22 @@ Rules carry an id so tests can name them. Never reuse an id.
   with the part.
 - **L6** A language model of the person's own choice can look for more. It is asked only when they
   say so, and is sent words, never sound.
-- **L7** The whole transcript is there to be edited as text: words are selected with the mouse or the
-  keys, played, cut and put back, wherever they are. What goes is struck out, accepted ums too, and
-  what is only suggested is tinted. A cut takes the words that were picked and no others: without a
-  pause beside them, its edge is where it is quietest between two words. Words right beside a cut
-  join it, and putting some back can leave a cut on either side.
+- **L7** The whole transcript is there to be edited like a document. It has a cursor; words are
+  selected with the mouse or the keys; Backspace and Delete cut the word beside the cursor or what is
+  selected, and a right click offers the rest. What goes is struck out, accepted ums too, and what is
+  only suggested is tinted. The cursor moves past what it cut. A cut takes the words that were picked
+  and no others: without a pause beside them, its edge is where it is quietest between two words.
+  Words right beside a cut join it, and putting some back can leave a cut on either side.
 - **L8** What is said is laid out by turns, not word by word. Where people talk at the same time, each
   has a line, lined up in time under the one whose turn it is, for as long as it lasts. As a cut
   takes that time from everyone, what others say meanwhile is selected along with it.
+- **L9** The transcript is listened to as it is cut, from where the cursor was put or else from where
+  it stopped. Moving the cursor, selecting and cutting do not stop it. It plays at normal speed until
+  the person picks a faster one, which keeps the pitch, and always at normal speed around a cut. A cut
+  that nobody answered or heard plays as recorded first. What was heard is remembered beside the
+  project, not in it, so undo leaves it alone; it is shown, and can be marked by hand.
+- **L10** Under the playhead the tracks move along, with every cut where it falls on each of them. Any
+  edge can be dragged there. A marker can be left at any moment, not only at a cut.
 
 ### The fast pass
 

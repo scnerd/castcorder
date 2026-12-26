@@ -41,3 +41,6 @@ uuid = { version = "1", features = ["v5"] }
 opt-level = 3
 [profile.dev.package.rustfft]
 opt-level = 3
+# The page tests drive the whole app, which draws spectrograms while it plays.
+[profile.dev.package.editor-project]
+opt-level = 1

@@ -743,6 +743,22 @@ fn a_cut_copy_follows_every_answer() {
 }
 
 #[test]
+fn l9_what_was_heard_is_remembered_beside_the_project() {
+    let desk = Desk::new();
+    let id = uuid::Uuid::nil().to_string();
+    let hear = |from, to, heard| {
+        desk.library.keep_heard(&id, from, to, heard).unwrap();
+        desk.library.heard(&id).unwrap()
+    };
+    assert_eq!(hear(1.0, 2.0, true), [(1.0, 2.0)]);
+    assert_eq!(hear(5.0, 6.0, true), [(1.0, 2.0), (5.0, 6.0)]);
+    assert_eq!(hear(2.0, 3.0, true), [(1.0, 3.0), (5.0, 6.0)]);
+    assert_eq!(hear(2.5, 5.5, true), [(1.0, 6.0)]);
+    assert_eq!(hear(2.0, 4.0, false), [(1.0, 2.0), (4.0, 6.0)]);
+    assert_eq!(hear(0.0, 9.0, false), []);
+}
+
+#[test]
 fn l7_words_are_cut_and_put_back_like_text() {
     let desk = Desk::new();
     // Three words without a pause between them, and one by itself.

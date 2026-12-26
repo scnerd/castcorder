@@ -41,7 +41,7 @@ struct Words {
 impl Library {
     /// Uses `folder`, making it if needed.
     pub fn open(folder: &Path) -> Result<Self> {
-        for part in ["shows", "projects", "words", "copies"] {
+        for part in ["shows", "projects", "words", "copies", "heard"] {
             let part = folder.join(part);
             std::fs::create_dir_all(&part).map_err(ProjectError::about(part.display()))?;
         }
@@ -134,9 +134,42 @@ impl Library {
         Ok(self.0.join("copies").join(format!("{id}.json")))
     }
 
+    /// Which stretches of a project's recording the person has listened to, in seconds, in order. It
+    /// is no part of the project either: undoing an answer does not undo having heard something.
+    pub fn heard(&self, id: &str) -> Result<Vec<(f64, f64)>> {
+        Ok(read(&self.heard_file(id)?)?.unwrap_or_default())
+    }
+
+    /// Remembers that a stretch was listened to, or that it is to be heard again.
+    pub fn keep_heard(&self, id: &str, from: f64, to: f64, heard: bool) -> Result<()> {
+        let mut all: Vec<(f64, f64)> = Vec::new();
+        let mut now = (from, to);
+        for (a, b) in self.heard(id)? {
+            if b < from || a > to {
+                all.push((a, b));
+            } else if heard {
+                now = (now.0.min(a), now.1.max(b));
+            } else {
+                let rest = [(a, from), (to, b)];
+                all.extend(rest.into_iter().filter(|(a, b)| a < b));
+            }
+        }
+        if heard && now.0 < now.1 {
+            all.push(now);
+        }
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        write(&self.heard_file(id)?, &all)
+    }
+
+    fn heard_file(&self, id: &str) -> Result<PathBuf> {
+        let id = Uuid::parse_str(id).map_err(|_| "no such project")?;
+        Ok(self.0.join("heard").join(format!("{id}.json")))
+    }
+
     /// Forgets a project and its answers. Recordings, sessions and handoffs stay.
     pub fn forget_project(&self, id: &str) -> Result<()> {
         let path = self.project_file(id)?;
+        _ = std::fs::remove_file(self.heard_file(id)?);
         std::fs::remove_file(&path).map_err(ProjectError::about(path.display()))
     }
 

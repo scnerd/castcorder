@@ -49,13 +49,13 @@ await run(async () => {
   await page.locator("#tune.more").waitFor();
   await page.locator("#tune").evaluate((node) => (node.scrollTop = node.scrollHeight));
   await page.locator("#tune:not(.more)").waitFor();
-  await page.getByText("How cuts are played").click({ trial: true });
+  await page.getByText("Playback").click({ trial: true });
   ok("a panel that goes on below its edge fades out there");
 
   // With every cut answered, what is said then is not under the settings.
   for (const { id } of (await project()).cuts) await ask("answer", [{ id, decision: "rejected" }]);
   await page.reload();
-  await page.getByText("No cuts left to go through").waitFor();
+  await page.getByText("All cuts answered").waitFor();
   if (!(await page.locator("#tune").isVisible())) await page.click("#settings");
   await until(
     () =>

@@ -31,7 +31,7 @@ await run(async () => {
   assert.ok(!existsSync(copy()), "nothing is written before the first answer");
   await page.keyboard.press("Enter");
   await wait(copy(), 2);
-  await page.locator("#tally", { hasText: "also in the cut copy" }).waitFor();
+  await page.locator("#tally", { hasText: "Cut copy saved" }).waitFor();
   ok("the cut copy is there after the first answer");
   await until(async () => /^Cut 2/.test(await page.textContent("#where")), "the next one");
   await page.keyboard.press("Enter");
@@ -41,7 +41,7 @@ await run(async () => {
   ok("it follows the next answer, and undo");
 
   await page.click("#tab-write");
-  await page.getByText("The cut copy has everything").waitFor();
+  await page.getByText("Up to date.").waitFor();
   assert.equal((await page.textContent("#write-up .path")).trim(), copy());
   await shot("follow");
 
@@ -53,9 +53,9 @@ await run(async () => {
   await page.keyboard.press("Enter");
   await wait(copy(" 2"), 3);
   assert.equal(readFileSync(copy(), "utf8"), theirs);
-  await page.locator("#say", { hasText: "You changed the cut copy yourself" }).waitFor();
+  await page.locator("#say", { hasText: "You changed the cut copy, so" }).waitFor();
   await page.click("#tab-write");
-  await page.getByText("You changed Bread 20 - tightened.sesx yourself").waitFor();
+  await page.getByText("You changed Bread 20 - tightened.sesx, so").waitFor();
   assert.equal(await page.inputValue("#to"), copy(" 3"), "a name that is free");
   await shot("follow-left");
   ok("a copy that the person changed is left alone, and another goes on");
@@ -69,16 +69,16 @@ await run(async () => {
   await page.keyboard.press("z");
   await page.waitForTimeout(1500);
   assert.equal(clips(copy(" 3")), 3);
-  await page.locator("#tally", { hasText: "from before your last change" }).waitFor();
+  await page.locator("#tally", { hasText: /out of date/i }).waitFor();
   ok("it can be turned off, and the page says what the copy lacks");
 
   // Saved by hand all the same.
   await page.keyboard.press("Control+s");
   await wait(copy(" 3"), 2);
   await page.locator("#say", { hasText: "Saved Bread 20 - tightened 3.sesx, with 1 cut and" }).waitFor();
-  await page.locator("#tally", { hasText: "also in the cut copy" }).waitFor();
+  await page.locator("#tally", { hasText: "Cut copy saved" }).waitFor();
   await page.click("#tab-write");
-  await page.getByText("The cut copy has everything").waitFor();
+  await page.getByText("Up to date.").waitFor();
   await page.locator("#follow").check();
   await page.click("#save-now");
   await page.locator("#save", { hasText: "Saving..." }).waitFor();
@@ -90,7 +90,7 @@ await run(async () => {
   await page.waitForSelector("#wave");
   writeFileSync(session, text.replace("<audioClip ", '<parameterKeyframe sampleOffset="0" value="1"/><audioClip '));
   await page.keyboard.press("Enter");
-  await page.locator("#trouble", { hasText: "is not saved: track" }).waitFor();
+  await page.locator("#trouble", { hasText: "could not be saved: track" }).waitFor();
   await shot("follow-trouble");
   await page.click("#tab-parts");
   assert.ok(await page.locator("#trouble").isVisible());

@@ -142,6 +142,21 @@ struct Note {
     marker: Option<String>,
 }
 
+/// A marker by itself: put there, or taken away without a text.
+#[derive(Deserialize)]
+struct Flag {
+    at: f64,
+    text: Option<String>,
+}
+
+/// What the person has listened to, or wants to hear again.
+#[derive(Deserialize)]
+struct Listened {
+    from: f64,
+    to: f64,
+    heard: bool,
+}
+
 #[derive(Deserialize)]
 struct Setup {
     name: String,
@@ -308,6 +323,45 @@ impl Studio {
                 self.change(|p| p.mark_part(id, marker))
             }
             "heard" => self.heard(read(input)?),
+            "shape_part" => {
+                let (id, from, to, fade): (u64, f64, f64, f64) = read(input)?;
+                self.change(|p| {
+                    let cut = Cut {
+                        cut_out: samples(from, p.rate),
+                        cut_in: samples(to, p.rate),
+                        fade: samples(fade, p.rate),
+                    };
+                    let audio = lock(&self.0.audio);
+                    p.shape_part(
+                        id,
+                        cut,
+                        audio.as_ref().ok_or("the recordings are not open yet")?,
+                    )
+                })
+            }
+            "flag" => {
+                let flag: Flag = read(input)?;
+                self.change(|p| {
+                    let at = samples(flag.at, p.rate);
+                    match flag.text {
+                        Some(text) => _ = p.notes.insert(at, text),
+                        None => _ = p.notes.remove(&at),
+                    }
+                    Ok(())
+                })
+            }
+            "listened" => {
+                let id = self.desk().project.as_ref().map(|p| p.id.clone());
+                Ok(json!(self.library().heard(&id.ok_or("nothing is open")?)?))
+            }
+            "listen" => {
+                let desk = self.desk();
+                let id = &desk.project.as_ref().ok_or("nothing is open")?.id;
+                for Listened { from, to, heard } in read::<Vec<Listened>>(input)? {
+                    self.library().keep_heard(id, from, to, heard)?;
+                }
+                Ok(json!(null))
+            }
             "part" => self.part(read(input)?),
             "cut_words" => {
                 let words: Picked = read(input)?;
@@ -1136,6 +1190,9 @@ fn describe(project: &Project, wrong: f64) -> Result<Value> {
         "length": review.map(|r| r.length() as f64 / f64::from(project.rate)),
         "cuts": cuts,
         "parts": project.parts().iter().map(|p| describe_part(p, project.rate)).collect::<Vec<_>>(),
+        "notes": (project.notes.iter())
+            .map(|(at, text)| json!([*at as f64 / f64::from(project.rate), text]))
+            .collect::<Vec<_>>(),
         "auto": {
             "um": auto(project, Kind::Um, wrong),
             "pause": auto(project, Kind::Pause, wrong),

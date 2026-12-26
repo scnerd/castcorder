@@ -1,332 +1,463 @@
-// The transcript, and the longer parts of it that may not belong in the episode, one at a time:
-// heard as recorded and with it gone, and read where they are said (L1 to L7).
+// The transcript: the whole episode is listened to and edited here like a document. The longer parts
+// that may not belong in it come up one at a time (L1 to L10).
 import { ask, attempt, button, change, el, show, state } from "/app.js";
-import { clock, drawPart } from "/draw.js";
 import * as editor from "/editor.js";
-import { key, once, tracks, update } from "/editor.js";
+import { key, once, update } from "/editor.js";
+import * as listen from "/listen.js";
+import { alone, back, isOut, land, made, route, stretch } from "/listen.js";
+import { reach } from "/removal.js";
 import { stateOf } from "/scores.js";
+import * as strip from "/strip.js";
 import * as text from "/words.js";
 
-const CHUNK = 40; // seconds of sound asked for at a time
-const BESIDE = 25; // seconds of sound shown on either side of a part
 const LONG = 25; // a part longer than this is played as its start and its end
 const START = 10; // seconds of each
 const END = 6;
+const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
+const LAST = 3; // seconds that are heard again
 
 let root = null; // the tab's part of the page while it is open
 let foot = null; // and what stays at the bottom of the window
-let at = null; // the id of the part on screen, or null once all are answered
+let at = null; // the id of the part on screen, if any
+let aside = false; // whether the person went elsewhere, so that no part comes up by itself
 let spot = 0; // where in the episode the last one was
-let view = null; // the picture of its tracks: {key, from, to, peaks, cut_out, cut_in}
-let staying = false; // whether the words stay where they are when another part comes up
-let context = null;
-let source = null;
-let turn = 0; // counts plays, so an old one cannot go on
-let playing = null; // what is played: "before", "after" or "words"
+let noted = null; // the marker that a note can be written for
+let shown = null; // the part and edges that were last brought on screen
 
 const $ = (id) => root?.querySelector(`#${id}`) || foot?.querySelector(`#${id}`);
 const project = () => state.project;
 const parts = () => project().parts;
 const cur = () => parts().find((p) => p.id === at);
 const opened = () => parts().filter((p) => p.choice === "open");
+const cutNow = () => JSON.stringify(made());
 
-// ---- sound
+// ---- what was heard
+
+let heard = []; // from when to when, in time order and never overlapping
+let fresh = []; // what is not saved yet
+let shownAt = 0; // when that was last shown
+
+const joined = (all) => {
+  const out = [];
+  for (const [a, b] of all.sort((x, y) => x[0] - y[0]))
+    if (out.length && a <= out.at(-1)[1] + 0.05) out.at(-1)[1] = Math.max(out.at(-1)[1], b);
+    else out.push([a, b]);
+  return out;
+};
+const without = (all, from, to) =>
+  all.flatMap(([a, b]) => [[a, Math.min(b, from)], [Math.max(a, to), b]].filter(([x, y]) => y - x > 0.001));
+const within = (all, from, to) => all.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, to) - Math.max(a, from)), 0);
+const knows = (cut) => within(heard, cut.cut_out, cut.cut_in) > (cut.cut_in - cut.cut_out) * 0.9;
+
+// How much of a stretch was heard, leaving out what is cut from it.
+function share(from, to) {
+  const gone = parts().filter(isOut).map((p) => [p.cut_out, p.cut_in]);
+  const stays = gone.reduce((all, [a, b]) => without(all, a, b), [[from, to]]);
+  const all = stays.reduce((sum, [a, b]) => sum + b - a, 0);
+  const have = stays.reduce((sum, [a, b]) => sum + within(heard, a, b), 0);
+  return all < 0.05 || have > all - 0.3 ? 1 : have / all;
+}
+
+function hear(from, to) {
+  if (to <= from) return;
+  heard = joined([...heard, [from, to]]);
+  const last = fresh.at(-1);
+  if (last && from <= last.to + 0.05 && from >= last.from) last.to = Math.max(last.to, to);
+  else fresh.push({ from, to, heard: true });
+}
+async function keep() {
+  const all = fresh;
+  fresh = [];
+  if (all.length) await attempt(() => ask("listen", all));
+}
+const saving = setInterval(() => root && keep(), 5000);
+saving.unref?.();
+
+// Marks a stretch as heard, or as not heard.
+function claim(from, to, yes) {
+  if (yes) hear(from, to);
+  else {
+    heard = without(heard, from, to);
+    fresh.push({ from, to, heard: false });
+  }
+  keep();
+  tell();
+}
+
+// Shows what was heard: beside the paragraphs, on the whole episode, and how much is left.
+function tell() {
+  if (!root) return;
+  shownAt = performance.now();
+  text.heard(share);
+  const all = project().length;
+  const gone = parts().filter(isOut).reduce((sum, p) => sum + p.cut_in - p.cut_out, 0);
+  const have = heard.reduce((sum, [a, b]) => sum + b - a, 0) - parts().filter(isOut).reduce((sum, p) => sum + within(heard, p.cut_out, p.cut_in), 0);
+  const left = Math.max(0, all - gone - have);
+  $("left").textContent = left < 1 ? "All heard" : `${length(left)} unheard`;
+  $("unheard").disabled = left < 1;
+  editor.redrawOver();
+}
+export const listened = () => (root ? heard : []);
+
+// ---- playing
+
+let pos = 0; // the moment where it goes on from
+let through = false; // whether it goes on through the episode, or only a stretch is played
+let going = null; // the cuts that it goes on with
+let doing = null; // what is heard now: the kind of a stretch
+let from = null; // the last moment that was shown: {seg, t}
+let placed = false; // whether the person put the cursor somewhere since
+
+const playing = () => listen.playing();
+export const head = () => (root && (playing() || pos) ? (from && playing() ? from.t : pos) : null);
 
 export function quiet() {
-  turn++;
-  source?.stop();
-  source = null;
-  playing = null;
-  text.now(null);
-  lights();
-  picture();
-}
-
-function lights() {
   if (!root) return;
-  for (const which of ["before", "after"]) $(which).setAttribute("aria-pressed", String(playing === which));
-  const chosen = text.selection();
-  const what = !chosen ? "Play" : chosen.count > 1 ? "Play these" : "Play from here";
-  $("again").firstChild.textContent = playing ? "Stop" : what;
+  listen.stop();
+  [through, going, from] = [false, null, null];
+  text.now(null);
+  strip.at(null);
+  sounds(null);
+  keep();
+  tell();
 }
 
-function begin(which) {
-  quiet();
-  playing = which;
-  lights();
-  return turn;
+// Before something is undone: a single cut stops, and going through the episode goes on.
+export const settle = () => through || quiet();
+
+// Space: stops it, or goes on from where the cursor was put or else from where it was.
+function toggle() {
+  if (playing()) {
+    const went = through;
+    quiet();
+    strip.show(pos);
+    if (went && !placed) text.follow(pos);
+    return;
+  }
+  const chosen = text.selection();
+  if (chosen) return again(chosen);
+  goOn(placed ? (text.cursor() ?? pos) : pos);
+}
+
+function goOn(t) {
+  if (t >= project().length - 0.1) t = 0;
+  [through, placed, from] = [true, false, null];
+  pos = land(made(), Math.max(0, t));
+  going = cutNow();
+  listen.play(route(pos, (cuts) => cuts.some((c) => !knows(c))), moment, quiet);
+  sounds("run");
+}
+
+// Plays some stretches by themselves. If it was going through the episode, it goes on after that.
+function aloud(all) {
+  from = null;
+  going = null;
+  const before = through;
+  const list = all.filter((s) => s.to > s.from);
+  sounds(list[0].kind);
+  listen.play(list[Symbol.iterator](), moment, () => (before ? goOn(pos) : quiet()));
+}
+
+// Some words at normal speed.
+const again = ({ from, to }) => aloud([stretch(Math.max(0, from - 0.1), Math.min(project().length, to + 0.1), "words")]);
+
+// The last few seconds at normal speed, and on from there.
+function repeat() {
+  if (!through) return goOn(back(made(), pos, LAST));
+  const t = pos;
+  aloud([stretch(back(made(), t, LAST), t, "again")]);
 }
 
 // Shows where the sound is, at `t` in the recording.
-function moment(t) {
+function moment(t, seg) {
+  // Up to here it was heard, and what was left out on the way is known to be gone.
+  if (from?.seg === seg) hear(from.t, t);
+  else {
+    if (from) hear(from.t, from.seg.to);
+    hear(seg.from, t);
+  }
+  from = { seg, t };
+  if (going !== null) pos = t;
+  if (doing !== seg.kind) sounds(seg.kind);
   text.now(t);
-  picture(t);
+  if (going !== null && !placed) text.follow(t);
+  strip.at(t);
   editor.at(t);
   const part = cur();
   // Half a minute of a long one is enough to know what it is.
-  if (part && playing !== "after" && !part.heard && t < part.cut_in && t > Math.min(part.cut_in - 0.3, part.cut_out + 30))
-    listened(part);
+  if (part && seg.kind !== "after" && !part.heard && t < part.cut_in && t > Math.min(part.cut_in - 0.3, part.cut_out + 30))
+    known(part);
+  if (performance.now() - shownAt > 400) tell();
+  // One that it comes to is the one that the buttons are about.
+  if (going === null || placed) return;
+  const here = opened().find((p) => t > p.cut_out && t < p.cut_in);
+  if (here && here.id !== at) {
+    at = here.id;
+    render();
+  }
 }
 
-async function listened(part) {
+async function known(part) {
   part.heard = true;
-  $("unheard").hidden = true;
+  $("new").hidden = true;
   await attempt(() => ask("heard", part.id));
 }
 
-async function mixed(from, to) {
-  const all = await Promise.all(tracks().map((t) => ask("audio", { track: t.index, from, to })));
-  const sound = all.map((a) => new Float32Array(a));
-  const mix = new Float32Array(Math.max(1, ...sound.map((s) => s.length)));
-  for (const one of sound) for (let i = 0; i < one.length; i++) mix[i] += one[i];
-  return mix;
+// What a cut sounds like: as recorded, or with it gone. Of a long one, its start and its end are
+// enough to answer by.
+function before(cut) {
+  const all = alone(cut, "before");
+  if (cut.cut_in - cut.cut_out <= LONG) return [all];
+  const said = parts().find((p) => p.id === cut.part)?.said[1] ?? cut.cut_in;
+  const last = Math.min(said + 0.5, cut.cut_in);
+  let pieces = [
+    [all.from, cut.cut_out + START],
+    [Math.max(cut.cut_out + START, last - END), last],
+    [Math.max(last, cut.cut_in - 1), all.to],
+  ];
+  // Without a long silence after what is said last, the last two are one.
+  if (cut.cut_in - last < 2) pieces.splice(1, 2, [pieces[1][0], all.to]);
+  return pieces.map(([a, b], i) => ({
+    ...all,
+    from: a,
+    to: b,
+    cuts: all.cuts.filter((c) => reach(c)[0] >= a && reach(c)[1] <= b),
+    pause: i ? 0.25 : 0,
+  }));
 }
 
-// Plays samples and waits for their end. False if something else was played meanwhile.
-async function sound(data, mine, tick) {
-  if (mine !== turn) return false;
-  const rate = project().rate;
-  if (context?.sampleRate !== rate) {
-    context?.close();
-    context = new AudioContext({ sampleRate: rate });
-  }
-  if (context.state === "suspended") await context.resume();
-  if (mine !== turn) return false;
-  const buffer = context.createBuffer(1, data.length, rate);
-  buffer.copyToChannel(data, 0);
-  const own = context.createBufferSource();
-  own.buffer = buffer;
-  own.connect(context.destination);
-  source = own;
-  const begun = context.currentTime;
-  const timer = tick && setInterval(() => mine === turn && tick(context.currentTime - begun), 60);
-  await new Promise((done) => {
-    own.onended = done;
-    own.start();
-  });
-  clearInterval(timer);
-  return mine === turn;
-}
-
-// Plays the recording from `from` until `to`, a piece at a time. False if it was stopped.
-async function stream(from, to, mine) {
-  // The first piece is short, so it starts at once. The next one is fetched meanwhile.
-  const piece = (at, long) => at < to && attempt(() => mixed(at, Math.min(at + long, to)));
-  let next = piece(from, 8);
-  for (let at = from, long = 8; at < to; at += long, long = CHUNK) {
-    const data = await next;
-    if (!data || mine !== turn) return false;
-    next = piece(at + long, CHUNK);
-    if (!(await sound(data, mine, (t) => moment(at + t)))) return false;
-  }
-  return true;
-}
-
-const beside = () => Math.max(2, state.preferences.around);
-const around = (part) => [Math.max(0, part.cut_out - beside()), Math.min(project().length, part.cut_in + beside())];
-
-// The episode across the cut, with its fade. False if it was stopped.
-async function join(part, mine) {
-  const rate = project().rate;
-  const half = part.fade / 2;
-  const [from, to] = around(part);
-  const nothing = new Float32Array(0);
-  const both = await attempt(() =>
-    Promise.all([
-      part.cut_out > 0 ? mixed(from, part.cut_out + half) : nothing,
-      part.cut_in < project().length ? mixed(part.cut_in - half, to) : nothing,
-    ]),
-  );
-  if (!both) return false;
-  const [before, after] = both;
-  const fade = Math.min(before.length, after.length, Math.round(part.fade * rate));
-  const start = before.length - fade;
-  const out = new Float32Array(Math.max(1, start + after.length));
-  for (let i = 0; i < before.length; i++) {
-    const q = Math.max(0, (i - start) / Math.max(1, fade));
-    out[i] += before[i] * Math.cos((q * Math.PI) / 2);
-  }
-  for (let i = 0; i < after.length; i++) {
-    const q = Math.min(1, i / Math.max(1, fade));
-    out[start + i] += after[i] * (fade ? Math.sin((q * Math.PI) / 2) : 1);
-  }
-  const jump = (start + fade / 2) / rate;
-  return sound(out, mine, (t) => moment(t < jump ? from + t : t + (part.cut_in - half - start / rate)));
-}
-
-const wait = (ms) => new Promise((done) => setTimeout(done, ms));
-
-// As recorded and then with it gone. Of a long one, its start and its end are enough to answer by.
-async function play() {
+// The cut that is meant: the part on screen, or the one that the cursor is in.
+function meant() {
   const part = cur();
-  if (!part) return;
-  const mine = begin("before");
-  const [from, to] = around(part);
-  let pieces = [[from, to]];
-  if (part.cut_in - part.cut_out > LONG) {
-    const last = Math.min(part.said[1] + 0.5, part.cut_in);
-    pieces = [
-      [from, part.cut_out + START],
-      [Math.max(part.cut_out + START, last - END), last],
-      [Math.max(last, part.cut_in - 1), to],
-    ];
-    // Without a long silence after what is said last, the last two are one.
-    if (part.cut_in - last < 2) pieces.splice(1, 2, [pieces[1][0], to]);
-  }
-  for (const [a, b] of pieces) {
-    if (!(await stream(a, b, mine))) return;
-    await wait(250);
-    if (mine !== turn) return;
-  }
-  playing = "after";
-  lights();
-  if (await join(part, mine)) quiet();
+  if (part) return { cut_out: part.cut_out, cut_in: part.cut_in, fade: part.fade, part: part.id };
+  const word = text.selection() || text.word();
+  if (!word) return null;
+  if (word.cuts.length) return made().find((c) => c.id === word.cuts[0]);
+  return made().find((c) => c.part !== undefined && c.cut_out < word.to && c.cut_in > word.from) || null;
 }
 
-// Plays all of it as recorded, or only the episode with it gone. Doing it again stops it.
-async function only(which) {
-  const part = cur();
-  if (!part) return;
-  if (playing === which) return quiet();
-  const mine = begin(which);
-  if (await (which === "before" ? stream(...around(part), mine) : join(part, mine))) quiet();
+function play() {
+  const cut = meant();
+  if (cut) aloud([...before(cut), { ...alone(cut, "after"), pause: 0.25 }]);
 }
 
-async function playFrom(t, to = project().length) {
-  const mine = begin("words");
-  if (await stream(Math.max(0, t), to, mine)) quiet();
+// Only one of the two. Doing it again stops it.
+function only(which) {
+  const cut = meant();
+  if (!cut) return;
+  if (playing() && doing === which && going === null) return through ? goOn(pos) : quiet();
+  aloud(which === "before" ? before(cut) : [alone(cut, "after")]);
 }
 
-// Plays the words that are selected, or on from the one that is.
-function playWords() {
-  if (playing) return quiet();
-  const { from, to, count } = text.selection();
-  playFrom(from - 0.1, count > 1 ? to + 0.1 : undefined);
+// After something was changed, what that comes to is heard once.
+const result = () => state.preferences.play_after_drag && meant() && only("after");
+
+// On from the next moment that was not heard, leaving out what is only silence.
+function unheard() {
+  const all = made();
+  const gone = all.filter((c) => !c.quiet).reduce((left, c) => without(left, c.cut_out, c.cut_in), [[0, project().length]]);
+  const left = heard.reduce((some, [a, b]) => without(some, a, b), gone).filter(([a, b]) => b - a > 1);
+  const next = left.find(([, b]) => b > pos + 1) || left[0];
+  if (!next) return;
+  const t = pos > next[0] && pos < next[1] ? pos : next[0];
+  text.visit(t);
+  leave();
+  goOn(t);
 }
 
-// ---- the tracks
-
-function picture(head = null) {
-  if (!root || !view || !cur()) return;
-  // The words get what the tracks leave.
-  const room = matchMedia(editor.FIT).matches ? root.clientHeight * 0.42 : 0;
-  drawPart($("tracks"), { ...view, mode: state.preferences.sound, tracks: tracks(), head, room, out: isOut(cur()) });
+// Goes to a moment, and plays on from there if it was playing.
+export function seek(t) {
+  if (!root) return;
+  text.visit(t);
+  aim(t, t);
+  if (playing()) return goOn(t);
+  [pos, placed] = [t, false];
+  strip.show(t);
+  editor.at(t);
+  tell();
 }
 
-// Its edges can be dragged. A click plays from there.
-function pull(node) {
-  let edge = null; // the one that is dragged
-  let moved = false;
-  const time = (e) => {
-    const box = node.getBoundingClientRect();
-    return view.from + ((e.clientX - box.left) / box.width) * (view.to - view.from);
-  };
-  const near = (e) => {
-    const reach = ((view.to - view.from) / node.clientWidth) * 9;
-    const [a, b] = [Math.abs(time(e) - view.cut_out), Math.abs(time(e) - view.cut_in)];
-    if (Math.min(a, b) > reach) return null;
-    return a < b ? "cut_out" : "cut_in";
-  };
-  node.addEventListener("pointerdown", (e) => {
-    if (!view) return;
-    edge = near(e);
-    moved = false;
-    if (!edge) return;
-    e.preventDefault();
-    quiet();
-    node.setPointerCapture(e.pointerId);
+function faster(speed) {
+  listen.setSpeed(speed);
+  for (const node of $("speeds").children) node.setAttribute("aria-pressed", String(+node.dataset.speed === speed));
+  if (going !== null) goOn(pos);
+}
+const shiftSpeed = (by) => faster(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(listen.speed) + by))]);
+
+// Says on the buttons what is heard.
+function sounds(kind) {
+  doing = kind;
+  if (!root) return;
+  for (const which of ["before", "after"]) $(which).setAttribute("aria-pressed", String(kind === which));
+  $("again").firstChild.textContent = kind ? "Pause" : text.selection() ? "Play these" : "Play";
+}
+
+// ---- what is on the tracks
+
+// Everything that is cut or may be, for the tracks.
+function cuts() {
+  const all = made().map((c) => ({ ...c, on: true, now: c.part !== undefined && c.part === at }));
+  const open = opened().map(({ id, cut_out, cut_in, fade }) => ({ cut_out, cut_in, fade, part: id, on: false, now: id === at }));
+  return [...all, ...open];
+}
+
+// An edge was dragged on the tracks.
+function shaped(cut) {
+  const { id, part, cut_out, cut_in, fade } = cut;
+  const c = id === undefined ? null : project().cuts.find((one) => one.id === id);
+  return once(async () => {
+    const same = c && { own: c.own, quiet: c.quiet };
+    const done = await (c ? change("adjust", { id, cut_out, cut_in, fade, ...same }) : change("shape_part", [part, cut_out, cut_in, fade]));
+    if (!done || !root) return strip.draw();
+    if (part !== undefined) at = part;
+    await changed();
+    if (state.preferences.play_after_drag) aloud([alone(made().find((m) => m.id === id && m.part === part) || meant(), "after")]);
   });
-  node.addEventListener("pointermove", (e) => {
-    if (!view) return;
-    if (!edge) {
-      node.style.cursor = near(e) ? "ew-resize" : "pointer";
-      return;
-    }
-    moved = true;
-    const t = Math.max(view.from, Math.min(view.to, time(e)));
-    shift(edge, edge === "cut_out" ? Math.min(t, view.cut_in - 0.2) : Math.max(t, view.cut_out + 0.2));
-  });
-  node.addEventListener("pointerup", (e) => {
-    const was = edge;
-    edge = null;
-    if (!view) return;
-    if (!was) return void playFrom(time(e));
-    if (moved) drop(was, view[was], view[was]);
-  });
-  node.addEventListener("pointercancel", () => {
-    edge = null;
-    back();
-  });
-}
-
-// Shows an edge somewhere else while it is dragged.
-function shift(edge, t) {
-  view[edge] = t;
-  text.shift({ [edge]: t });
-  picture();
-}
-function back() {
-  if (!cur()) return;
-  const { cut_out, cut_in } = cur();
-  Object.assign(view, { cut_out, cut_in });
-  text.shift({ cut_out, cut_in });
-  picture();
-}
-
-// Puts an edge where what is said from `from` to `to` is the first or the last thing to go.
-function drop(edge, from, to) {
-  const [a, b] = cur().said;
-  if (edge === "cut_out") move({ there: at }, from, Math.max(b, to, from + 0.1));
-  else move({ there: at }, Math.min(a, from, to - 0.1), to);
 }
 
 // ---- the words
 
-// What is done with words does nothing to the part on screen, unless they are in it or beside it.
-function onWords(choice) {
-  const chosen = text.selection();
+// Shows what has become of it without moving the words, and before it is played on.
+async function changed() {
+  staying = true;
+  await update();
+  staying = false;
+}
+let staying = false;
+
+function onWords(choice, chosen = text.selection() || text.word()) {
   if (!chosen) return;
-  quiet();
   const { from, to, cuts } = chosen;
   const keep = choice === "keep";
-  if (keep ? !chosen.goes : !chosen.stays) return;
+  if (keep ? !chosen.goes : !chosen.stays) return text.collapse();
   return once(async () => {
     if (!root) return;
     const done = keep
       ? await change("keep_words", { from, to, cuts })
       : await change("cut_words", { from, to, choice, part: at });
-    if (!done) return;
-    text.clear();
+    if (!done || !root) return;
+    text.collapse();
+    placed = false;
+    if (!through) pos = from;
     const went = parts().find((p) => p.cut_out < to && p.cut_in > from && isOut(p));
-    if (!keep && went) at = went.id;
-    staying = true;
-    await update();
-    staying = false;
+    if (!keep && went) [at, aside] = [went.id, false];
+    await changed();
     const near = cur() && cur().cut_out < to + 2 && cur().cut_in > from - 2;
-    if (near && cur().choice !== "keep" && state.preferences.play_after_drag) only("after");
+    if (near && cur().choice !== "keep") result();
   });
 }
 
-const isOut = (p) => p.choice === "cut" || p.choice === "outtake";
-
-// The buttons are about the words while some are selected.
-function chosen() {
-  if (!root) return;
-  const some = Boolean(text.selection());
-  for (const [id, one, words] of [
-    ["rej", "Keep", "Keep words"],
-    ["out", "Cut, save as outtake", "Cut words as outtake"],
-    ["acc", "Cut", "Cut words"],
-  ]) {
-    $(id).firstChild.textContent = some ? words : one;
-    $(id).disabled = !some && !cur();
-  }
-  $("again").disabled = !some && !cur();
-  $("bar").classList.toggle("words", some);
-  lights();
+// Puts an edge where what is said from `a` to `b` is the first or the last thing to go.
+function drop(edge, a, b) {
+  const [first, last] = cur().said;
+  const span = edge === "cut_out" ? [a, Math.max(last, b, a + 0.1)] : [Math.min(first, a, b - 0.1), b];
+  return here(async () => {
+    const done = await change("part", { part: { there: at }, from: span[0], to: span[1] });
+    if (!done) return text.shift({ cut_out: cur().cut_out, cut_in: cur().cut_in });
+    await changed();
+    result();
+  });
 }
 
-// ---- doing things
+// The person went to what is said from `a` to `b`: the part that is there is the one on screen, and
+// if there is none, no other one is answered by mistake.
+function aim(a, b) {
+  const part = parts().find((p) => p.choice !== "keep" && p.cut_out <= b && p.cut_in >= a);
+  if (part && part.id === at) return;
+  [at, aside, noted] = [part?.id ?? null, !part, null];
+  shown = part ? key_(part) : null;
+  render();
+}
+const leave = () => aim(pos, pos);
+
+function moved() {
+  placed = true;
+  const word = text.selection() || text.word();
+  if (!word) return;
+  aim(word.from + 0.01, word.to - 0.01);
+  if (!playing()) {
+    strip.show(text.cursor());
+    editor.at(text.cursor());
+  }
+  offers();
+}
+
+// What a right click offers.
+function menu() {
+  const some = text.selection();
+  const word = some || text.word();
+  const cut = meant();
+  const flag = project().notes.find(([t]) => t > word.from - 0.05 && t < word.to + 0.05);
+  const known = share(word.from, word.to) === 1;
+  return [
+    { text: "Cut", hint: "Del", off: !word.stays, does: () => onWords("cut", word) },
+    { text: "Cut and save as outtake", off: !word.stays, does: () => onWords("outtake", word) },
+    { text: "Put back", off: !word.goes, does: () => onWords("keep", word) },
+    null,
+    { text: "Play from here", does: () => goOn(some ? some.from : text.cursor()) },
+    { text: "Play this at 1x", does: () => again(word) },
+    ...(cut ? [{ text: "Play as recorded", hint: "1", does: () => only("before") }, { text: "Play with it cut", hint: "2", does: () => only("after") }] : []),
+    null,
+    flag
+      ? { text: "Remove the marker", does: () => unflag(flag[0]) }
+      : { text: "Add a marker", does: () => plant(some ? some.from : text.cursor()) },
+    { text: known ? "Mark as not heard" : "Mark as heard", does: () => claim(word.from, word.to, !known) },
+    null,
+    { text: "Copy text", hint: "Ctrl+C", does: () => navigator.clipboard?.writeText(word.text).catch(() => {}) },
+  ];
+}
+
+// The buttons are about the words while some are selected.
+function offers() {
+  if (!root) return;
+  const some = text.selection();
+  const word = some || (at === null && text.word());
+  const back = some || cur()?.choice !== "open";
+  $("rej").firstChild.textContent = back ? "Put back" : "Keep";
+  $("rej").disabled = !(cur() || word?.goes);
+  $("acc").firstChild.textContent = some ? "Cut words" : "Cut";
+  $("out").firstChild.textContent = "Outtake";
+  for (const id of ["out", "acc"]) $(id).disabled = !(some || cur());
+  for (const id of ["before", "after", "both"]) $(id).disabled = !meant();
+  if (!playing()) sounds(null);
+}
+
+// ---- markers
+
+const plant = (t, words = "") =>
+  once(async () => {
+    if (!root || !(await change("flag", { at: t, text: words }))) return;
+    noted = t;
+    await changed();
+  });
+const unflag = (t) =>
+  once(async () => {
+    if (!root || !(await change("flag", { at: t, text: null }))) return;
+    noted = null;
+    await changed();
+  });
+const near = (t) => project().notes.find(([at]) => Math.abs(at - t) < 0.02);
+
+// A marker on the part on screen, or if there is none, where it plays or the cursor is.
+function mark() {
+  const part = cur();
+  const t = going !== null && !placed ? pos : (text.cursor() ?? pos);
+  if (part && !(going !== null && !placed && (t < part.cut_out - 1 || t > part.cut_in + 1)))
+    return here(async (part) => {
+      if (await change("mark_part", [part.id, part.marker === null ? "" : null])) await changed();
+    });
+  const there = near(t);
+  return there ? unflag(there[0]) : plant(t);
+}
+
+function note(words) {
+  if (noted !== null) return plant(noted, words);
+  return here(async (part) => {
+    if (await change("mark_part", [part.id, words])) await changed();
+  });
+}
+
+// ---- answering
 
 // What was meant for a part is dropped if another one has come up since.
 function here(work) {
@@ -344,33 +475,31 @@ function next() {
 
 const answer = (choice) =>
   here(async (part) => {
-    quiet();
     if (!(await change("choose", [part.id, choice]))) return;
+    // While it goes through the episode, that goes on. Otherwise the next one comes up.
+    if (through) {
+      await changed();
+      if (choice !== "keep") result();
+      return;
+    }
+    quiet();
     next();
-    update(true);
+    if (at === null) [pos, placed, aside] = [part.cut_in, false, true];
+    await update(true);
   });
 
-function move(part, from, to) {
-  quiet();
-  return here(async () => {
-    const ok = await change("part", { part, from, to });
-    if (!ok) return back();
-    await update();
-    if (state.preferences.play_after_drag) only("after");
-  });
+function reply(choice) {
+  if (text.selection()) return onWords(choice);
+  if (at !== null) return answer(choice);
+  if (choice === "keep") return onWords(choice);
 }
 
-const mark = (text) =>
-  here(async (part) => {
-    const marker = text === undefined ? (part.marker === null ? "" : null) : text;
-    if (await change("mark_part", [part.id, marker])) update();
-  });
-
 function go(by) {
-  const i = at === null ? parts().length : parts().findIndex((p) => p.id === at);
-  const to = parts()[i + by];
+  const now = cur()?.cut_out ?? pos;
+  const to = by > 0 ? parts().find((p) => p.cut_out > now) : parts().findLast((p) => p.cut_out < now);
   if (!to) return;
-  at = to.id;
+  pick(to.id);
+  quiet();
   update(true);
 }
 
@@ -386,94 +515,77 @@ const WHY = {
   retake: (why) => `"${why}" is said again right after`,
   talk: (why) => `Someone says "${why}"`,
 };
-const DONE = { keep: "You kept this one.", cut: "You cut this one.", outtake: "You cut this one and saved it as an outtake." };
+const DONE = { keep: "Kept.", cut: "Cut.", outtake: "Cut and saved as an outtake." };
 const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1).replace(/\.$/, "");
+const key_ = (part) => [part.id, part.cut_out, part.cut_in].join(" ");
 
 export async function render(autoplay) {
   if (!root) return;
   // The last one may not be suggested any more, or a new one may have come.
-  if (!cur()) at = (opened().find((p) => p.cut_out >= spot) || opened()[0])?.id ?? null;
+  if (!cur()) at = aside ? null : ((opened().find((p) => p.cut_out >= spot) || opened()[0])?.id ?? null);
   const part = cur();
   const count = (...choices) => parts().filter((p) => choices.includes(p.choice)).length;
   const tally = parts().length ? `${count("cut", "outtake")} cut, ${count("keep")} kept, ${count("open")} to go` : "";
-  for (const id of ["about", "tracks", "tools"]) $(id).hidden = !part;
+  $("about").hidden = !part;
   $("answered").hidden = Boolean(part);
-  $("mark").disabled = !part;
-  chosen();
-  const now = part && [part.id, part.cut_out, part.cut_in].join(" ");
-  if (view?.key !== now) quiet();
+  $("mark").setAttribute("aria-pressed", String(part ? part.marker !== null : noted !== null));
+  const marker = noted !== null ? near(noted)?.[1] : part?.marker;
+  if (marker === undefined) noted = null;
+  $("note").hidden = marker === null || marker === undefined;
+  if (document.activeElement !== $("note")) $("note").value = marker || "";
   await filling;
-  if (!root) return;
-  if (!part) {
-    text.draw(null);
-    quiet();
-    view = null;
+  if (!root || cur() !== part) return;
+  // What plays on goes by the cuts as they are now.
+  if (going !== null && going !== cutNow()) goOn(pos);
+  text.draw(part, staying || shown === (part && key_(part)));
+  text.flag(project().notes);
+  if (part) about(part, tally);
+  else {
     editor.where("", tally);
-    editor.at(null);
-    return finished();
+    finished();
   }
-  spot = part.cut_out;
+  offers();
+  tell();
+  const now = part && key_(part);
+  const other = now !== shown;
+  shown = now;
+  if (part && other && !staying && going === null) {
+    spot = part.cut_out;
+    text.show();
+    strip.show(part.cut_out, part.cut_in);
+    if (!playing()) [pos, placed] = [Math.max(0, part.cut_out - 1), false];
+  } else strip.draw();
+  if (!playing()) editor.at(pos);
+  if (autoplay && part && !through) play();
+}
+
+function about(part, tally) {
   const place = parts().indexOf(part) + 1;
   editor.where(`Part ${place} of ${parts().length}: ${part.title}, ${length(part.cut_in - part.cut_out)}`, tally);
-  const why = part.quoted ? WHY[part.kind](part.why) : sentence(part.why) || (part.kind === "picked" ? "You picked these words" : "You pointed this out");
-  $("why").textContent = `${why}. ${DONE[part.choice] ? `${DONE[part.choice]} Answering again changes it.` : ""}`;
-  $("unheard").hidden = part.heard || part.kind === "picked";
-  $("mark").setAttribute("aria-pressed", String(part.marker !== null));
-  $("note").hidden = part.marker === null;
-  if (document.activeElement !== $("note")) $("note").value = part.marker || "";
+  const why = part.quoted ? WHY[part.kind](part.why) : sentence(part.why) || (part.kind === "picked" ? "Your own selection" : "Set by you");
+  $("reason").textContent = `${why}. ${DONE[part.choice] ? DONE[part.choice] : ""}`;
+  $("new").hidden = part.heard || part.kind === "picked";
   for (const [id, choice] of [["rej", "keep"], ["out", "outtake"], ["acc", "cut"]])
     $(id).setAttribute("aria-pressed", String(part.choice === choice));
-  if (view?.key !== now) await load(part, now);
-  else {
-    text.draw(part);
-    if (!playing) picture();
-  }
-  if (view?.key !== now || !root) return;
-  if (!playing) editor.at(part.cut_out);
-  if (autoplay) play();
 }
 
-let filling = null; // done once the words are there
-let wanted = null; // the one that is loaded, so that an older one that comes in later is left
-async function load(part, key) {
-  const other = view?.id !== part.id;
-  wanted = key;
-  const stay = staying;
-  const [from, to] = [Math.max(0, part.cut_out - BESIDE), Math.min(project().length, part.cut_in + BESIDE)];
-  const both = await attempt(() => Promise.all([ask("overview", { steps: 1200, from, to }), editor.sounds(from, to, 1600)]));
-  if (!both || !root || wanted !== key || at !== part.id) return;
-  const [peaks, sounds] = both;
-  view = { key, id: part.id, from, to, peaks, sounds, cut_out: part.cut_out, cut_in: part.cut_in };
-  text.draw(part);
-  picture();
-  if (other && !stay) text.show();
-}
-
-// Every part has an answer, or there are none.
+// No part is on screen: how many there are to go, or what to do after that.
 function finished() {
-  const some = parts().length;
-  const left = project().cuts.filter((c) => stateOf(c) === "open").length;
+  for (const id of ["rej", "out", "acc"]) $(id).removeAttribute("aria-pressed");
+  const open = opened().length;
+  const small = { class: "b small" };
+  const left = project().cuts.some((c) => stateOf(c) === "open");
   $("answered").replaceChildren(
-    el("h2", {}, some ? "Every longer part is answered" : "No longer parts"),
-    el(
-      "p",
-      { class: "soft" },
-      some
-        ? "You can still go back to any of them, with Back or on the timeline above. To cut anything else, select it below."
-        : "Nothing was found that sounds like chatter around the show, a retake or production talk. To cut anything yourself, select it below.",
-    ),
-    el(
-      "div",
-      { class: "row" },
-      button(left ? "Go on to the cuts" : "Go on to write the edit", onward, { class: "b go", id: "onward" }),
-      button("Look for more in the settings", () => editor.settings(true)),
-    ),
+    el("p", {}, open ? `${open} longer part${open > 1 ? "s" : ""} to go.` : parts().length ? "All longer parts answered." : "No longer parts suggested."),
+    ...(open
+      ? [button("Show the next one", () => (cur() || go(1), at === null && go(-1)), small)]
+      : [button(left ? "Go on to the cuts" : "Go on to write the edit", onward, { ...small, id: "onward" })]),
   );
 }
 
 function build() {
-  const small = (id, text, hint, act) => {
-    const node = button(text, act, { id, class: "b small" });
+  const small = (id, text, hint, act, more) => {
+    const node = button(text, act, { id, class: "b small", ...more });
     if (hint) node.append(" ", el("small", {}, hint));
     return node;
   };
@@ -485,63 +597,76 @@ function build() {
       { id: "one", class: "panel" },
       el(
         "div",
-        { class: "row", id: "about" },
-        el("p", { id: "why" }),
-        el("span", { id: "unheard", class: "badge" }, "Not heard yet"),
+        { class: "row", id: "topic" },
+        el("div", { class: "row", id: "about" }, el("p", { id: "reason" }), el("span", { id: "new", class: "badge" }, "Unheard")),
+        el("section", { id: "answered", class: "row", hidden: true }),
         el("input", {
           id: "note",
           type: "text",
           hidden: true,
           placeholder: "Note on the marker (optional)",
           "aria-label": "Note on the marker",
-          onchange: (e) => mark(e.target.value.trim()),
+          onchange: (e) => note(e.target.value.trim()),
+          onkeydown: (e) => e.key === "Enter" && e.target.blur(),
         }),
       ),
       el("canvas", {
-        id: "tracks",
+        id: "strip",
         role: "img",
-        "aria-label": "The tracks around this part. Drag its edges, or click to play from there.",
+        "aria-label": "The tracks around where it plays, with every cut. Drag the edges of a cut, or click to go there.",
       }),
       el(
         "div",
         { class: "row", id: "tools" },
-        small("before", "All of it as recorded", "1", () => only("before")),
+        small("before", "As recorded", "1", () => only("before")),
         small("after", "With it cut", "2", () => only("after")),
+        small("both", "Both", "3", play),
         el("span", { class: "gap" }),
-        el("span", { class: "soft" }, "Select words to cut, keep or play them, or drag the red edges."),
+        el("span", { class: "soft", id: "left" }),
+        small("unheard", "Next unheard", "J", unheard),
+        el(
+          "div",
+          { id: "speeds", role: "group", "aria-label": "Speed", title: "Playback speed ([ and ]). Cuts always play at 1x." },
+          ...SPEEDS.map((speed) =>
+            button(`${speed}x`, () => faster(speed), { class: "b small", "data-speed": speed, "aria-pressed": String(speed === listen.speed) }),
+          ),
+        ),
       ),
-      el("section", { id: "answered", hidden: true }),
       el("div", { id: "words", role: "group", tabindex: 0, "aria-label": "The transcript" }),
     ),
   );
 }
 
-const reply = (choice) => (text.selection() ? onWords(choice) : answer(choice));
-
 const controls = () =>
   el(
     "div",
     { id: "bar", class: "panel three" },
-    key("again", "Play", "Space", () => (text.selection() ? playWords() : playing ? quiet() : play())),
-    key("prev", "Back", "Left", () => go(-1)),
-    key("skip", "Next", "Right", () => go(1)),
-    key("mark", "Marker", "M", () => mark(), { "aria-pressed": "false" }),
+    key("again", "Play", "Space", toggle),
+    key("repeat", `Last ${LAST} s again`, "L", repeat, { title: "At 1x" }),
+    key("mark", "Marker", "M", mark, { "aria-pressed": "false" }),
+    key("prev", "Previous part", "P", () => go(-1)),
+    key("skip", "Next part", "N", () => go(1)),
     el("span", { class: "gap" }),
     key("rej", "Keep", "R", () => reply("keep"), { class: "b no" }),
-    key("out", "Cut, save as outtake", "O", () => reply("outtake")),
+    key("out", "Outtake", "O", () => reply("outtake"), { title: "Cut it and save it as an outtake" }),
     key("acc", "Cut", "Enter", () => reply("cut"), { class: "b go" }),
   );
 
 const KEYS = {
-  enter: () => (at === null ? onward() : answer("cut")),
-  r: () => answer("keep"),
-  o: () => answer("outtake"),
-  m: () => mark(),
-  " ": () => (playing ? quiet() : play()),
-  arrowleft: () => go(-1),
-  arrowright: () => go(1),
+  enter: () => reply("cut"),
+  r: () => reply("keep"),
+  o: () => reply("outtake"),
+  m: mark,
+  " ": toggle,
+  l: repeat,
+  j: unheard,
+  p: () => go(-1),
+  n: () => go(1),
   1: () => only("before"),
   2: () => only("after"),
+  3: play,
+  "[": () => shiftSpeed(-1),
+  "]": () => shiftSpeed(1),
 };
 addEventListener("keydown", (e) => root && !text.press(e) && editor.press(e, KEYS));
 
@@ -559,22 +684,30 @@ export function finder() {
       if (!(await change("part", { part: { new: kind }, from, to }))) return;
       editor.go("parts", parts().find((p) => p.kind === kind)?.id);
     }, { class: "b small" });
-  finds = { before: pointOut("before", "Say where the show starts"), after: pointOut("after", "Say where the show ends") };
+  finds = { before: pointOut("before", "Set show start"), after: pointOut("after", "Set show end") };
 
-  const { helper } = state.preferences;
-  const inputs = {};
-  const field = (name, text, type = "text") => [
+  // The language model is only a second way to find what the list above has.
+  const field = (name, text, type = "text", more = {}) => [
     el("label", { for: `helper-${name}` }, text),
-    (inputs[name] = el("input", { id: `helper-${name}`, type, value: helper[name], autocomplete: "off", spellcheck: false })),
+    el("input", {
+      id: `helper-${name}`,
+      type,
+      value: state.preferences.helper[name],
+      autocomplete: "off",
+      spellcheck: false,
+      onchange: (e) => set(name, e.target.value.trim()),
+      ...more,
+    }),
   ];
+  const set = async (name, value) => {
+    const helper = { ...state.preferences.helper, [name]: value };
+    const kept = await attempt(() => ask("preferences", { ...state.preferences, helper }));
+    if (kept) state.preferences = kept;
+  };
   const look = async (e) => {
     e.preventDefault();
     quiet();
-    const wanted = {};
-    for (const [name, input] of Object.entries(inputs)) wanted[name] = input.value.trim();
-    const kept = await attempt(() => ask("preferences", { ...state.preferences, helper: wanted }));
-    if (!kept) return;
-    state.preferences = kept;
+    for (const name of ["url", "model", "key"]) await set(name, e.target.querySelector(`#helper-${name}`).value.trim());
     if (!(await change("ask_helper"))) return;
     forget(); // so that the first one that is not answered comes up
     show("parts");
@@ -586,19 +719,15 @@ export function finder() {
     el(
       "details",
       { class: "helper" },
-      el("summary", {}, "Have a language model look for more"),
-      el(
-        "p",
-        { class: "soft" },
-        "Sends the words, not the sound, to the model you name here. It starts out as Ollama on this computer, so the words stay here. Any server with an OpenAI-style API works. Small models are often wrong, so expect to keep most of what it finds.",
-      ),
+      el("summary", {}, "Language model"),
+      el("p", { class: "soft" }, "Suggests more parts to cut. Sends the transcript, not the audio."),
       el(
         "form",
         { onsubmit: look },
-        ...field("url", "Address"),
+        ...field("url", "Server", "text", { title: "Any OpenAI-compatible server. The default is Ollama on this computer." }),
         ...field("model", "Model"),
-        ...field("key", "Key, if it needs one", "password"),
-        el("button", { type: "submit", class: "b small" }, "Look for more"),
+        ...field("key", "API key", "password", { placeholder: "Optional" }),
+        el("button", { type: "submit", class: "b small" }, "Get suggestions"),
       ),
     ),
   );
@@ -610,43 +739,51 @@ export function sync() {
 
 // ---- the tab
 
+let filling = null; // done once the words are there
+
 export function start(bench, bottom) {
   const mine = (root = build());
   foot = bottom;
   bench.replaceChildren(root);
   foot.replaceChildren(controls());
-  pull($("tracks"));
-  text.start($("words"), { cut: onWords, keep: () => onWords("keep"), play: playWords, shift, drop, back, quiet, chosen });
-  filling = attempt(() => ask("around", { from: 0, to: project().length })).then((all) => all && root === mine && text.fill(all.words));
-  // A click leaves the keys to the part: Enter cuts it and does not press this again.
-  root.addEventListener("click", (e) => e.detail && e.target.closest("button")?.blur());
+  shown = null;
+  placed = false;
+  listen.setSpeed(1);
+  faster(1);
+  text.start($("words"), {
+    cut: onWords,
+    shift: (edge, t) => text.shift({ [edge]: t }),
+    drop,
+    back: () => cur() && text.shift({ cut_out: cur().cut_out, cut_in: cur().cut_in }),
+    moved,
+    menu,
+    ear: (a, b) => claim(a, b, share(a, b) < 1),
+  });
+  strip.start($("strip"), { cuts, notes: () => project().notes.map(([t]) => t), go: seek, drop: shaped });
+  filling = attempt(() => Promise.all([ask("around", { from: 0, to: project().length }), ask("listened")])).then((both) => {
+    if (!both || root !== mine) return;
+    listen.spoken(both[0].words);
+    text.fill(both[0].words);
+    heard = joined(both[1]);
+  });
+  // A click leaves the keys to the text: Enter does not press this again.
+  for (const node of [root, foot.firstElementChild]) node.addEventListener("click", (e) => e.detail && e.target.closest("button")?.blur());
 }
 
 export function stop() {
-  if (root) quiet();
+  quiet();
   text.stop();
+  strip.stop();
   root = null;
   foot = null;
-  view = null;
 }
 
-// Something else is to be seen on the tracks. What is loaded may lack it.
-export async function look() {
-  if (view && !view.sounds.size) {
-    const now = view;
-    const all = await attempt(() => editor.sounds(now.from, now.to, 1600));
-    if (all) now.sounds = all;
-  }
-  if (!playing) picture();
-}
-
+export const look = () => root && strip.draw();
+export const redraw = () => root && (strip.draw(), text.place());
 export const place = () => at;
-export const pick = (id) => (at = id);
-export function redraw() {
-  // While it is played, the next moment draws it.
-  if (!playing) picture();
+export function pick(id) {
+  [at, aside, noted, shown] = [id, false, null, null];
 }
 export function forget() {
-  at = null;
-  spot = 0;
+  [at, aside, spot, pos, noted, heard, fresh] = [null, false, 0, 0, null, [], []];
 }

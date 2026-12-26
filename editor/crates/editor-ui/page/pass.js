@@ -294,12 +294,12 @@ export function tune(style) {
     await change("tune", style);
     if (!project()?.cuts) return;
     const now = cur();
-    tuner.say(root && now && now.decision !== "open" ? `You ${now.decision} this cut, so it stays as it is.` : "");
+    tuner.say(root && now && now.decision !== "open" ? `You already ${now.decision} this cut, so it does not change.` : "");
     // Unless the person went elsewhere meanwhile.
     if (was && !now && at === was.id) {
       const far = (c) => Math.abs(c.cut.cut_out - was.cut.cut_out);
       at = [...cuts()].sort((a, b) => far(a) - far(b))[0]?.id ?? null;
-      if (root && at !== null) tuner.say("The cut you were at is not proposed any more. This is the nearest one.");
+      if (root && at !== null) tuner.say("That cut is no longer suggested. This is the nearest one.");
     }
     update();
   });
@@ -320,7 +320,7 @@ export function find(kind) {
     of.find((c) => c.decision === "open" && c.cut.cut_out > near) ||
     of.find((c) => c.decision === "open") ||
     of[0];
-  if (!to) return say(`No ${kind} is proposed with these settings.`);
+  if (!to) return say(`These settings find no ${kind}.`);
   tuner.say("");
   open("cuts", to.id, true);
 }
@@ -487,7 +487,7 @@ function several() {
   if (now.length < 2) return;
   const before = row.contains(document.activeElement) && document.activeElement.name;
   row.replaceChildren(
-    el("p", { class: "soft" }, "Heard together, so answered together. X leaves one out."),
+    el("p", { class: "soft" }, "Answered together. X leaves one out."),
     ...now.map((c) =>
       el(
         "div",
@@ -523,7 +523,7 @@ function turnOff(id) {
   const c = unit().find((c) => c.id === id);
   const without = out();
   if (without.has(id) && unit().some((o) => o.id !== id && !without.has(o.id) && touch(shape(o), shape(c), tracks())))
-    return say("It runs into the one beside it. Move an edge first."), several();
+    return say("It overlaps the next cut. Move an edge first."), several();
   if (!without.delete(id)) without.add(id);
   work(id);
   if (likes().play_after_drag) play("after");
@@ -532,21 +532,21 @@ function turnOff(id) {
 function judge(c) {
   const box = $("score");
   $("check").textContent = c.takes_sound
-    ? "Takes out a sound that may be a word."
+    ? "May cut a word."
     : c.unsure
-      ? "The transcript is not sure this is an um."
+      ? "May not be an um."
       : "";
   if (c.auto) {
     const { line } = project().auto[c.kind];
-    box.textContent = `Accepted automatically: it scores ${percent(c)} and the line is at ${Math.round(line * 100)}. Accept or reject it to decide yourself.`;
+    box.textContent = `Accepted automatically: score ${percent(c)}, line at ${Math.round(line * 100)}.`;
     return;
   }
   if (c.decision !== "open") {
-    box.textContent = `${c.unheard ? "Answered unheard: " : "You "}${done[c.decision]}${c.unheard ? "" : " this one"}. Answering again changes it.`;
+    box.textContent = `${c.unheard ? "Answered unheard: " : "You "}${done[c.decision]}${c.unheard ? "" : " this one"}.`;
     return;
   }
   if (c.quiet) {
-    box.textContent = "Only silenced, so it is never accepted automatically.";
+    box.textContent = "Never accepted automatically.";
     return;
   }
   const like = cuts().filter((o) => !o.quiet && o.decision !== "open" && !o.unheard && o.score >= c.score);
@@ -554,7 +554,7 @@ function judge(c) {
   box.textContent =
     `Score ${percent(c)}.` +
     (like.length
-      ? ` You accepted ${yes} of the ${like.length} you heard that scored this or higher.`
+      ? ` You accepted ${yes} of ${like.length} at this score or higher.`
       : "");
 }
 
@@ -581,12 +581,12 @@ function together() {
   const others = Object.entries(c.own).filter(([, own]) => Math.abs(own.by) >= 0.005);
   $("how").textContent =
     now === "quiet"
-      ? "Nobody else changes, and no time is taken out."
+      ? "No time is cut."
       : now === "alike"
         ? ""
         : others.length
-          ? `${others.map(([name, { by }]) => `${name} ${Math.abs(by).toFixed(2)} s ${by > 0 ? "later" : "earlier"}`).join(", ")}. All lose the same time, so they stay in sync.`
-          : "Drag each speaker's edges. All lose the same time, so they stay in sync.";
+          ? `${others.map(([name, { by }]) => `${name} ${Math.abs(by).toFixed(2)} s ${by > 0 ? "later" : "earlier"}`).join(", ")}. Speakers stay in sync.`
+          : "Drag each speaker's edges. Speakers stay in sync.";
 }
 
 // ---- doing things
@@ -764,13 +764,13 @@ function nearest() {
 // Every cut has an answer, or there are none.
 function finished() {
   $("done").replaceChildren(
-    el("h2", {}, cuts().length ? "No cuts left to go through" : "No cuts are proposed"),
+    el("h2", {}, cuts().length ? "All cuts answered" : "No cuts found"),
     el(
       "p",
       { class: "soft" },
       cuts().length
-        ? "You can still go back to any of them and change it: with Back, on the timeline above, on the scores below, or from the list when you write the edit."
-        : "The settings decide what is proposed.",
+        ? "To change an answer, go back or click a cut on the timeline."
+        : "Change what is cut in Settings.",
     ),
   );
 }
@@ -857,10 +857,10 @@ function build() {
         el(
           "div",
           { id: "way", role: "group", "aria-label": "How the speakers are cut" },
-          key("alike", "Speakers locked together", "", () => way("alike")),
+          key("alike", "Locked", "", () => way("alike")),
           key("apart", "Unlocked", "U", () => way("apart")),
           key("quiet", "Silence only", "Q", () => way("quiet")),
-          key("fit", "Find a quiet place for the others", "F", fit),
+          key("fit", "Fit to quiet", "F", fit),
           el("p", { id: "how", "aria-live": "polite" }),
         ),
         el("input", {
@@ -883,7 +883,7 @@ export const listening = () =>
   el(
     "details",
     { id: "likes" },
-    el("summary", {}, "How cuts are played"),
+    el("summary", {}, "Playback"),
     el(
       "div",
       {},
@@ -898,9 +898,9 @@ export const listening = () =>
         ["dark", "Dark"],
         ["light", "Light"],
       ]),
-      toggle("play_before", "Play it before the cut too"),
-      toggle("play_after_drag", "Play again after I drag"),
-      toggle("tape", "Tape measure"),
+      toggle("play_before", "Play before and after"),
+      toggle("play_after_drag", "Play after each change"),
+      toggle("tape", "Show gap lengths"),
     ),
   );
 
