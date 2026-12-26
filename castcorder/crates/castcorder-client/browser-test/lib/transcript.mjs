@@ -167,7 +167,9 @@ export async function transcriptChecks() {
   for (const [n, p] of [['P', P], ['G', G]]) {
     await waitFor(async () => !(await p.locator('#transcript-on').isVisible()), n + ' no longer says Transcribing', 5000);
   }
-  check((await text(G, '#transcript-state')).startsWith('Transcript paused'), 'G\'s panel says the transcript is paused');
+  const says = () => text(G, '#transcript-state');
+  const told = await waitFor(async () => (await says()).startsWith('Transcript paused'), 'G is told', 5000).catch(() => false);
+  check(told, 'G\'s panel says the transcript is paused: ' + await says());
   const finished = () => P.evaluate(() => document.querySelectorAll('.transcript-line:not(.draft)').length);
   await new Promise((r) => setTimeout(r, 2000));
   const paused = await finished();
