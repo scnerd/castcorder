@@ -118,6 +118,15 @@ pub fn budget_refusal(used: u64, budget: u64) -> String {
     )
 }
 
+/// The `relay_error` once every host together is at or over `budget`: the
+/// relay stops for all of them before the provider starts to charge.
+pub fn total_refusal(used: u64, budget: u64) -> String {
+    format!(
+        "{}: this rendezvous has used its relay budget for all hosts ({used} of {budget} bytes in {WINDOW_DAYS} days); direct connections still work",
+        code::RELAY_QUOTA
+    )
+}
+
 /// The UTC date (`YYYY-MM-DD`) of `ms` since the unix epoch.
 pub fn utc_date(ms: u64) -> String {
     // Howard Hinnant's civil_from_days.
@@ -142,6 +151,19 @@ pub fn query(account: &str, host: &HostId, now_ms: u64) -> String {
     serde_json::json!({
         "query": q,
         "variables": { "account": account, "id": identifier(host), "from": from, "to": to },
+    })
+    .to_string()
+}
+
+/// As [`query`], for every host together: what Cloudflare bills the account
+/// for. (Sampling can skew it, so its budget needs a margin.)
+pub fn total_query(account: &str, now_ms: u64) -> String {
+    let from = utc_date(now_ms.saturating_sub((WINDOW_DAYS - 1) * 86_400_000));
+    let to = utc_date(now_ms);
+    let q = "query($account: String!, $from: Date!, $to: Date!) { viewer { accounts(filter: { accountTag: $account }) { callsTurnUsageAdaptiveGroups(filter: { date_geq: $from, date_leq: $to }, limit: 1) { sum { egressBytes } } } } }";
+    serde_json::json!({
+        "query": q,
+        "variables": { "account": account, "from": from, "to": to },
     })
     .to_string()
 }
@@ -233,6 +255,17 @@ mod tests {
         assert!(text.contains("callsTurnUsageAdaptiveGroups"));
         assert!(text.contains("customIdentifier: $id"));
         assert!(text.contains("egressBytes"));
+    }
+
+    #[test]
+    fn the_total_query_names_no_host() {
+        let q: serde_json::Value =
+            serde_json::from_str(&total_query("acct", 1_795_747_024_000)).unwrap();
+        assert_eq!(q["variables"]["account"], "acct");
+        assert_eq!(q["variables"]["from"], "2026-10-29");
+        assert_eq!(q["variables"]["to"], "2026-11-27");
+        assert!(!q["query"].as_str().unwrap().contains("customIdentifier"));
+        assert!(total_refusal(9, 8).starts_with(code::RELAY_QUOTA));
     }
 
     #[test]
