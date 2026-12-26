@@ -63,7 +63,9 @@ the system test sets it empty, since loopback needs none).
    TURN secrets uploaded alongside the new version (`--secrets-file`, a private
    temporary file written by `jq`, never echoed), then [smoke.mjs](smoke.mjs) against
    the live Worker: `GET /v/<version>/` for every version, `/healthz`, and a WebSocket
-   to `/ws?mailbox=` that must receive the mailbox's hello. Without
+   to `/ws?mailbox=` that must receive the mailbox's hello. Then
+   [relay-usage.mjs](relay-usage.mjs) sends Cloudflare the query behind the relay limit
+   for all hosts, since a query that fails lets everyone through. Without
    `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_ACCOUNT_ID` this job skips with a notice and
    stays green. Without the TURN secrets it deploys with `RELAY=none` and a warning
    (calls that need a relay fail; direct calls work).

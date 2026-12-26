@@ -1,0 +1,9 @@
+query($account: String!, $from: Date!, $to: Date!) {
+  viewer {
+    accounts(filter: { accountTag: $account }) {
+      callsTurnUsageAdaptiveGroups(filter: { date_geq: $from, date_leq: $to }, limit: 1) {
+        sum { egressBytes }
+      }
+    }
+  }
+}
