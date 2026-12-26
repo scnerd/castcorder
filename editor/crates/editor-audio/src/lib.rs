@@ -8,7 +8,7 @@ pub use marked::copy_with_markers;
 pub use render::{Placed, Track, render};
 pub use source::{Format, Source, probe};
 
-use editor_core::{CutError, TimelineError};
+use editor_core::CutError;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -50,6 +50,4 @@ pub enum AudioError {
     PastEnd { path: PathBuf },
     #[error(transparent)]
     Cut(#[from] CutError),
-    #[error(transparent)]
-    Timeline(#[from] TimelineError),
 }

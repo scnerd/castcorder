@@ -13,6 +13,9 @@ impl Room {
         let mut found = self.ums(style);
         for i in 0..found.proposals.len() {
             let um = &found.proposals[i];
+            if um.quiet {
+                continue;
+            }
             let gap = um.gap;
             let alone = found.proposals.iter().filter(|p| p.gap == gap).count() == 1;
             let left = self.seconds(gap.len() - um.cut.removed());
@@ -35,9 +38,17 @@ impl Room {
         found.proposals.extend(pauses.proposals);
         found.dropped.extend(pauses.dropped);
         self.join_ums(&mut found, music, curve, style);
-        found
-            .proposals
-            .sort_by(|a, b| b.cleanliness.total_cmp(&a.cleanliness));
+        let (silenced, mut cuts): (Vec<_>, Vec<_>) =
+            found.proposals.into_iter().partition(|p| p.quiet);
+        cuts.sort_by(|a, b| b.cleanliness.total_cmp(&a.cleanliness));
+        // A cut that was made wider may have come over one that is only silenced.
+        let clear = |p: &Proposal| {
+            let mut others = cuts.iter().map(|c| c.cut.reach());
+            !others.any(|other| other.overlaps(p.cut.reach()))
+        };
+        let silenced: Vec<_> = silenced.into_iter().filter(clear).collect();
+        cuts.extend(silenced);
+        found.proposals = cuts;
         found
     }
 
@@ -149,6 +160,7 @@ impl Room {
                 gap,
                 also: Vec::new(),
                 takes_sound: false,
+                quiet: false,
                 confidence: 1.0,
                 // An um has quiet on either side; here one stretch is both.
                 cleanliness: cleanliness(self.seconds(tighter) / 2.0),

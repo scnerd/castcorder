@@ -12,9 +12,7 @@ mod splice;
 
 pub use markers::mark_file;
 
-use editor_core::{
-    Clip, ClipKind, CutList, EdgeStyle, Fades, Recording, Span, TimelineError, soften,
-};
+use editor_core::{Clip, ClipKind, EdgeStyle, Edit, Fades, Recording, Span, soften};
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::OpenOptions;
@@ -34,11 +32,6 @@ pub enum SesxError {
     Missing { what: String },
     #[error("track {track:?} has {what}, which cannot be cut safely yet")]
     Unsupported { track: String, what: &'static str },
-    #[error("on track {track:?}, {source}")]
-    Timeline {
-        track: String,
-        source: TimelineError,
-    },
     #[error("the session has markers written in a way that is not understood yet")]
     Markers,
     #[error("the cut copy must go in the same folder as the session, so it finds the same audio")]
@@ -174,7 +167,7 @@ impl Session {
     pub fn soften(
         &mut self,
         style: &EdgeStyle,
-        cuts: &CutList,
+        edit: &Edit,
         recordings: &HashMap<String, Recording>,
     ) {
         for track in &mut self.tracks {
@@ -183,7 +176,7 @@ impl Session {
                 continue;
             };
             let clips: Vec<Clip> = track.clips.iter().map(|c| c.clip).collect();
-            let softened = soften(&clips, &known, cuts, style, self.rate);
+            let softened = soften(&clips, &known, &edit.on(&track.name), style, self.rate);
             for (clip, soft) in track.clips.iter_mut().zip(softened) {
                 clip.clip = soft;
             }
@@ -231,10 +224,10 @@ impl Session {
     /// The session's text with the cuts made and the markers added.
     ///
     /// `markers` are in the edited episode's time, as [`editor_core::Review::markers`] gives them.
-    pub fn cut(&self, cuts: &CutList, markers: &[(i64, &str)]) -> Result<String, SesxError> {
+    pub fn cut(&self, edit: &Edit, markers: &[(i64, &str)]) -> Result<String, SesxError> {
         let doc = document(&self.text)?;
         let mut edits = splice::Edits::default();
-        cut::cut(&doc, &self.tracks, cuts, &mut edits)?;
+        cut::cut(&doc, &self.tracks, edit, &mut edits)?;
         for file in named(doc.root_element(), "file") {
             let copy = file
                 .attribute("absolutePath")
@@ -245,7 +238,7 @@ impl Session {
                 edits.set(file, "relativePath", escape(&name.to_string_lossy()))?;
             }
         }
-        markers::rewrite(&doc, self.rate, cuts, markers, &mut edits)?;
+        markers::rewrite(&doc, self.rate, edit.time(), markers, &mut edits)?;
         Ok(edits.apply(&self.text))
     }
 }

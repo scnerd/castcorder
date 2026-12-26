@@ -4,7 +4,7 @@ use crate::{
     Episode, Library, Progress, Reel, Result, ShowStyle, Step, TrackKind, samples, sources,
 };
 use editor_audio::Source;
-use editor_core::{Cut, Recording, Span};
+use editor_core::{Cut, Own, Recording, Span};
 use editor_find::{
     Found, FoundPart, Hearing, Levels, Phrases, Room, Speaker, Word, find_parts, phrases,
 };
@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 /// How much of a file is read at a time.
 const BLOCK: i64 = 1 << 16;
+
+/// How far from the others a cut may be put on one track, in seconds, to find it a quiet place.
+const FAR: f64 = 2.0;
 
 /// What the one who asked for it to stop is told, if they still listen.
 const STOPPED: &str = "stopped";
@@ -404,9 +407,14 @@ impl Audio {
         // Speech ends before the episode does if music plays it out, but a cut stays inside both.
         let length = self.episode.length();
         let fits = |p: &editor_core::Proposal| p.cut.reach().end <= length;
-        Found {
+        let found = Found {
             proposals: found.proposals.into_iter().filter(fits).collect(),
             ..found
+        };
+        if style.talked_over {
+            found
+        } else {
+            found.without_silencing()
         }
     }
 
@@ -485,6 +493,50 @@ impl Audio {
         let quiet = |i: &usize| loud[i - 1] + loud[*i] + loud[i + 1];
         let best = (1..loud.len() - 1).min_by(|a, b| quiet(a).total_cmp(&quiet(b)));
         Ok(best.map_or(near, |i| within.start + i as i64 * step + step / 2))
+    }
+
+    /// Where a cut takes the least from one reel: as near as can be to where the others have it, and
+    /// not where `taken` says something else is done to that reel (T6).
+    pub(crate) fn quiet_place(&mut self, reel: usize, cut: Cut, taken: &[Span]) -> Result<Own> {
+        let rate = self.episode.rate;
+        let step = samples(0.01, rate).max(1);
+        let far = samples(FAR, rate) / step;
+        let seconds = |at: i64| at as f64 / f64::from(rate);
+        let from = cut.reach().start - far * step;
+        let to = cut.reach().end + (far + 1) * step;
+        let start = from.max(0);
+        let heard = self.play(reel, seconds(start), seconds(to))?;
+        // How loud each step is, more than what is always there.
+        let mut loud: Vec<f64> = (heard.chunks(step as usize))
+            .map(|part| part.iter().map(|s| f64::from(s * s)).sum())
+            .collect();
+        let mut sorted = loud.clone();
+        sorted.sort_by(f64::total_cmp);
+        let background = sorted.get(sorted.len() / 10).map_or(0.0, |b| b * 4.0);
+        loud.iter_mut()
+            .for_each(|l| *l = (*l - background).max(0.0));
+        let length = self.episode.length();
+        let places = (-far..=far).filter_map(|n| {
+            let by = n * step;
+            let there = Span::new(cut.reach().start + by, cut.reach().end + by);
+            let free = there.start >= 0 && there.end <= length;
+            if !free || taken.iter().any(|t| t.overlaps(there)) {
+                return None;
+            }
+            let (a, b) = ((there.start - start) / step, (there.end - start) / step);
+            let lost: f64 = (loud.iter().take(b as usize + 1).skip(a as usize)).sum();
+            Some((by, lost))
+        });
+        let places: Vec<(i64, f64)> = places.collect();
+        let most = places.iter().map(|p| p.1).fold(0.0, f64::max);
+        // Next to nothing is as good as nothing, if it is nearer.
+        let share = |lost: f64| if lost <= most * 0.01 { 0.0 } else { lost };
+        let best = (places.iter())
+            .min_by(|a, b| (share(a.1).total_cmp(&share(b.1))).then(a.0.abs().cmp(&b.0.abs())));
+        Ok(Own {
+            by: best.map_or(0, |p| p.0),
+            fade: cut.fade,
+        })
     }
 
     /// From the first word said in a stretch to the last, or nothing if none is.

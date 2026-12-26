@@ -47,7 +47,7 @@ function plot(kind, place, pick) {
   const hint = el("p", { class: "soft" });
   let sliding = false;
   let spots = []; // where each dot was drawn: {x, y, id}
-  const cuts = () => all().filter((c) => c.kind === kind);
+  const cuts = () => all().filter((c) => c.kind === kind && !c.quiet);
   const slider = el("input", {
     type: "range",
     step: 0.01,

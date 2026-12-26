@@ -123,6 +123,12 @@ pub enum CutError {
     /// Fades from before sample 0.
     #[error("the fade reaches past the start of the episode")]
     BeforeStart,
+    /// Fades past the last sample.
+    #[error("the cut reaches past the end of the episode")]
+    PastEnd,
+    /// The fades of a silenced stretch would meet inside it.
+    #[error("the fade is longer than what is silenced")]
+    LongFade,
     /// Two cuts, or their fades, overlap.
     #[error("two cuts collide near sample {at}")]
     Collision {

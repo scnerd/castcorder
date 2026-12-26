@@ -1,6 +1,6 @@
 use crate::splice::Edits;
 use crate::{SessionTrack, SesxError, child, named, number};
-use editor_core::{Clip, ClipKind, CutList, Edge, Piece, arrange};
+use editor_core::{Clip, ClipKind, Edge, Edit, Fades, Piece, TrackCuts, arrange};
 use roxmltree::{Document, Node};
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
@@ -18,18 +18,18 @@ type Placed = Vec<(i64, Piece)>;
 pub(crate) fn cut(
     doc: &Document,
     tracks: &[SessionTrack],
-    cuts: &CutList,
+    edit: &Edit,
     edits: &mut Edits,
 ) -> Result<(), SesxError> {
     let session = child(doc.root_element(), "session")?;
-    if cuts.as_slice().is_empty() && !softened(session, tracks)? {
+    if edit.is_empty() && !softened(session, tracks)? {
         return Ok(());
     }
     refuse_track_automation(session)?;
 
     let mut placed: HashMap<(i64, i64), Placed> = HashMap::new();
     for (node, track) in named(session, "audioTrack").zip(tracks) {
-        cut_track(doc, node, track, cuts, edits, &mut placed)?;
+        cut_track(doc, node, track, &edit.on(&track.name), edits, &mut placed)?;
     }
     for item in named(session, "clipGroups").flat_map(|g| named(g, "item")) {
         let key = (number(item, "trackID")?, number(item, "clipID")?);
@@ -40,6 +40,7 @@ pub(crate) fn cut(
             })?;
         }
     }
+    let cuts = edit.time();
     let duration = number(session, "duration")? - cuts.removed();
     // Softening can move the last edge out past the end.
     let ends = tracks.iter().flat_map(|t| &t.clips);
@@ -91,15 +92,12 @@ fn cut_track(
     doc: &Document,
     node: Node,
     track: &SessionTrack,
-    cuts: &CutList,
+    cuts: &TrackCuts,
     edits: &mut Edits,
     placed: &mut HashMap<(i64, i64), Placed>,
 ) -> Result<(), SesxError> {
     let clips: Vec<_> = track.clips.iter().map(|c| c.clip).collect();
-    let pieces = arrange(&clips, cuts).map_err(|source| SesxError::Timeline {
-        track: track.name.clone(),
-        source,
-    })?;
+    let pieces = arrange(&clips, cuts);
 
     // The first piece keeps the clip's id, so whatever points at the clip still finds it.
     let mut next_id = track.clips.iter().map(|c| c.id).max().unwrap_or(0) + 1;
@@ -122,7 +120,7 @@ fn cut_track(
         .collect();
 
     let nodes: Vec<Node> = named(node, "audioClip").collect();
-    let layers = layers(&nodes, &by_clip)?;
+    let layers = layers(&nodes, &by_clip, &all)?;
     for clip in &nodes {
         let id = number(*clip, "id")?;
         let own = &by_clip[&id];
@@ -134,7 +132,8 @@ fn cut_track(
             copy.set(*clip, "id", id)?;
             copy.set(*clip, "startPoint", piece.at.start)?;
             copy.set(*clip, "endPoint", piece.at.end)?;
-            if moved || (piece.start, piece.end) != (Edge::Original, Edge::Original) {
+            let whole = &clips[piece.clip];
+            if moved || length != whole.at.len() {
                 copy.set(*clip, "sourceInPoint", piece.source_start)?;
                 copy.set(*clip, "sourceOutPoint", piece.source_start + length)?;
             }
@@ -148,36 +147,43 @@ fn cut_track(
                 Edge::Join { .. } => partner(&all, |(_, other)| meets(other, &piece)),
                 Edge::Original => by_clip
                     .get(&head)
-                    .and_then(|p| p.last())
-                    .filter(|(_, p)| p.end == Edge::Original)
+                    .and_then(|p| {
+                        p.iter()
+                            .find(|(_, other)| still_meets(&clips, other, &piece))
+                    })
                     .map(|(id, _)| *id),
             };
             let tail = match piece.end {
                 Edge::Join { .. } => partner(&all, |(_, other)| meets(&piece, other)),
                 Edge::Original => by_clip
                     .get(&tail)
-                    .and_then(|p| p.first())
-                    .filter(|(_, p)| p.start == Edge::Original)
+                    .and_then(|p| {
+                        p.iter()
+                            .find(|(_, other)| still_meets(&clips, &piece, other))
+                    })
                     .map(|(id, _)| *id),
             };
             copy.set(*clip, "crossFadeHeadClipID", head.unwrap_or(NO_LINK))?;
             copy.set(*clip, "crossFadeTailClipID", tail.unwrap_or(NO_LINK))?;
 
-            if let Edge::Join { fade } = piece.start {
-                set_fade(copy, child(*clip, "fadeIn")?, 0, fade, FADE_IN_SHAPE)?;
-            } else if moved {
-                // Longer than it was, in the shape it had.
+            let Fades {
+                fade_in: head,
+                fade_out: tail,
+            } = piece.fades;
+            if let Edge::Join { .. } = piece.start {
+                set_fade(copy, child(*clip, "fadeIn")?, 0, head, FADE_IN_SHAPE)?;
+            } else if moved || head != whole.fades.fade_in {
+                // Longer or shorter than it was, in the shape it had.
                 let fade_in = child(*clip, "fadeIn")?;
                 copy.set(fade_in, "startPoint", 0)?;
-                copy.set(fade_in, "endPoint", clips[piece.clip].fades.fade_in)?;
+                copy.set(fade_in, "endPoint", head)?;
             }
             let fade_out = child(*clip, "fadeOut")?;
-            if let Edge::Join { fade } = piece.end {
-                set_fade(copy, fade_out, length - fade, length, FADE_OUT_SHAPE)?;
-            } else if moved || own.len() > 1 || piece.start != Edge::Original {
+            if let Edge::Join { .. } = piece.end {
+                set_fade(copy, fade_out, length - tail, length, FADE_OUT_SHAPE)?;
+            } else if moved || (length, tail) != (whole.at.len(), whole.fades.fade_out) {
                 // Still the clip's own fade, but measured from this piece's start.
-                let fade = clips[piece.clip].fades.fade_out;
-                copy.set(fade_out, "startPoint", length - fade)?;
+                copy.set(fade_out, "startPoint", length - tail)?;
                 copy.set(fade_out, "endPoint", length)?;
             }
             Ok(())
@@ -213,6 +219,16 @@ fn meets(before: &Piece, after: &Piece) -> bool {
     }
 }
 
+/// Whether two pieces that faded into each other still do so in these pieces of them. Music that
+/// moves may come to cover more of the music before it than the two fade over.
+fn still_meets(clips: &[Clip], before: &Piece, after: &Piece) -> bool {
+    let was = clips[before.clip].at.end - clips[after.clip].at.start;
+    let overlap = before.at.end - after.at.start;
+    (before.end, after.start) == (Edge::Original, Edge::Original)
+        && (was.min(1)..=was.max(0)).contains(&overlap)
+        && before.at.start < after.at.start
+}
+
 fn partner(all: &Placed, is_it: impl Fn(&(i64, Piece)) -> bool) -> Option<i64> {
     all.iter().find(|p| is_it(p)).map(|(id, _)| *id)
 }
@@ -222,6 +238,7 @@ fn partner(all: &Placed, is_it: impl Fn(&(i64, Piece)) -> bool) -> Option<i64> {
 fn layers(
     nodes: &[Node],
     by_clip: &HashMap<i64, Placed>,
+    all: &Placed,
 ) -> Result<Option<HashMap<i64, usize>>, SesxError> {
     if by_clip.values().all(|pieces| pieces.len() <= 1) {
         return Ok(None);
@@ -234,11 +251,25 @@ fn layers(
         }
     }
     order.sort_unstable();
+    let mut order: Vec<i64> = order.into_iter().map(|(_, _, id)| id).collect();
+    // Where a cut goes through a crossfade, a later piece of the lower clip follows one of the
+    // upper clip.
+    let mut in_time = all.clone();
+    in_time.sort_by_key(|(_, piece)| piece.at.start);
+    for (id, piece) in &in_time {
+        let place = |id: i64| order.iter().position(|other| *other == id);
+        if let Some(next) = partner(all, |(_, other)| meets(piece, other))
+            && let (Some(below), Some(above)) = (place(*id), place(next))
+            && above < below
+        {
+            order[above..=below].rotate_left(1);
+        }
+    }
     Ok(Some(
         order
             .into_iter()
             .enumerate()
-            .map(|(layer, (_, _, id))| (id, layer))
+            .map(|(layer, id)| (id, layer))
             .collect(),
     ))
 }

@@ -5,6 +5,7 @@
 mod cut;
 mod edges;
 mod pause;
+mod removal;
 mod review;
 mod style;
 mod taste;
@@ -13,9 +14,10 @@ mod timeline;
 pub use cut::{Cut, CutError, CutList, Span};
 pub use edges::{EdgeStyle, Recording, soften};
 pub use pause::{Pause, PauseCurve, propose_pause};
+pub use removal::{Edit, Own, Removal, TrackCuts};
 pub use review::{
     DOUBTFUL, Decision, Kind, Proposal, Review, ReviewError, Suggestion, SuggestionId,
 };
 pub use style::{JoinStyle, Surroundings, propose_cut};
 pub use taste::{DOUBT, Heard, Taste, Trusted, trusted};
-pub use timeline::{Clip, ClipKind, Edge, Fades, Piece, TimelineError, arrange};
+pub use timeline::{Clip, ClipKind, Edge, Fades, Piece, arrange};

@@ -69,7 +69,7 @@ impl Project {
         let answers = self.answers();
         let heard: Vec<_> = answers.iter().filter(|a| !a.unheard).collect();
         let accepted: Vec<&Suggestion> = (review.suggestions().iter())
-            .filter(|s| s.decision() == Decision::Accepted)
+            .filter(|s| s.decision() == Decision::Accepted && !s.is_quiet())
             .filter(|s| heard.iter().any(|a| a.id == s.id()))
             .collect();
         // Those were made with the setting as it was, so they say nothing about the new one.

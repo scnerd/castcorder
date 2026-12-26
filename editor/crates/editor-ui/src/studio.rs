@@ -1,5 +1,5 @@
 use crate::read;
-use editor_core::{Cut, Decision, Kind, Recording, Review, Span, SuggestionId};
+use editor_core::{Cut, Decision, Kind, Own, Recording, Review, Span, SuggestionId};
 use editor_project::{
     Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Progress,
     Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, TrackKind, episode, follow,
@@ -7,7 +7,7 @@ use editor_project::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -117,6 +117,23 @@ struct Edges {
     cut_out: f64,
     cut_in: f64,
     fade: f64,
+    /// Where it falls on tracks that do not go along, if that changes.
+    own: Option<BTreeMap<String, OwnEdges>>,
+    /// Whether it only silences who says it, if that changes.
+    quiet: Option<bool>,
+}
+
+/// How much later a cut falls on one track, and its fade there, in seconds.
+#[derive(Deserialize)]
+struct OwnEdges {
+    by: f64,
+    fade: f64,
+}
+
+#[derive(Deserialize)]
+struct Fit {
+    id: SuggestionId,
+    tracks: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -257,7 +274,25 @@ impl Studio {
                         cut_in: samples(edges.cut_in, p.rate),
                         fade: samples(edges.fade, p.rate),
                     };
-                    p.adjust(edges.id, cut)
+                    let now = p.review()?.get(edges.id).ok_or("no such cut")?;
+                    let samples = |own: &OwnEdges| Own {
+                        by: samples(own.by, p.rate),
+                        fade: samples(own.fade, p.rate),
+                    };
+                    let own = match &edges.own {
+                        Some(own) => own.iter().map(|(t, o)| (t.clone(), samples(o))).collect(),
+                        None => now.own().clone(),
+                    };
+                    let quiet = edges.quiet.unwrap_or(now.is_quiet());
+                    p.reshape(edges.id, cut, own, quiet)
+                })
+            }
+            "fit" => {
+                let fit: Fit = read(input)?;
+                self.change(|p| {
+                    let mut audio = lock(&self.0.audio);
+                    let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+                    p.fit(fit.id, &fit.tracks, audio)
                 })
             }
             "mark" => {
@@ -1149,7 +1184,12 @@ fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {
             Ok(json!({
                 "id": s.id(),
                 "cut": edges(s.cut()),
+                "own": s.own().iter().map(|(track, own)| {
+                    (track, json!({ "by": seconds(own.by), "fade": seconds(own.fade) }))
+                }).collect::<BTreeMap<_, _>>(),
+                "quiet": s.is_quiet(),
                 "was": edges(p.cut),
+                "was_quiet": p.quiet,
                 "kind": p.kind,
                 "who": p.speaker,
                 "also": p.also,

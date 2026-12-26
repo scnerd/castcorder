@@ -451,6 +451,8 @@ fn find(plan: &Path, report: &Path) -> Result<(), Box<dyn Error>> {
         Some(curve) => room.everything(&music, curve, &style),
         None => room.ums(&style),
     };
+    // A plan only has cuts.
+    let found = found.without_silencing();
     let proposed = found
         .proposals
         .into_iter()
@@ -520,7 +522,7 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
                 recordings.insert(clip.file.clone(), recording);
             }
         }
-        session.soften(edges, &cuts, &recordings);
+        session.soften(edges, &cuts.clone().into(), &recordings);
     }
     let mut marks = plan.marks(&found, &cuts, session.rate());
     if plan.markers_in_files {
@@ -537,7 +539,7 @@ fn session(plan: &Path, original: &Path, new: &Path) -> Result<(), Box<dyn Error
         .iter()
         .map(|mark| (cuts.map(mark.at), mark.name.as_str()))
         .collect();
-    write_beside(original, new, &session.cut(&cuts, &markers)?)?;
+    write_beside(original, new, &session.cut(&cuts.clone().into(), &markers)?)?;
     println!("{}", new.display());
     report(&cuts, session.rate());
     Ok(())
@@ -571,7 +573,7 @@ fn tracks(plan: &Path, folder: &Path) -> Result<(), Box<dyn Error>> {
         })
         .collect();
     std::fs::create_dir_all(folder)?;
-    for path in render(&tracks, &cuts, folder, |_, _| ())? {
+    for path in render(&tracks, &cuts.clone().into(), folder, |_, _| ())? {
         println!("{}", path.display());
     }
     report(&cuts, rate);

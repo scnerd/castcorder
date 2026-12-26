@@ -1,7 +1,8 @@
 use crate::{Audio, Project, Result, Show};
-use editor_core::{Cut, CutList, Decision, Span, Suggestion, SuggestionId};
+use editor_core::{Cut, Decision, Edit, Removal, Span, Suggestion, SuggestionId};
 use editor_find::{FoundPart, PartKind, Phrases};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// What the person says about a part (L4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,20 +335,44 @@ impl Project {
 
     /// Whether a suggested cut lies in or against a part that goes, so that it no longer matters.
     pub fn is_moot(&self, suggestion: &Suggestion) -> bool {
-        let reach = suggestion.cut().reach();
-        self.gone().any(|p| p.cut.reach().overlaps(reach))
+        let removal = suggestion.removal();
+        self.gone()
+            .any(|p| removal.reaches().any(|r| r.overlaps(p.cut.reach())))
+    }
+
+    /// Everything that is taken out as it stands, apart from one suggestion.
+    fn removals(&self, but: Option<SuggestionId>) -> Result<Vec<Removal>> {
+        let auto = self.auto();
+        let small = (self.review()?.suggestions().iter())
+            .filter(|s| Some(s.id()) != but)
+            .filter(|s| s.decision() == Decision::Accepted || auto.contains(&s.id()))
+            .filter(|s| !self.is_moot(s))
+            .map(Suggestion::removal);
+        let gone = self.gone().map(|p| Removal::from(p.cut));
+        Ok(gone.chain(small).collect())
+    }
+
+    /// Moves a cut on some tracks to where it takes the least of what is heard there, and leaves
+    /// it where it is on the others (T6).
+    pub fn fit(&mut self, id: SuggestionId, tracks: &[String], audio: &mut Audio) -> Result<()> {
+        let others = self.removals(Some(id))?;
+        let cut = self.review()?.get(id).ok_or("no such cut")?.cut();
+        let mut own = BTreeMap::new();
+        for track in tracks {
+            let reels = &audio.episode().reels;
+            let reel = reels.iter().position(|r| r.name == *track);
+            let reel = reel.ok_or("there is no such track")?;
+            let taken = others.iter().filter_map(|r| r.on(track));
+            let taken: Vec<Span> = taken.map(Cut::reach).collect();
+            own.insert(track.clone(), audio.quiet_place(reel, cut, &taken)?);
+        }
+        self.reshape(id, cut, own, false)
     }
 
     /// The edit as it stands: the parts that go, and every accepted cut outside them (L5),
     /// whether the person accepted it or its score did (F3).
-    pub fn cuts(&self) -> Result<CutList> {
-        let auto = self.auto();
-        let small = (self.review()?.suggestions().iter())
-            .filter(|s| s.decision() == editor_core::Decision::Accepted || auto.contains(&s.id()))
-            .filter(|s| !self.is_moot(s))
-            .map(Suggestion::cut);
-        let all = self.gone().map(|p| p.cut).chain(small);
-        Ok(CutList::new(all).map_err(|e| e.to_string())?)
+    pub fn edit(&self) -> Result<Edit> {
+        Ok(Edit::new(&self.removals(None)?).map_err(|e| e.to_string())?)
     }
 }
 

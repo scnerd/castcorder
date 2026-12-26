@@ -587,6 +587,28 @@ dialog::backdrop {
 #nums label {
   color: var(--soft);
 }
+#way {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+#way button {
+  min-height: 30px;
+  padding: 2px 8px;
+  font-size: 13px;
+}
+#alike,
+#fit,
+#how {
+  grid-column: 1 / -1;
+}
+#how {
+  color: var(--soft);
+  font-size: 13px;
+}
+#how:empty {
+  display: none;
+}
 #note {
   width: 100%;
 }

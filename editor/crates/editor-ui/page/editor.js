@@ -203,7 +203,7 @@ const undo = () =>
     }
     const said = {
       parts: (p) => JSON.stringify([p.choice, p.marker, p.cut_out, p.cut_in]),
-      cuts: (c) => JSON.stringify([c.decision, c.marker, c.cut]),
+      cuts: (c) => JSON.stringify([c.decision, c.marker, c.cut, c.own, c.quiet]),
     };
     for (const name of ["parts", "cuts"]) {
       const before = new Map(was[name].map((one) => [one.id, said[name](one)]));

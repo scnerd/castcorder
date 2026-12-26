@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 pub struct ShowStyle {
     /// Look for ums.
     pub ums: bool,
+    /// Propose to silence ums that are said while someone else talks (T7).
+    pub talked_over: bool,
     /// How cuts are joined.
     pub joins: JoinStyle,
     /// Look for long pauses.
@@ -39,6 +41,7 @@ impl Default for ShowStyle {
     fn default() -> Self {
         Self {
             ums: true,
+            talked_over: true,
             joins: JoinStyle {
                 fade_share: 0.6,
                 min_fade: 0.1,

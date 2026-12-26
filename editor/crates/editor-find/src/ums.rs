@@ -78,10 +78,26 @@ pub struct Dropped {
 /// Everything looked at, proposed or not.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Found {
-    /// The cleanest first (F2). None of them collide.
+    /// The cleanest first (F2), and then ums to be silenced (T7). None of them collide.
     pub proposals: Vec<Proposal>,
     /// The rest, in no special order.
     pub dropped: Vec<Dropped>,
+}
+
+impl Found {
+    /// Leaves ums that are said while someone else talks alone, instead of silencing them (T7).
+    pub fn without_silencing(mut self) -> Self {
+        let (silenced, cuts) = self.proposals.into_iter().partition(|p| p.quiet);
+        let silenced: Vec<Proposal> = silenced;
+        self.proposals = cuts;
+        self.dropped.extend(silenced.into_iter().map(|p| Dropped {
+            kind: p.kind,
+            speaker: p.speaker,
+            at: p.gap,
+            reason: Reason::SomeoneElse,
+        }));
+        self
+    }
 }
 
 impl Room {
@@ -98,18 +114,25 @@ impl Room {
                 if !is_um(&word.text) {
                     continue;
                 }
-                let placed = heard
-                    .surroundings(&speaker.words, index)
+                let around = heard.surroundings(&speaker.words, index);
+                let placed = (around.clone())
                     .and_then(|around| make_way(around, &others))
                     .and_then(|around| Ok((around.um, place(&around, style, self.rate)?)));
-                match placed {
+                let hushed = match (&placed, around) {
+                    (Err(Reason::SomeoneElse), Ok(around)) => hush(&around, style, self.rate),
+                    _ => None,
+                };
+                let silenced = hushed.is_some();
+                match hushed.map_or(placed, Ok) {
                     Ok((um, (cut, quiet))) => candidates.push((
                         word.at,
                         Proposal {
+                            quiet: silenced,
                             cut,
                             kind: Kind::Um,
                             speaker: Some(speaker.name.clone()),
-                            gap: self.gap_around(um),
+                            // While someone else talks there is no gap.
+                            gap: if silenced { um } else { self.gap_around(um) },
                             also: Vec::new(),
                             takes_sound: false,
                             confidence: word.confidence,
@@ -128,7 +151,10 @@ impl Room {
         for (_, proposal) in &mut candidates {
             self.doubt(proposal);
         }
-        candidates.sort_by(|(_, a), (_, b)| b.cleanliness.total_cmp(&a.cleanliness));
+        // A cut goes before silencing someone where only one of them fits.
+        candidates.sort_by(|(_, a), (_, b)| {
+            (a.quiet.cmp(&b.quiet)).then(b.cleanliness.total_cmp(&a.cleanliness))
+        });
         for (at, proposal) in candidates {
             let mut kept: Vec<Cut> = found.proposals.iter().map(|p| p.cut).collect();
             kept.push(proposal.cut);
@@ -162,6 +188,22 @@ fn make_way(mut around: Surroundings, others: &[&Heard]) -> Result<Surroundings,
     let edges = others.iter().flat_map(|other| &other.edges).copied();
     around.breaths.extend(edges);
     Ok(around)
+}
+
+/// The um by itself, to be silenced while someone else goes on (T7), and the quiet on its tighter
+/// side. Its fades lie in that quiet.
+fn hush(around: &Surroundings, style: &JoinStyle, rate: u32) -> Option<(Span, (Cut, i64))> {
+    let samples = |seconds: f64| (seconds * f64::from(rate)).round() as i64;
+    let um = around.um;
+    let before = um.start - around.previous_word_end;
+    let quiet = before.min(around.next_word_start - um.end);
+    let fade = samples(style.min_fade.max(0.05)).min(quiet).min(um.len());
+    let cut = Cut {
+        cut_out: um.start - (fade - fade / 2),
+        cut_in: um.end + fade / 2,
+        fade,
+    };
+    (fade >= samples(0.02)).then_some((um, (cut, quiet)))
 }
 
 /// The cut, and the quiet on the tighter side of the um.

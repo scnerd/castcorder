@@ -51,10 +51,25 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 - **T1** A cut is a cut-out, a cut-in and a fade length, in samples. The fade is centred on both
   edges, so changing its length never changes the episode's length.
-- **T2** A cut removes the same time from every track. Clips keep their relative alignment.
+- **T2** A cut removes the same time from every track. Clips keep their relative alignment, except
+  between the places where an unlocked cut falls on each (T6).
 - **T3** Speech is sliced. Music moves with the timeline and is never sliced; a music clip that
   spans a cut stays whole and keeps its start.
 - **T4** Outside the fades, every kept sample is identical to the source.
+- **T6** The speakers are locked together: a cut falls at the same place on every track. Unlocked, it
+  can fall earlier or later on some of them, with a fade of their own, so that a laugh in the way of
+  one person's um is kept. It still takes the same time from everyone. A track only says how far from
+  the others its cut is, never how long, so they are always in step again after it. The app can look
+  for the nearest place where it takes the least of someone, up to 2 s away. Two cuts collide if they
+  meet on any track.
+- **T7** Instead of being cut, the one who says an um can be silenced for as long as it lasts. That
+  takes out no time and changes nobody else's track. An um said while someone else talks is proposed
+  like that, unless the show does not want it. It is never accepted unheard, and nothing about joins
+  is learned from it.
+- **T8** A cut may run into a fade that a clip already has, and never fails for it. A fade that the
+  cut takes out is gone. A crossfade of two clips gets shorter, to be over before the cut's own fade
+  or to begin after it, so that no more than two clips ever play over each other on a track. Any other
+  fade is shortened to make room, or where the cut meets silence, becomes one with the cut's.
 - **T5** All exported tracks of one episode have equal length.
 
 ### Joins
@@ -109,7 +124,7 @@ Rules carry an id so tests can name them. Never reuse an id.
   A cut's marker sits just after the join, where no other clip covers its name.
 
 - **I3** Handoffs are always new files. An existing file is never overwritten, except the cut copy
-  that follows the answers (I6).
+  that follows the answers (I6). Nothing is written before all of it is known to work out.
 
 - **I6** A session's cut copy follows every answer, written a moment after it and never half. FLACs
   are copied for it once, and then only their marker files change; markers on other clips go on the
@@ -185,14 +200,13 @@ Rules carry an id so tests can name them. Never reuse an id.
 
 Built as settings or behind a small interface, so an answer changes a value rather than a design.
 
-| Open                                          | Now                             | Settled by                            |
-| --------------------------------------------- | ------------------------------- | ------------------------------------- |
-| Default fade style                            | Measured from finished sessions | Listening to the test edit            |
-| Default pause curve                           | Measured from finished sessions | Listening to the test edit            |
-| Whether ums pressed against a word are hidden | A setting                       | The first real fast pass              |
-| An um while someone else is talking           | Not proposed                    | Later: silence that one track instead |
-| How well longer parts are found               | By phrases and repeated words   | Trying it on real episodes            |
-| The app's name                                | "Podcast Editor"                | A choice                              |
+| Open                                          | Now                             | Settled by                 |
+| --------------------------------------------- | ------------------------------- | -------------------------- |
+| Default fade style                            | Measured from finished sessions | Listening to the test edit |
+| Default pause curve                           | Measured from finished sessions | Listening to the test edit |
+| Whether ums pressed against a word are hidden | A setting                       | The first real fast pass   |
+| How well longer parts are found               | By phrases and repeated words   | Trying it on real episodes |
+| The app's name                                | "Podcast Editor"                | A choice                   |
 
 ## Shape
 

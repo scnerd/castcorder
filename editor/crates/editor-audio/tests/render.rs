@@ -1,7 +1,7 @@
 //! Real files in a temporary folder. The audio is made up.
 
 use editor_audio::{AudioError, Placed, Source, Track, copy_with_markers, render};
-use editor_core::{ClipKind, Cut, CutList, Span};
+use editor_core::{ClipKind, Cut, CutList, Edit, Span};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use std::path::{Path, PathBuf};
 
@@ -94,7 +94,7 @@ fn t4_every_sample_outside_the_fades_is_untouched() {
         let cuts = cuts();
         let out = render(
             &[track("A", ClipKind::Speech, &[(input.clone(), 0)])],
-            &cuts,
+            &cuts.clone().into(),
             dir.path(),
             |_, _| (),
         )
@@ -149,7 +149,7 @@ fn t2_t5_tracks_stay_lined_up_and_equal_in_length() {
             track("A", ClipKind::Speech, &[(whole, 0)]),
             track("B", ClipKind::Speech, &[(late, 30_000)]),
         ],
-        &cuts(),
+        &cuts().into(),
         dir.path(),
         |_, _| (),
     )
@@ -180,7 +180,7 @@ fn t3_music_plays_through_a_cut_unsliced() {
                 &[(music.clone(), 50_000), (music.clone(), 145_000)],
             ),
         ],
-        &cuts(),
+        &cuts().into(),
         dir.path(),
         |_, _| (),
     )
@@ -211,7 +211,7 @@ fn a_join_keeps_background_noise_level() {
     };
     let out = render(
         &[track("A", ClipKind::Speech, &[(input, 0)])],
-        &CutList::new([cut]).unwrap(),
+        &CutList::new([cut]).unwrap().into(),
         dir.path(),
         |_, _| (),
     )
@@ -234,7 +234,7 @@ fn i3_nothing_is_overwritten_and_failures_leave_nothing_behind() {
     ];
     let none = CutList::default();
     assert!(matches!(
-        render(&tracks, &none, out.path(), |_, _| ()),
+        render(&tracks, &none.clone().into(), out.path(), |_, _| ()),
         Err(AudioError::Exists { .. })
     ));
     assert_eq!(
@@ -248,7 +248,7 @@ fn i3_nothing_is_overwritten_and_failures_leave_nothing_behind() {
         track("a:b", ClipKind::Speech, &[(input, 0)]),
     ];
     assert!(matches!(
-        render(&twins, &none, out.path(), |_, _| ()),
+        render(&twins, &none.clone().into(), out.path(), |_, _| ()),
         Err(AudioError::SameName { .. })
     ));
 }
@@ -271,7 +271,7 @@ fn mismatched_rates_are_refused() {
         track("B", ClipKind::Speech, &[(b, 0)]),
     ];
     assert!(matches!(
-        render(&tracks, &CutList::default(), dir.path(), |_, _| ()),
+        render(&tracks, &Edit::default(), dir.path(), |_, _| ()),
         Err(AudioError::Rate { .. })
     ));
 }

@@ -1,7 +1,7 @@
 //! A cut copy of a session that follows every answer (I6), so that it is always there to be opened.
 
 use crate::handoff::{self, is_flac};
-use crate::{Input, Project, ProjectError, Result, TrackKind};
+use crate::{Input, Project, ProjectError, Result};
 use editor_core::Recording;
 use editor_sesx::{beside, mark_file};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,11 @@ impl Copy {
         self.written
             .iter()
             .any(|(path, was)| std::fs::read(path).map_or(true, |now| mark(&now) != *was))
+    }
+
+    /// Whether the session itself was ever written: something may have gone wrong until now.
+    pub fn is_written(&self) -> bool {
+        self.written.contains_key(&self.path)
     }
 
     /// Writes one of its files, unless it holds this already.
@@ -58,15 +63,6 @@ fn mark(bytes: &[u8]) -> u64 {
     })
 }
 
-/// Where the copy of a recording goes for a session's cut copy.
-fn copy_of(recording: &Path, copy: &Path) -> PathBuf {
-    let stem = |path: &Path| {
-        let stem = path.file_stem().unwrap_or_default();
-        stem.to_string_lossy().into_owned()
-    };
-    copy.with_file_name(format!("{} - {}.flac", stem(recording), stem(copy)))
-}
-
 /// Brings the cut copy up to date with the project, making it if there is none yet. Loose files
 /// have none: their edit is whole tracks of audio, which are written when asked for.
 ///
@@ -84,11 +80,11 @@ pub fn follow(
         return Ok(None);
     };
     let left = copy.take_if(|c| c.is_taken()).map(|c| c.path);
-    let cuts = project.cuts()?;
-    let marks = handoff::marks(project, &cuts)?;
+    let edit = project.edit()?;
+    let marks = handoff::marks(project, &edit)?;
     let (mut session, found) = handoff::opened(project, original)?;
     if project.style.soften_edges {
-        handoff::soften(project, &mut session, &cuts, &found, recording)?;
+        handoff::soften(project, &mut session, &edit, &found, recording)?;
     }
     let flac = |file: &str| found.get(file).is_some_and(|path| is_flac(path));
     let mut placed = if project.style.markers_in_files {
@@ -97,47 +93,52 @@ pub fn follow(
         session.place(marks, |_| false)
     };
 
-    let copy = match copy {
-        Some(copy) => copy,
+    let mut now = match copy {
+        Some(copy) => copy.clone(),
         None => {
-            let speech = |name: &str| project.kind(name) != TrackKind::Music;
-            let clips = (session.tracks().iter())
-                .filter(|t| speech(&t.name))
-                .flat_map(|t| &t.clips);
-            let files: Vec<&PathBuf> = clips.filter_map(|c| found.get(&c.file)).collect();
-            // Nothing that is there may be in the way, now or once another file needs a copy.
-            let free = |path: &PathBuf| {
-                let copies = files.iter().map(|file| copy_of(file, path));
-                !path.exists()
-                    && copies
-                        .into_iter()
-                        .all(|c| !c.exists() && !c.with_extension("xmp").exists())
-            };
-            let path = handoff::names(project)
-                .find(free)
-                .expect("there is always another number");
+            let path = handoff::suggested(project);
             beside(original, &path)?;
-            copy.insert(Copy {
+            Copy {
                 path,
                 recordings: BTreeMap::new(),
                 written: BTreeMap::new(),
-            })
+            }
         }
     };
     // One that has a copy keeps it, also once its last marker is gone.
-    for file in copy.recordings.keys() {
+    for file in now.recordings.keys() {
         placed.in_files.entry(file.clone()).or_default();
     }
+    let mut recordings = BTreeMap::new();
+    let mut files = Vec::new();
     for (file, markers) in &placed.in_files {
         let from = found.get(file).ok_or("a clip has no file")?;
-        let to = match copy.recordings.get(file) {
+        let to = match now.recordings.get(file) {
             Some(to) => to.clone(),
-            None => copy_of(from, &copy.path),
+            None => handoff::copy_of(from, &now.path),
         };
-        if copy.recordings.values().any(|other| *other == to) && !copy.recordings.contains_key(file)
-        {
+        if recordings.values().any(|other| *other == to) {
             return Err(format!("two recordings would both be copied to {}", to.display()).into());
         }
+        // The markers that the recording has already stay.
+        let rate = editor_audio::probe(from)?.0.rate;
+        let known = from.with_extension("xmp");
+        let known = known.exists().then(|| std::fs::read_to_string(&known));
+        let markers: Vec<(i64, &str)> = markers.iter().map(|(at, n)| (*at, n.as_str())).collect();
+        let xmp = mark_file(known.transpose()?.as_deref(), rate, &markers)?;
+        files.push((from, to.clone(), xmp));
+        recordings.insert(file.clone(), to);
+    }
+    now.recordings.clone_from(&recordings);
+    session.play_copies(recordings.into_iter().collect());
+    let markers: Vec<(i64, &str)> = (placed.elsewhere.iter())
+        .map(|mark| (edit.time().map(mark.at), mark.name.as_str()))
+        .collect();
+    let text = session.cut(&edit, &markers)?;
+
+    // Nothing is written before all of it is known to work out.
+    let copy = copy.insert(now);
+    for (from, to, xmp) in files {
         if !to.exists() {
             let about = || ProjectError::about(to.display());
             let folder = to.parent().unwrap_or(Path::new(""));
@@ -147,20 +148,8 @@ pub fn follow(
             std::io::copy(&mut source, temp.as_file_mut()).map_err(about())?;
             temp.persist_noclobber(&to).map_err(|e| about()(e.error))?;
         }
-        copy.recordings.insert(file.clone(), to.clone());
-        // The markers that the recording has already stay.
-        let rate = editor_audio::probe(from)?.0.rate;
-        let known = from.with_extension("xmp");
-        let known = known.exists().then(|| std::fs::read_to_string(&known));
-        let markers: Vec<(i64, &str)> = markers.iter().map(|(at, n)| (*at, n.as_str())).collect();
-        let xmp = mark_file(known.transpose()?.as_deref(), rate, &markers)?;
         copy.write(&to.with_extension("xmp"), &xmp)?;
     }
-    session.play_copies(copy.recordings.clone().into_iter().collect());
-    let markers: Vec<(i64, &str)> = (placed.elsewhere.iter())
-        .map(|mark| (cuts.map(mark.at), mark.name.as_str()))
-        .collect();
-    let text = session.cut(&cuts, &markers)?;
     let path = copy.path.clone();
     copy.write(&path, &text)?;
     Ok(left)

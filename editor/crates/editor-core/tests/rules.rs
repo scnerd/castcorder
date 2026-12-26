@@ -17,6 +17,7 @@ fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
 fn proposal(cut: Cut) -> Proposal {
     Proposal {
         takes_sound: false,
+        quiet: false,
         also: vec![],
         cut,
         kind: Kind::Um,
@@ -81,7 +82,7 @@ proptest! {
 
     #[test]
     fn t2_speech_kept_on_any_track_lands_where_the_cuts_say(clips in clips(), cuts in cut_lists()) {
-        for piece in arrange(&clips, &cuts).unwrap() {
+        for piece in arrange(&clips, &TrackCuts::from(&cuts)) {
             let clip = &clips[piece.clip];
             if clip.kind == ClipKind::Music { continue; }
             // Outside its fades, every sample of a piece sits exactly where the shared map puts it.
@@ -98,7 +99,7 @@ proptest! {
     #[test]
     fn t2_no_kept_sample_is_lost_or_doubled(cuts in cut_lists()) {
         let clip = Clip { at: Span::new(0, LENGTH), source_start: 0, kind: ClipKind::Speech, fades: Fades::default() };
-        let pieces = arrange(&[clip], &cuts).unwrap();
+        let pieces = arrange(&[clip], &TrackCuts::from(&cuts));
         prop_assert_eq!(pieces.len(), cuts.as_slice().len() + 1);
         prop_assert_eq!(pieces.last().unwrap().at.end, LENGTH - cuts.removed());
         for (pair, c) in pieces.windows(2).zip(cuts.as_slice()) {
@@ -109,7 +110,7 @@ proptest! {
 
     #[test]
     fn t3_music_is_never_sliced(clips in clips(), cuts in cut_lists()) {
-        let pieces = arrange(&clips, &cuts).unwrap();
+        let pieces = arrange(&clips, &TrackCuts::from(&cuts));
         for (i, clip) in clips.iter().enumerate().filter(|(_, c)| c.kind == ClipKind::Music) {
             let own: Vec<_> = pieces.iter().filter(|p| p.clip == i).collect();
             prop_assert_eq!(own.len(), 1);
@@ -189,7 +190,7 @@ fn a_clip_ending_or_starting_inside_a_fade_gets_a_shorter_one() {
     // Fades over 900..1100 and 1900..2100.
     let cuts = CutList::new([cut(1000, 2000, 200)]).unwrap();
     let joined = |clips: &[Clip]| -> Vec<(Span, Edge, Edge)> {
-        let pieces = arrange(clips, &cuts).unwrap();
+        let pieces = arrange(clips, &TrackCuts::from(&cuts));
         pieces.iter().map(|p| (p.at, p.start, p.end)).collect()
     };
     let plain = Edge::Original;
@@ -240,26 +241,55 @@ fn j3_no_room_means_no_proposal() {
 }
 
 #[test]
-fn t2_a_cut_through_a_clips_own_fade_is_refused() {
-    let clip = Clip {
-        at: Span::new(0, 1000),
-        source_start: 0,
-        kind: ClipKind::Speech,
-        fades: Fades {
-            fade_in: 100,
-            fade_out: 0,
-        },
+fn t8_a_cut_near_a_clips_own_fade_leaves_what_fits_of_it() {
+    let faded = |start, end, fade_in, fade_out| Clip {
+        fades: Fades { fade_in, fade_out },
+        ..speech(start, end)
     };
-    let near = CutList::new([cut(80, 200, 0)]).unwrap();
+    let left = |clips: &[Clip], cuts: &[Cut]| -> Vec<(usize, Span, i64, i64)> {
+        let cuts = CutList::new(cuts.iter().copied()).unwrap();
+        arrange(clips, &TrackCuts::from(&cuts))
+            .iter()
+            .map(|p| (p.clip, p.at, p.fades.fade_in, p.fades.fade_out))
+            .collect()
+    };
+    let span = Span::new;
+
+    // Alone, the fade gets shorter to make room for the cut's, or becomes one with it.
     assert_eq!(
-        arrange(&[clip], &near),
-        Err(TimelineError::InsideFade {
-            clip: 0,
-            cut_out: 80
-        })
+        left(&[faded(0, 1000, 100, 0)], &[cut(80, 200, 20)]),
+        [(0, span(0, 90), 70, 20), (0, span(70, 880), 20, 0)]
     );
-    let clear = CutList::new([cut(300, 400, 20)]).unwrap();
-    assert!(arrange(&[clip], &clear).is_ok());
+    assert_eq!(
+        left(&[faded(0, 1000, 0, 300)], &[cut(800, 1500, 100)]),
+        [(0, span(0, 850), 0, 150)]
+    );
+
+    // Two clips that fade into each other over 900..1100.
+    let pair = [faded(0, 1100, 0, 200), faded(900, 3000, 200, 0)];
+    // A cut that leaves from the middle of it: it is over before the cut's fade begins.
+    assert_eq!(
+        left(&pair, &[cut(1050, 2000, 60)]),
+        [
+            (0, span(0, 1020), 0, 120),
+            (1, span(900, 1080), 120, 60),
+            (1, span(1020, 2050), 60, 0)
+        ]
+    );
+    // One that comes back in the middle of it: it begins once the cut's fade is over.
+    assert_eq!(
+        left(&pair, &[cut(500, 950, 60)]),
+        [
+            (0, span(0, 530), 0, 60),
+            (0, span(470, 650), 60, 120),
+            (1, span(530, 2550), 120, 0)
+        ]
+    );
+    // One that takes all of it out needs nothing of it.
+    assert_eq!(
+        left(&pair, &[cut(800, 1200, 60)]),
+        [(0, span(0, 830), 0, 60), (1, span(770, 2600), 60, 0)]
+    );
 }
 
 #[test]
@@ -267,7 +297,7 @@ fn d2_accept_takes_the_edit_as_it_stands() {
     let (mut r, ids) = review(&[cut(1000, 2000, 100)]);
     r.adjust(ids[0], cut(1100, 1900, 300)).unwrap();
     r.decide(ids[0], Decision::Accepted).unwrap();
-    assert_eq!(r.cuts().unwrap().as_slice(), [cut(1100, 1900, 300)]);
+    assert_eq!(r.edit().unwrap().time().as_slice(), [cut(1100, 1900, 300)]);
     assert_eq!(r.suggestions()[0].proposal().cut, cut(1000, 2000, 100));
 }
 
@@ -342,7 +372,7 @@ fn d5_accepted_cuts_never_collide() {
         Err(ReviewError::Collides(ids[0]))
     );
     assert_eq!(r.get(ids[1]).unwrap().cut(), cut(2300, 3000, 100));
-    assert_eq!(r.cuts().unwrap().as_slice().len(), 2);
+    assert_eq!(r.edit().unwrap().time().as_slice().len(), 2);
 }
 
 #[test]
@@ -468,7 +498,7 @@ proptest! {
             .map(|length| Recording { length: *length, sounds: sounds.clone() })
             .collect();
         let files: Vec<&Recording> = files.iter().collect();
-        let soft = soften(&clips, &files, &cuts, &style, 1000);
+        let soft = soften(&clips, &files, &TrackCuts::from(&cuts), &style, 1000);
         for ((was, now), length) in clips.iter().zip(&soft).zip(&lengths) {
             if was.kind == ClipKind::Music {
                 prop_assert_eq!(was, now);
@@ -505,7 +535,7 @@ fn j4_a_clip_alone_gets_all_of_it() {
         length: 1_000_000,
         sounds: vec![],
     };
-    let soft = soften(&clips, &[&quiet], &CutList::default(), &style, 1000)[0];
+    let soft = soften(&clips, &[&quiet], &TrackCuts::default(), &style, 1000)[0];
     assert_eq!(soft.at, Span::new(5000 - 500.min(start), 6500));
     assert_eq!(soft.fades.fade_out, 250);
 }
@@ -554,7 +584,7 @@ fn j4_an_edge_fades_in_silence_and_not_in_a_breath() {
                 .map(|(from, to)| Span::new(after + from, after + to))
                 .collect(),
         };
-        let soft = soften(&[clip], &[&recording], &CutList::default(), &style, 1000);
+        let soft = soften(&[clip], &[&recording], &TrackCuts::default(), &style, 1000);
         (soft[0].at.end - 6000, soft[0].fades.fade_out)
     };
     let tail = |sounds: &[(i64, i64)]| edge(sounds).0;
@@ -694,4 +724,137 @@ fn f3_a_suggested_line_is_as_sure_as_it_says() {
     }
     assert!(made > 200, "{made} lines were suggested");
     assert!(broken as f64 <= 1000.0 * DOUBT, "{broken} let in too many");
+}
+
+/// What a track of a single recording plays, and at which level, between its fades: for each moment
+/// of the edited episode, the moment of the recording.
+fn plays(track: &str, edit: &Edit) -> Vec<(Span, i64)> {
+    let clip = Clip {
+        at: Span::new(0, LENGTH),
+        source_start: 0,
+        kind: ClipKind::Speech,
+        fades: Fades::default(),
+    };
+    let pieces = arrange(&[clip], &edit.on(track));
+    pieces.iter().map(|p| (p.at, p.source_start)).collect()
+}
+
+fn own(by: i64, fade: i64) -> Own {
+    Own { by, fade }
+}
+
+proptest! {
+    #[test]
+    fn t6_tracks_stay_in_step_wherever_a_cut_falls_on_each(
+        cuts in cut_lists(), moves in prop::collection::vec((-2000..2000i64, 0..900i64, any::<bool>()), 12),
+    ) {
+        let mut removals: Vec<Removal> = Vec::new();
+        for (cut, (by, fade, unlocked)) in cuts.as_slice().iter().zip(moves) {
+            let mut removal = Removal::from(*cut);
+            if unlocked { removal.own.insert("Ben".into(), own(by, fade)); }
+            if removal.check(LENGTH).is_ok() && !removals.iter().any(|r| r.clashes(&removal)) {
+                removals.push(removal);
+            }
+        }
+        // What clashes with nothing is always an edit.
+        let edit = Edit::new(&removals).unwrap();
+        let (ann, ben) = (plays("Ann", &edit), plays("Ben", &edit));
+        prop_assert_eq!(ann.last().unwrap().0.end, ben.last().unwrap().0.end);
+        prop_assert_eq!(ann.len(), ben.len());
+        // Wherever both are past the same cuts, they play the same moment of the recording.
+        for at in (0..LENGTH - edit.time().removed()).step_by(97) {
+            let moment = |plays: &[(Span, i64)]| {
+                let now: Vec<_> = plays.iter().filter(|(s, _)| (s.start..s.end).contains(&at)).collect();
+                (now.len() == 1).then(|| now[0].1 + at - now[0].0.start)
+            };
+            let (Some(a), Some(b)) = (moment(&ann), moment(&ben)) else { continue };
+            let past = |track: &str, t: i64| {
+                removals.iter().map(|r| r.on(track).unwrap()).map(|c| c.reach().end <= t).collect::<Vec<_>>()
+            };
+            if past("Ann", a) == past("Ben", b) { prop_assert_eq!(a, b); }
+        }
+    }
+}
+
+#[test]
+fn t6_a_cut_can_fall_elsewhere_on_one_track() {
+    let (mut r, ids) = review(&[cut(1000, 1400, 100)]);
+    let apart = [("Ben".to_owned(), own(600, 200))].into();
+    r.reshape(ids[0], cut(1000, 1400, 100), apart, false)
+        .unwrap();
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    let edit = r.edit().unwrap();
+    // Ben is heard on until 1700, and comes in again at 1900.
+    let part = |start, end, source| (Span::new(start, end), source);
+    assert_eq!(
+        plays("Ben", &edit),
+        [part(0, 1700, 0), part(1500, LENGTH - 400, 1900)]
+    );
+    assert_eq!(
+        plays("Ann", &edit),
+        [part(0, 1050, 0), part(950, LENGTH - 400, 1350)]
+    );
+    // Longer or shorter, it is so for everyone.
+    r.adjust(ids[0], cut(900, 1400, 100)).unwrap();
+    let edit = r.edit().unwrap();
+    for track in ["Ann", "Ben"] {
+        assert_eq!(plays(track, &edit).last().unwrap().0.end, LENGTH - 500);
+    }
+}
+
+#[test]
+fn t6_d5_cuts_collide_on_the_track_where_they_meet() {
+    let (mut r, ids) = review(&[cut(1000, 1400, 100), cut(3000, 3400, 100)]);
+    r.decide(ids[1], Decision::Accepted).unwrap();
+    let apart = |by| [("Ben".to_owned(), own(by, 100))].into();
+    r.reshape(ids[0], cut(1000, 1400, 100), apart(1700), false)
+        .unwrap();
+    assert_eq!(
+        r.decide(ids[0], Decision::Accepted),
+        Err(ReviewError::Collides(ids[1]))
+    );
+    r.reshape(ids[0], cut(1000, 1400, 100), apart(1500), false)
+        .unwrap();
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    // Neither may it leave the episode.
+    let far = r.reshape(ids[0], cut(1000, 1400, 100), apart(-990), false);
+    assert_eq!(far, Err(ReviewError::Cut(CutError::BeforeStart)));
+}
+
+#[test]
+fn t7_silencing_someone_leaves_everyone_else_and_the_time_alone() {
+    let (mut r, ids) = review(&[cut(1000, 1400, 100), cut(3000, 3400, 100)]);
+    r.reshape(ids[0], cut(1000, 1400, 100), [].into(), true)
+        .unwrap();
+    r.decide(ids[0], Decision::Accepted).unwrap();
+    let edit = r.edit().unwrap();
+    let part = |start, end, source| (Span::new(start, end), source);
+    assert_eq!(edit.time().removed(), 0);
+    assert_eq!(plays("B", &edit), [part(0, LENGTH, 0)]);
+    assert_eq!(
+        plays("A", &edit),
+        [part(0, 1050, 0), part(1350, LENGTH, 1350)]
+    );
+    r.decide(ids[1], Decision::Accepted).unwrap();
+    let edit = r.edit().unwrap();
+    for track in ["A", "B"] {
+        assert_eq!(plays(track, &edit).last().unwrap().0.end, LENGTH - 400);
+    }
+    // Both sides would be heard at once.
+    let long = r.reshape(ids[0], cut(1000, 1400, 401), [].into(), true);
+    assert_eq!(long, Err(ReviewError::Cut(CutError::LongFade)));
+}
+
+#[test]
+fn t7_a_pause_has_nobody_to_silence() {
+    let mut r = Review::new(LENGTH);
+    let pause = Proposal {
+        kind: Kind::Pause,
+        speaker: None,
+        ..proposal(cut(1000, 1400, 100))
+    };
+    r.propose(vec![pause]).unwrap();
+    let id = r.suggestions()[0].id();
+    let silent = r.reshape(id, cut(1000, 1400, 100), [].into(), true);
+    assert_eq!(silent, Err(ReviewError::Nobody));
 }

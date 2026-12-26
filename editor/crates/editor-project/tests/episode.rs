@@ -242,6 +242,59 @@ fn answers_are_there_again_after_closing() {
     assert!(desk.path("Ann.wav").exists());
 }
 
+#[test]
+fn t6_t7_a_laugh_over_an_um_is_kept_and_everyone_stays_in_step() {
+    const LAUGH: Script = &[("ha", 2.8, 3.3), ("right", 5.5, 6.5), ("no", 10.5, 11.4)];
+    let desk = Desk::new();
+    let file = |path| LooseFile { path, at: 0.0 };
+    let paths = [desk.speaker("Ann.wav", ANN), desk.speaker("Ben.wav", LAUGH)];
+    let (mut project, mut audio) = desk.open(Input::Files(paths.map(file).to_vec()));
+    let um = project.review().unwrap().suggestions()[0].clone();
+    assert!(um.is_quiet() && um.cut().cut_out < at(2.6) && um.cut().cut_in > at(3.0));
+    // Never without being heard.
+    accept_unheard(&mut project);
+    assert!(!project.auto().contains(&um.id()));
+    for kind in [Kind::Um, Kind::Pause] {
+        project.set_line(kind, None).unwrap();
+    }
+
+    project.answer(um.id(), Decision::Accepted).unwrap();
+    let read = |path: &Path| -> Vec<i16> {
+        let mut file = hound::WavReader::open(path).unwrap();
+        file.samples().map(|s| s.unwrap()).collect()
+    };
+    let loud = |sound: &[i16], from: f64, to: f64| {
+        let part = &sound[at(from) as usize..at(to) as usize];
+        part.iter().filter(|s| s.unsigned_abs() > 100).count()
+    };
+    let (ann, ben) = (read(&desk.path("Ann.wav")), read(&desk.path("Ben.wav")));
+    let mut written = |project: &Project, to: &str| {
+        let to = desk.path(to);
+        handoff::hand_over(project, &mut audio, &to, |_| ()).unwrap();
+        ["Ann", "Ben"].map(|name| read(&to.join(format!("{name} - edited.wav"))))
+    };
+    let [quiet, all] = written(&project, "silenced");
+    assert_eq!(all, ben, "nothing of Ben changes");
+    assert_eq!((quiet.len(), loud(&quiet, 2.1, 3.5)), (ann.len(), 0));
+
+    // Cut instead, with Ben's own edges where nothing is heard of him.
+    project.fit(um.id(), &["Ben".into()], &mut audio).unwrap();
+    let now = project.review().unwrap().get(um.id()).unwrap().clone();
+    assert!(!now.is_quiet() && now.own()["Ben"].by != 0);
+    let gone = now.cut().removed() as usize;
+    let mut written = |project: &Project, to: &str| {
+        let to = desk.path(to);
+        handoff::hand_over(project, &mut audio, &to, |_| ()).unwrap();
+        ["Ann", "Ben"].map(|name| read(&to.join(format!("{name} - edited.wav"))))
+    };
+    let [a, b] = written(&project, "cut");
+    assert_eq!((a.len(), b.len()), (ann.len() - gone, ben.len() - gone));
+    assert_eq!(loud(&b, 0.0, 5.0), loud(&ben, 0.0, 5.0), "all of the laugh");
+    let later = at(5.4) as usize;
+    assert_eq!(a[later - gone..], ann[later..]);
+    assert_eq!(b[later - gone..], ben[later..]);
+}
+
 /// Puts both lines below every score.
 fn accept_unheard(project: &mut Project) {
     for kind in [Kind::Um, Kind::Pause] {
@@ -254,7 +307,7 @@ fn f3_a_line_accepts_unheard_and_gives_everything_back() {
     let desk = Desk::new();
     let (mut project, _) = desk.open(desk.files());
     let all = ids(&project);
-    let cuts = |project: &Project| project.cuts().unwrap().as_slice().len();
+    let cuts = |project: &Project| project.edit().unwrap().time().as_slice().len();
     accept_unheard(&mut project);
     assert_eq!(cuts(&project), all.len());
     assert_eq!(project.progress(), (all.len(), all.len()));
@@ -419,6 +472,7 @@ fn accepted(change: impl Fn(usize, Cut) -> Cut) -> Project {
     let proposals = (0..10).map(|i| {
         let um = at(3.0 + 5.0 * f64::from(i));
         editor_core::Proposal {
+            quiet: false,
             cut: Cut {
                 cut_out: um - at(0.3),
                 cut_in: um + at(0.7),
@@ -503,7 +557,7 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     let (mut project, mut audio) = desk.open(Input::Session(path));
     project.style.soften_edges = false;
     accept_unheard(&mut project);
-    let small = project.cuts().unwrap().as_slice().len();
+    let small = project.edit().unwrap().time().as_slice().len();
 
     // The show runs from "yes" to "then".
     let length = audio.episode().length();
@@ -517,10 +571,14 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     }
     let parts: Vec<_> = project.parts().iter().map(|p| (p.id, p.cut)).collect();
     assert_eq!((parts[0].1.cut_out, parts[1].1.cut_in), (0, length));
-    assert_eq!(project.cuts().unwrap().as_slice().len(), small, "still in");
+    assert_eq!(
+        project.edit().unwrap().time().as_slice().len(),
+        small,
+        "still in"
+    );
     project.choose(parts[0].0, Choice::Cut).unwrap();
     project.choose(parts[1].0, Choice::Outtake).unwrap();
-    let cuts = project.cuts().unwrap();
+    let cuts = project.edit().unwrap().time().clone();
     assert!(cuts.as_slice().len() < small + 2, "the first um went along");
     let (all, answered) = project.progress();
     assert!(all == answered && all < small, "it needs no answer now");
@@ -546,7 +604,7 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     // Taking a part back brings its small cuts back.
     project.choose(parts[0].0, Choice::Keep).unwrap();
     project.choose(parts[1].0, Choice::Open).unwrap();
-    let cuts = project.cuts().unwrap();
+    let cuts = project.edit().unwrap().time().clone();
     assert_eq!(cuts.as_slice().len(), small);
 
     // One that stays can still have a marker where it starts (D3), and is not found away again.
@@ -554,11 +612,11 @@ fn l5_longer_parts_leave_a_session_and_take_their_small_cuts_along() {
     project.style.mark_left = false;
     project.mark_part(parts[1].0, Some("check".into())).unwrap();
     project.propose_parts(Vec::new());
-    let marks = handoff::marks(&project, &cuts).unwrap();
+    let marks = handoff::marks(&project, &project.edit().unwrap()).unwrap();
     let marks: Vec<_> = marks.iter().map(|m| (m.at, m.name.as_str())).collect();
     assert_eq!(marks, [(at(16.6), "check - After the show, 0:01")]);
     project.choose(parts[1].0, Choice::Cut).unwrap();
-    let marks = handoff::marks(&project, &project.cuts().unwrap()).unwrap();
+    let marks = handoff::marks(&project, &project.edit().unwrap()).unwrap();
     assert!(marks[0].name.starts_with("check - Cut chatter after"));
 }
 
@@ -654,9 +712,33 @@ fn a_cut_copy_follows_every_answer() {
     assert_eq!(copy.unwrap().path, desk.path("show - tightened 3.sesx"));
     assert_eq!(std::fs::read_to_string(&xmp).unwrap(), "mine");
 
+    // One that was given up halfway is not in the way of a handoff.
+    std::fs::remove_file(desk.path("show - tightened 3.sesx")).unwrap();
+    let to = handoff::suggested(&project);
+    assert_eq!(to, desk.path("show - tightened 4.sesx"));
+    handoff::hand_over(&project, &mut audio, &to, |_| ()).unwrap();
+    assert_eq!(clips("show - tightened 4.sesx"), one + 1);
+
     // Nothing of the person's was written to.
     assert_eq!(read("show.sesx"), text);
     assert_eq!(std::fs::read(&flac).unwrap(), recorded);
+
+    // What cannot be cut leaves nothing behind.
+    let there = || std::fs::read_dir(desk.path("")).unwrap().count();
+    let automated = text.replacen(
+        "<audioClip ",
+        r#"<parameterKeyframe sampleOffset="0" value="1"/><audioClip "#,
+        1,
+    );
+    std::fs::write(&path, automated).unwrap();
+    let was = there();
+    let mut none = None;
+    let hearing = &project.style.hearing;
+    let measure = |file: &std::path::Path| audio.recording(file, hearing, |_| ());
+    assert!(follow(&project, &mut none, measure).is_err());
+    let to = handoff::suggested(&project);
+    assert!(handoff::hand_over(&project, &mut audio, &to, |_| ()).is_err());
+    assert_eq!((none, there()), (None, was));
     assert_eq!(read("ann.xmp"), "not ours");
 }
 
@@ -705,7 +787,7 @@ fn l7_words_are_cut_and_put_back_like_text() {
         "{:?}",
         said(&project)
     );
-    project.cuts().unwrap();
+    project.edit().unwrap();
     project.keep_words(two, &[], &mut audio).unwrap();
     assert!(
         near(said(&project)[0], (3.01, 3.51)),

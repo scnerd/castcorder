@@ -1,6 +1,6 @@
-use crate::{Cut, CutError, CutList, Span};
+use crate::{Cut, CutError, CutList, Edit, Own, Removal, Span};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// Identifies a suggestion for as long as the review exists. Never reused.
@@ -49,6 +49,9 @@ pub struct Proposal {
     pub takes_sound: bool,
     /// How likely the join is to be inaudible, 0 to 1.
     pub cleanliness: f32,
+    /// Whether to silence who says it instead of cutting, as someone else is heard meanwhile (T7).
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// The most a cut can be sure of that takes out a sound which may have been a word (Q3).
@@ -59,6 +62,20 @@ impl Proposal {
     pub fn is_unsure(&self) -> bool {
         self.kind == Kind::Um && !self.takes_sound && self.confidence <= DOUBTFUL
     }
+
+    /// Whose sound it takes out.
+    pub fn speakers(&self) -> impl Iterator<Item = &String> {
+        self.speaker.iter().chain(&self.also)
+    }
+
+    fn removal(&self, cut: Cut, own: &BTreeMap<String, Own>, quiet: bool) -> Removal {
+        let speakers = || self.speakers().cloned().collect();
+        Removal {
+            cut,
+            own: own.clone(),
+            quiet: if quiet { speakers() } else { Vec::new() },
+        }
+    }
 }
 
 /// A proposal plus everything the person has done to it.
@@ -67,6 +84,10 @@ pub struct Suggestion {
     id: SuggestionId,
     proposal: Proposal,
     cut: Cut,
+    #[serde(default)]
+    own: BTreeMap<String, Own>,
+    #[serde(default)]
+    quiet: bool,
     decision: Decision,
     marker: Option<String>,
 }
@@ -87,6 +108,21 @@ impl Suggestion {
         self.cut
     }
 
+    /// The tracks on which the cut falls elsewhere (T6).
+    pub fn own(&self) -> &BTreeMap<String, Own> {
+        &self.own
+    }
+
+    /// Whether it silences who says it and leaves the time alone (T7).
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
+    }
+
+    /// Everything it does, on every track.
+    pub fn removal(&self) -> Removal {
+        self.proposal.removal(self.cut, &self.own, self.quiet)
+    }
+
     /// What the person has said so far.
     pub fn decision(&self) -> Decision {
         self.decision
@@ -98,7 +134,11 @@ impl Suggestion {
     }
 
     fn is_touched(&self) -> bool {
-        self.decision != Decision::Open || self.marker.is_some() || self.cut != self.proposal.cut
+        self.decision != Decision::Open
+            || self.marker.is_some()
+            || self.cut != self.proposal.cut
+            || self.quiet != self.proposal.quiet
+            || !self.own.is_empty()
     }
 
     fn covers(&self, cut: Cut) -> bool {
@@ -114,9 +154,9 @@ pub enum ReviewError {
     /// Nothing here has that id.
     #[error("no such suggestion")]
     Unknown,
-    /// Longer than the episode.
-    #[error("the cut reaches past the end of the episode")]
-    PastEnd,
+    /// There is nobody to silence.
+    #[error("nobody makes a sound there")]
+    Nobody,
     /// It would collide with this accepted suggestion (D5).
     #[error("it runs into another accepted cut")]
     Collides(SuggestionId),
@@ -149,7 +189,8 @@ impl Review {
     /// as before keeps its id, so whoever looks at it still does.
     pub fn propose(&mut self, proposals: Vec<Proposal>) -> Result<(), ReviewError> {
         for proposal in &proposals {
-            self.check(proposal.cut)?;
+            let removal = proposal.removal(proposal.cut, &BTreeMap::new(), proposal.quiet);
+            removal.check(self.length)?;
         }
         let (kept, mut before): (Vec<_>, Vec<_>) = std::mem::take(&mut self.suggestions)
             .into_iter()
@@ -179,6 +220,8 @@ impl Review {
             self.suggestions.push(Suggestion {
                 id,
                 cut: proposal.cut,
+                own: BTreeMap::new(),
+                quiet: proposal.quiet,
                 proposal,
                 decision: Decision::Open,
                 marker: None,
@@ -204,13 +247,35 @@ impl Review {
     }
 
     /// Moves the edges or changes the fade. Allowed at any time, also after a decision, which it
-    /// leaves alone.
+    /// leaves alone. What falls elsewhere on a track moves along, so all tracks still lose the
+    /// same time (T6).
     pub fn adjust(&mut self, id: SuggestionId, cut: Cut) -> Result<(), ReviewError> {
-        self.check(cut)?;
-        if self.find(id)?.decision == Decision::Accepted {
-            self.check_clear(id, cut)?;
+        let now = self.get(id).ok_or(ReviewError::Unknown)?;
+        let (own, quiet) = (now.own.clone(), now.quiet);
+        self.reshape(id, cut, own, quiet)
+    }
+
+    /// The same, and says on which tracks it falls elsewhere (T6), or that it only silences who
+    /// says it (T7), which leaves the other tracks alone altogether.
+    pub fn reshape(
+        &mut self,
+        id: SuggestionId,
+        cut: Cut,
+        own: BTreeMap<String, Own>,
+        quiet: bool,
+    ) -> Result<(), ReviewError> {
+        let now = self.get(id).ok_or(ReviewError::Unknown)?;
+        if quiet && now.proposal.speaker.is_none() {
+            return Err(ReviewError::Nobody);
         }
-        self.find(id)?.cut = cut;
+        let own = if quiet { BTreeMap::new() } else { own };
+        let removal = now.proposal.removal(cut, &own, quiet);
+        removal.check(self.length)?;
+        if now.decision == Decision::Accepted {
+            self.check_clear(id, &removal)?;
+        }
+        let now = self.find(id)?;
+        (now.cut, now.own, now.quiet) = (cut, own, quiet);
         self.suggestions.sort_by_key(|s| (s.cut.cut_out, s.id));
         Ok(())
     }
@@ -219,8 +284,8 @@ impl Review {
     /// accepted one, because quietly changing either would break D2 (D5).
     pub fn decide(&mut self, id: SuggestionId, decision: Decision) -> Result<(), ReviewError> {
         if decision == Decision::Accepted {
-            let cut = self.find(id)?.cut;
-            self.check_clear(id, cut)?;
+            let removal = self.find(id)?.removal();
+            self.check_clear(id, &removal)?;
         }
         self.find(id)?.decision = decision;
         Ok(())
@@ -233,8 +298,8 @@ impl Review {
     }
 
     /// The edit as it stands: every accepted cut.
-    pub fn cuts(&self) -> Result<CutList, CutError> {
-        CutList::new(self.accepted().map(|s| s.cut))
+    pub fn edit(&self) -> Result<Edit, CutError> {
+        Edit::new(&self.accepted().map(Suggestion::removal).collect::<Vec<_>>())
     }
 
     /// How long the gap around a suggestion is as recorded, and how long with this edit and every
@@ -249,9 +314,10 @@ impl Review {
         let gap = this.proposal.gap;
         let others = (self.suggestions.iter())
             .filter(|s| s.decision == Decision::Accepted || auto.contains(&s.id))
-            .filter(|s| s.id != id && !s.cut.reach().overlaps(this.cut.reach()))
+            .filter(|s| s.id != id && !s.quiet && !s.cut.reach().overlaps(this.cut.reach()))
             .map(|s| s.cut);
-        let cuts = CutList::new(others.chain([this.cut]))?;
+        let own = (!this.quiet).then_some(this.cut);
+        let cuts = CutList::new(others.chain(own))?;
         Ok((gap.len(), cuts.length(gap)))
     }
 
@@ -265,12 +331,12 @@ impl Review {
             .filter_map(|s| Some((score(s)?, s)))
             .collect();
         found.sort_by(|(a, _), (b, _)| b.total_cmp(a));
-        let mut taken: Vec<Span> = self.accepted().map(|s| s.cut.reach()).collect();
+        let mut taken: Vec<Removal> = self.accepted().map(Suggestion::removal).collect();
         let mut auto = BTreeSet::new();
         for (_, suggestion) in found {
-            let reach = suggestion.cut.reach();
-            if !taken.iter().any(|other| other.overlaps(reach)) {
-                taken.push(reach);
+            let removal = suggestion.removal();
+            if !taken.iter().any(|other| other.clashes(&removal)) {
+                taken.push(removal);
                 auto.insert(suggestion.id);
             }
         }
@@ -279,7 +345,8 @@ impl Review {
 
     /// Markers with their place in the edited episode.
     pub fn markers(&self) -> Result<Vec<(i64, &str)>, CutError> {
-        let cuts = self.cuts()?;
+        let edit = self.edit()?;
+        let cuts = edit.time();
         Ok(self
             .suggestions
             .iter()
@@ -300,17 +367,10 @@ impl Review {
             .ok_or(ReviewError::Unknown)
     }
 
-    fn check(&self, cut: Cut) -> Result<(), ReviewError> {
-        if cut.check()?.reach().end > self.length {
-            return Err(ReviewError::PastEnd);
-        }
-        Ok(())
-    }
-
-    fn check_clear(&self, id: SuggestionId, cut: Cut) -> Result<(), ReviewError> {
+    fn check_clear(&self, id: SuggestionId, removal: &Removal) -> Result<(), ReviewError> {
         match self
             .accepted()
-            .find(|s| s.id != id && s.cut.reach().overlaps(cut.reach()))
+            .find(|s| s.id != id && s.removal().clashes(removal))
         {
             Some(other) => Err(ReviewError::Collides(other.id)),
             None => Ok(()),

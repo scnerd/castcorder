@@ -95,7 +95,7 @@ export function render() {
   const gone = p.parts.filter((part) => part.choice === "cut" || part.choice === "outtake");
   const saved = gone.filter((part) => part.choice === "outtake").length;
   const shorter =
-    yes.reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0) +
+    yes.filter((c) => !c.quiet).reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0) +
     gone.reduce((t, part) => t + part.cut_in - part.cut_out, 0);
   const length = shorter >= 60 ? `${(shorter / 60).toFixed(1)} minutes` : `${shorter.toFixed(1)} seconds`;
   const given = state.handoff;

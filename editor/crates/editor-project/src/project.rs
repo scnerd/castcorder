@@ -1,6 +1,6 @@
 use crate::{Episode, Input, Left, Library, Part, Result, Setting, Show, ShowStyle, TrackKind};
 use editor_core::{
-    Cut, Decision, Heard, Kind, Review, Suggestion, SuggestionId, Taste, Trusted, trusted,
+    Cut, Decision, Heard, Kind, Own, Review, Suggestion, SuggestionId, Taste, Trusted, trusted,
 };
 use editor_find::Found;
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,22 @@ impl Project {
         Ok(self.review_mut()?.adjust(id, cut)?)
     }
 
+    /// The same, and says on which tracks it falls elsewhere (T6), or that it only silences who
+    /// says it (T7).
+    pub fn reshape(
+        &mut self,
+        id: SuggestionId,
+        cut: Cut,
+        own: BTreeMap<String, Own>,
+        quiet: bool,
+    ) -> Result<()> {
+        // Music is never sliced, so it can only go by the others (T3).
+        if own.keys().any(|track| self.kind(track) == TrackKind::Music) {
+            return Err("music goes along with the others".into());
+        }
+        Ok(self.review_mut()?.reshape(id, cut, own, quiet)?)
+    }
+
     /// The last answer to each suggestion that still stands, oldest first.
     pub fn answers(&self) -> Vec<Answer> {
         let mut last: Vec<Answer> = Vec::new();
@@ -178,7 +194,9 @@ impl Project {
     pub fn taste(&self) -> Taste {
         let mut taste = self.before.clone();
         for answer in self.answers().iter().filter(|a| !a.unheard) {
-            if let Ok(suggestion) = self.get(answer.id) {
+            if let Ok(suggestion) = self.get(answer.id)
+                && !suggestion.is_quiet()
+            {
                 taste.learn(suggestion.proposal(), answer.decision == Decision::Accepted);
             }
         }
@@ -231,6 +249,10 @@ impl Project {
             return BTreeSet::new();
         };
         review.above(|s| {
+            // Whether someone can be silenced says little about a join, so those are always heard.
+            if s.is_quiet() {
+                return None;
+            }
             let line = self.line(s.proposal().kind)?;
             let score = scale.score(s.proposal());
             (score >= line && !self.is_moot(s)).then_some(score)
@@ -253,7 +275,7 @@ impl Project {
         let scale = self.scale();
         let heard = self.answers().into_iter().filter(|a| !a.unheard);
         let heard: Vec<Heard> = heard
-            .filter_map(|a| Some((a, self.get(a.id).ok()?.proposal())))
+            .filter_map(|a| Some((a, self.get(a.id).ok().filter(|s| !s.is_quiet())?.proposal())))
             .filter(|(_, proposal)| proposal.kind == kind)
             .map(|(a, proposal)| Heard {
                 score: scale.score(proposal),

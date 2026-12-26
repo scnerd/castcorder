@@ -1,5 +1,5 @@
-use crate::{Cut, CutList, Span};
-use thiserror::Error;
+use crate::removal::Step;
+use crate::{Cut, CutList, Span, TrackCuts};
 
 /// Whether cuts may slice a clip (T3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub struct Fades {
 /// Why a piece starts or ends where it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
-    /// The clip's own edge. Keep whatever fade it has.
+    /// The clip's own edge, with the fade it had, or what a cut close by leaves of that.
     Original,
     /// A new edge made by a cut, with a crossfade of this many samples.
     Join {
@@ -57,37 +57,30 @@ pub struct Piece {
     pub start: Edge,
     /// What its end is.
     pub end: Edge,
+    /// The fade at each end, whichever kind of edge that is.
+    pub fades: Fades,
 }
 
-/// Why cuts cannot be applied to these clips.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum TimelineError {
-    /// A fade cannot be split in two.
-    #[error("the cut at sample {cut_out} runs into a fade that clip {clip} already has")]
-    InsideFade {
-        /// Index of the clip.
-        clip: usize,
-        /// Which cut.
-        cut_out: i64,
-    },
-}
-
-/// Applies cuts to the clips of one track. Every track must go through the same [`CutList`], which
-/// is what keeps them lined up (T2). Pieces come back in clip order, then time order.
-pub fn arrange(clips: &[Clip], cuts: &CutList) -> Result<Vec<Piece>, TimelineError> {
+/// Applies cuts to the clips of one track. The cuts of every track must come from the same
+/// [`Edit`](crate::Edit), which is what keeps them lined up (T2). Pieces come back in clip order, then time order.
+///
+/// A cut may run into a fade that a clip already has (T8). Where that fade joins two clips, it gets
+/// shorter, to be over before the cut's own fade begins or to begin once that is over. Any other
+/// fade is shortened to fit, or becomes one with the cut's.
+pub fn arrange(clips: &[Clip], cuts: &TrackCuts) -> Vec<Piece> {
     let fades: Vec<Crossfade> = cuts
-        .as_slice()
+        .steps
         .iter()
-        .map(|cut| Crossfade::fit(*cut, clips))
+        .map(|step| Crossfade::fit(*step, clips))
         .collect();
     let mut pieces = Vec::new();
     for (index, clip) in clips.iter().enumerate() {
         match clip.kind {
-            ClipKind::Music => pieces.push(whole(index, clip, cuts)),
-            ClipKind::Speech => slice(index, clip, &fades, &mut pieces)?,
+            ClipKind::Music => pieces.push(whole(index, clip, &cuts.time)),
+            ClipKind::Speech => slice(index, clips, &fades, &mut pieces),
         }
     }
-    Ok(pieces)
+    pieces
 }
 
 /// The part of a cut's fade in which this track has something on both sides.
@@ -97,6 +90,8 @@ pub fn arrange(clips: &[Clip], cuts: &CutList) -> Result<Vec<Piece>, TimelineErr
 #[derive(Clone, Copy)]
 struct Crossfade {
     cut: Cut,
+    /// How much earlier everything after it comes: nothing after a stretch that falls silent.
+    removed: i64,
     /// Counted from the start of the cut's fade.
     from: i64,
     to: i64,
@@ -105,7 +100,8 @@ struct Crossfade {
 }
 
 impl Crossfade {
-    fn fit(cut: Cut, clips: &[Clip]) -> Self {
+    fn fit(step: Step, clips: &[Clip]) -> Self {
+        let (cut, removed) = (step.cut, step.removed());
         let speech = || clips.iter().filter(|c| c.kind == ClipKind::Speech);
         let leaving = speech()
             .filter(|c| leaves(c, cut))
@@ -120,6 +116,7 @@ impl Crossfade {
             if from < to {
                 return Self {
                     cut,
+                    removed,
                     from,
                     to,
                     met: true,
@@ -128,10 +125,23 @@ impl Crossfade {
         }
         Self {
             cut,
+            removed,
             from: 0,
             to: cut.fade,
             met: false,
         }
+    }
+
+    /// Whether a clip that leaves goes on through the fade, so that this is where it ends.
+    fn takes_out(&self, clip: &Clip) -> bool {
+        let latest = self.cut.outgoing().start + self.to;
+        clip.at.end > latest || (self.met && clip.at.end == latest)
+    }
+
+    /// Whether a clip that arrives was on before the fade, so that this is where it starts.
+    fn brings_in(&self, clip: &Clip) -> bool {
+        let earliest = self.cut.incoming().start + self.from;
+        clip.at.start < earliest || (self.met && clip.at.start == earliest)
     }
 }
 
@@ -156,24 +166,23 @@ fn whole(index: usize, clip: &Clip, cuts: &CutList) -> Piece {
         source_start: clip.source_start,
         start: Edge::Original,
         end: Edge::Original,
+        fades: clip.fades,
     }
 }
 
-fn slice(
-    index: usize,
-    clip: &Clip,
-    fades: &[Crossfade],
-    pieces: &mut Vec<Piece>,
-) -> Result<(), TimelineError> {
+fn slice(index: usize, clips: &[Clip], fades: &[Crossfade], pieces: &mut Vec<Piece>) {
+    let clip = &clips[index];
     let mut before: Option<Crossfade> = None;
     let mut removed = 0;
     for after in fades.iter().copied().map(Some).chain([None]) {
         // What is left between two cuts, with this track's share of their fades.
         let (mut start, mut start_edge) = (clip.at.start, Edge::Original);
         if let Some(fade) = before {
-            let earliest = fade.cut.incoming().start + fade.from;
-            if clip.at.start < earliest || (fade.met && clip.at.start == earliest) {
-                start = earliest;
+            let over = fade.cut.incoming().start + fade.to;
+            if clip.at.start < over && takes_over(clips, clip, fade) {
+                start = over;
+            } else if fade.brings_in(clip) {
+                start = fade.cut.incoming().start + fade.from;
                 start_edge = Edge::Join {
                     fade: fade.to - fade.from,
                 };
@@ -181,9 +190,11 @@ fn slice(
         }
         let (mut end, mut end_edge) = (clip.at.end, Edge::Original);
         if let Some(fade) = after {
-            let latest = fade.cut.outgoing().start + fade.to;
-            if clip.at.end > latest || (fade.met && clip.at.end == latest) {
-                end = latest;
+            let begins = fade.cut.outgoing().start + fade.from;
+            if clip.at.end > begins && gives_way(clips, clip, fade) {
+                end = begins;
+            } else if fade.takes_out(clip) {
+                end = fade.cut.outgoing().start + fade.to;
                 end_edge = Edge::Join {
                     fade: fade.to - fade.from,
                 };
@@ -192,37 +203,66 @@ fn slice(
         let plays = before.is_none_or(|f| clip.at.end > f.cut.incoming().end)
             && after.is_none_or(|f| clip.at.start <= f.cut.outgoing().start);
         if plays && start < end {
-            for (edge, fade) in [(start_edge, before), (end_edge, after)] {
-                if let (Edge::Join { .. }, Some(Crossfade { cut, .. })) = (edge, fade)
-                    && hits_own_fade(clip, cut)
-                {
-                    return Err(TimelineError::InsideFade {
-                        clip: index,
-                        cut_out: cut.cut_out,
-                    });
-                }
-            }
+            let met = |fade: Option<Crossfade>| fade.is_some_and(|f| f.met);
             pieces.push(Piece {
                 clip: index,
                 at: Span::new(start - removed, end - removed),
                 source_start: clip.source_start + (start - clip.at.start),
                 start: start_edge,
                 end: end_edge,
+                fades: fit_fades(
+                    clip,
+                    Span::new(start, end),
+                    (start_edge, met(before)),
+                    (end_edge, met(after)),
+                ),
             });
         }
         if let Some(fade) = after {
-            removed += fade.cut.removed();
+            removed += fade.removed;
         }
         before = after;
     }
-    Ok(())
 }
 
-/// A clip's own fade would have to be split in two to survive a cut through it.
-fn hits_own_fade(clip: &Clip, cut: Cut) -> bool {
-    let fade_in = Span::new(clip.at.start, clip.at.start + clip.fades.fade_in);
-    let fade_out = Span::new(clip.at.end - clip.fades.fade_out, clip.at.end);
-    [fade_in, fade_out]
-        .into_iter()
-        .any(|f| !f.is_empty() && f.overlaps(cut.reach()))
+/// Whether a clip is still fading into the next one as that one fades out for a cut.
+fn gives_way(clips: &[Clip], clip: &Clip, fade: Crossfade) -> bool {
+    let next = |c: &&Clip| c.kind == ClipKind::Speech && follows(c, clip);
+    (clips.iter().filter(next)).any(|c| leaves(c, fade.cut) && fade.takes_out(c))
+}
+
+/// Whether a clip follows one that fades in after a cut, and then still fades into it.
+fn takes_over(clips: &[Clip], clip: &Clip, fade: Crossfade) -> bool {
+    let last = |c: &&Clip| c.kind == ClipKind::Speech && follows(clip, c);
+    (clips.iter().filter(last)).any(|c| arrives(c, fade.cut) && fade.brings_in(c))
+}
+
+/// Whether a clip crossfades with an earlier one: both have a fade where they overlap.
+fn follows(clip: &Clip, earlier: &Clip) -> bool {
+    earlier.at.start < clip.at.start
+        && earlier.at.end < clip.at.end
+        && earlier.at.overlaps(clip.at)
+        && earlier.fades.fade_out > 0
+        && clip.fades.fade_in > 0
+}
+
+/// The fades of what is left of a clip: `at` is in the uncut recording, and with each edge comes
+/// whether two clips meet in its cut.
+fn fit_fades(clip: &Clip, at: Span, start: (Edge, bool), end: (Edge, bool)) -> Fades {
+    let own_in = (clip.at.start + clip.fades.fade_in - at.start).max(0);
+    let own_out = (at.end - (clip.at.end - clip.fades.fade_out)).max(0);
+    // The two sides of a join fade together. One that meets silence can take longer.
+    let fade = |(edge, met): (Edge, bool), own: i64| match edge {
+        Edge::Original => (0, own),
+        Edge::Join { fade } if met => (fade, fade),
+        Edge::Join { fade } => (fade, fade.max(own)),
+    };
+    let (least_in, mut fade_in) = fade(start, own_in);
+    let (least_out, mut fade_out) = fade(end, own_out);
+    if (at, start.0, end.0) != (clip.at, Edge::Original, Edge::Original) {
+        let over = |a: i64, b: i64| (a + b - at.len()).max(0);
+        fade_in -= over(fade_in, fade_out).min(fade_in - least_in);
+        fade_out -= over(fade_in, fade_out).min(fade_out - least_out);
+    }
+    Fades { fade_in, fade_out }
 }

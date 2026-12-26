@@ -1,4 +1,4 @@
-use crate::{Clip, ClipKind, CutList, Span};
+use crate::{Clip, ClipKind, Span, TrackCuts};
 use serde::{Deserialize, Serialize};
 
 /// How a show likes the ends of clips that meet silence (J4). In seconds.
@@ -30,13 +30,13 @@ pub struct Recording {
 pub fn soften(
     clips: &[Clip],
     recordings: &[&Recording],
-    cuts: &CutList,
+    cuts: &TrackCuts,
     style: &EdgeStyle,
     rate: u32,
 ) -> Vec<Clip> {
     let samples = |seconds: f64| ((seconds * f64::from(rate)).round() as i64).max(0);
     let (extend, fade) = (samples(style.extend), samples(style.fade));
-    let reaches: Vec<Span> = cuts.as_slice().iter().map(|cut| cut.reach()).collect();
+    let reaches: Vec<Span> = cuts.reaches().collect();
     let soft = |(index, (clip, recording)): (usize, (&Clip, &&Recording))| {
         let mut soft = *clip;
         if clip.kind == ClipKind::Music {

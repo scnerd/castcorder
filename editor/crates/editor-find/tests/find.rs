@@ -199,11 +199,21 @@ fn j2_an_um_may_fade_under_the_join_but_a_breath_after_it_may_not() {
 }
 
 #[test]
-fn someone_else_during_the_um_rules_it_out() {
+fn t7_an_um_while_someone_else_talks_is_silenced_and_not_cut() {
     let ann = || speaker("Ann", 1.0, 10.0, &UM);
     let over = speaker("Bob", 1.0, 10.0, &[("right", 3.1, 3.3), ("ok", 7.0, 8.0)]);
     let silent = speaker("Bob", 0.0, 10.0, &[]);
-    assert_eq!(dropped(&[ann(), over]), [Reason::SomeoneElse]);
+    let um = &find(&[ann(), over.clone()])[0];
+    assert!(um.quiet);
+    // All of the um is silent, and nothing else that Ann says is touched.
+    assert!(
+        um.cut.outgoing().end <= at(3.0) + at(0.02)
+            && um.cut.incoming().start >= at(3.4) - at(0.02)
+    );
+    assert!(um.cut.reach().start >= at(2.0) && um.cut.reach().end <= at(4.2));
+    let found = listen(&[ann(), over]).ums(&STYLE).without_silencing();
+    assert!(found.proposals.is_empty());
+    assert_eq!(found.dropped[0].reason, Reason::SomeoneElse);
     assert_eq!(find(&[ann(), silent]).len(), 1);
 }
 

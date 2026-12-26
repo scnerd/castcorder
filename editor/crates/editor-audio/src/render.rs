@@ -1,6 +1,6 @@
 use crate::AudioError;
 use crate::source::{Format, Source, full_scale, wav};
-use editor_core::{Clip, ClipKind, CutList, Edge, Fades, Piece, Span, arrange};
+use editor_core::{Clip, ClipKind, Edge, Edit, Fades, Piece, Span, arrange};
 use hound::{SampleFormat, WavSpec, WavWriter};
 use std::collections::HashSet;
 use std::f64::consts::FRAC_PI_2;
@@ -44,7 +44,7 @@ struct Prepared {
 /// done, 0 to 1.
 pub fn render(
     tracks: &[Track],
-    cuts: &CutList,
+    edit: &Edit,
     folder: &Path,
     mut progress: impl FnMut(&str, f32),
 ) -> Result<Vec<PathBuf>, AudioError> {
@@ -61,7 +61,7 @@ pub fn render(
     let mut rate = None;
     let mut length = 0;
     for (i, track) in tracks.iter().enumerate() {
-        let track = prepare(track, cuts, folder, &mut rate, |done| {
+        let track = prepare(track, edit, folder, &mut rate, |done| {
             progress(&track.name, opening * (i as f32 + done) / count);
         })?;
         if !names.insert(track.path.to_string_lossy().to_lowercase()) {
@@ -96,7 +96,7 @@ pub fn render(
 
 fn prepare(
     track: &Track,
-    cuts: &CutList,
+    edit: &Edit,
     folder: &Path,
     rate: &mut Option<u32>,
     mut progress: impl FnMut(f32),
@@ -144,7 +144,7 @@ fn prepare(
         path: folder.join(file_name(&track.name)),
         format,
         sources,
-        pieces: arrange(&clips, cuts)?,
+        pieces: arrange(&clips, &edit.on(&track.name)),
     })
 }
 

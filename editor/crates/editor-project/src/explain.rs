@@ -34,6 +34,11 @@ pub fn explain_cut(
     format!("{name} cut: gap {:.1} s to {:.1} s{check}", gap.0, gap.1)
 }
 
+/// What the marker of a stretch that was silenced on its own track says (T7).
+pub fn explain_silence(kind: Kind, who: &[&str]) -> String {
+    format!("{} silenced", name(kind, &who.join(", ")))
+}
+
 /// What the marker of an um or a pause that was left alone says.
 pub fn explain_left(kind: Kind, who: Option<&str>, reason: Reason) -> String {
     let why = match reason {

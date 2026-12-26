@@ -5,7 +5,10 @@ import { button, el } from "/app.js";
 const GROUPS = [
   {
     title: "Ums",
-    tick: ["ums", "Find ums"],
+    ticks: [
+      ["ums", "Find ums"],
+      ["talked_over", "Silence those that someone else talks over"],
+    ],
     kind: "um",
     numbers: [["joins.pause", "Pause left where an um was", 0, 3, 0.05, "s"]],
   },
@@ -53,7 +56,7 @@ const GROUPS = [
   },
 ];
 
-const sum = (all) => all.reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0);
+const sum = (all) => all.filter((c) => !c.quiet).reduce((t, c) => t + c.cut.cut_in - c.cut.cut_out, 0);
 const time = (s) => (s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`);
 
 // What the settings come to: a text, and the number in it that can be compared.

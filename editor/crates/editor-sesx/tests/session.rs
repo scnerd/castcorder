@@ -1,7 +1,7 @@
 //! Sessions made up by [`Made`], in the structure Audition writes (docs/sesx.md), then read back
 //! with a reader of the tests' own that shares nothing with the code under test but the parser.
 
-use editor_core::{Cut, CutList, EdgeStyle, Recording};
+use editor_core::{Cut, CutList, EdgeStyle, Edit, Own, Recording, Removal};
 use editor_sesx::{Session, SesxError, write_beside};
 use proptest::prelude::*;
 use roxmltree::{Document, Node, ParsingOptions};
@@ -115,7 +115,7 @@ fn session(text: &str) -> Result<Session, SesxError> {
 }
 
 fn cut_text(made: &Made, cuts: &[Cut]) -> Result<String, SesxError> {
-    session(&made.text())?.cut(&CutList::new(cuts.iter().copied()).unwrap(), &[])
+    session(&made.text())?.cut(&CutList::new(cuts.iter().copied()).unwrap().into(), &[])
 }
 
 fn xml(text: &str) -> Document<'_> {
@@ -247,10 +247,7 @@ fn two_voices_and_music() -> Made {
 fn i1_no_cuts_changes_nothing_at_all() {
     let text = two_voices_and_music().text();
     assert_eq!(
-        session(&text)
-            .unwrap()
-            .cut(&CutList::default(), &[])
-            .unwrap(),
+        session(&text).unwrap().cut(&Edit::default(), &[]).unwrap(),
         text
     );
 }
@@ -295,6 +292,58 @@ fn t2_t3_a_cut_moves_everything_together_and_leaves_music_whole() {
         text[track.range()].to_owned()
     };
     assert_eq!(music(&after), music(&before));
+}
+
+#[test]
+fn t6_t7_a_cut_falls_elsewhere_on_one_track_and_a_silence_stays_on_its_own() {
+    let made = two_voices_and_music();
+    let before = made.text();
+    let apart = Removal {
+        own: [(
+            "Bob".to_owned(),
+            Own {
+                by: 30_000,
+                fade: 4000,
+            },
+        )]
+        .into(),
+        ..cut(100_000, 120_000, 1000).into()
+    };
+    let silence = Removal {
+        quiet: vec!["Ann".into()],
+        ..cut(300_000, 310_000, 500).into()
+    };
+    let edit = Edit::new(&[apart, silence]).unwrap();
+    let after = session(&before).unwrap().cut(&edit, &[]).unwrap();
+    check_consistent(&after);
+    let pieces = |track: usize| -> Vec<(i64, i64)> {
+        let doc = xml(&after);
+        let track = all(&doc, "audioTrack").nth(track).unwrap();
+        let clips = track.children().filter(|n| n.has_tag_name("audioClip"));
+        clips
+            .map(|c| (int(c, "startPoint"), int(c, "endPoint")))
+            .collect()
+    };
+    assert_eq!(
+        pieces(0),
+        [
+            (1000, 100_500),
+            (99_500, 280_250),
+            (289_750, 581_000),
+            (630_000, 930_000)
+        ]
+    );
+    assert_eq!(pieces(1), [(0, 132_000), (128_000, 930_000)]);
+    // From the later of the two joins on, both are where the shared time says.
+    for track in 0..2 {
+        let (was, is) = (playing(&before, track, 97), playing(&after, track, 97));
+        for (at, source) in was.iter().filter(|(at, _)| **at > 310_250) {
+            assert_eq!(is.get(&(at - 20_000)), Some(source));
+        }
+    }
+    let doc = xml(&after);
+    let duration = int(all(&doc, "session").next().unwrap(), "duration");
+    assert_eq!(duration, LENGTH - 20_000);
 }
 
 #[test]
@@ -368,11 +417,15 @@ fn an_existing_crossfade_survives_cuts_on_both_sides() {
     let shapes: Vec<_> = all(&doc, "fadeOut").map(|f| int(f, "shape")).collect();
     assert_eq!(shapes, [19, 8, 19, 8], "the old fade keeps its own shape");
 
-    let through = cut_text(&made, &[cut(97_000, 99_000, 0)]);
-    assert!(
-        matches!(through, Err(SesxError::Timeline { .. })),
-        "a cut through it is refused"
-    );
+    // Cuts that leave from the middle of it, come back in the middle of it, or both.
+    for through in [
+        cut(98_500, 110_000, 800),
+        cut(90_000, 99_000, 800),
+        cut(98_600, 99_400, 400),
+        cut(97_000, 99_000, 0),
+    ] {
+        check_consistent(&cut_text(&made, &[through]).unwrap());
+    }
 }
 
 #[test]
@@ -470,7 +523,7 @@ fn d3_markers_move_with_the_cuts_and_new_ones_are_added() {
     let cuts = CutList::new([cut(100_000, 120_000, 0), cut(300_000, 310_000, 0)]).unwrap();
     let text = session(&made.text())
         .unwrap()
-        .cut(&cuts, &[(100_000, "x < y & ]]> z")])
+        .cut(&cuts.clone().into(), &[(100_000, "x < y & ]]> z")])
         .unwrap();
     let mine = |at, length| (at, Some(length), "mine".to_owned());
     assert_eq!(
@@ -491,7 +544,7 @@ fn markers_follow_the_rate_their_list_declares() {
     let cuts = CutList::new([cut(48_000, 96_000, 0)]).unwrap();
     let text = session(&made.text())
         .unwrap()
-        .cut(&cuts, &[(480_000, "new")])
+        .cut(&cuts.clone().into(), &[(480_000, "new")])
         .unwrap();
     assert_eq!(
         markers(&text),
@@ -508,7 +561,7 @@ fn markers_follow_the_rate_their_list_declares() {
     made.markers = Some((44_100, vec![]));
     let text = session(&made.text())
         .unwrap()
-        .cut(&cuts, &[(480_000, "new")])
+        .cut(&cuts.clone().into(), &[(480_000, "new")])
         .unwrap();
     assert_eq!(
         markers(&text),
@@ -517,9 +570,9 @@ fn markers_follow_the_rate_their_list_declares() {
 
     made.markers = None;
     let session = session(&made.text()).unwrap();
-    assert!(session.cut(&cuts, &[]).is_ok());
+    assert!(session.cut(&cuts.clone().into(), &[]).is_ok());
     assert!(
-        session.cut(&cuts, &[(1, "new")]).is_err(),
+        session.cut(&cuts.clone().into(), &[(1, "new")]).is_err(),
         "never dropped quietly"
     );
 }
@@ -536,7 +589,7 @@ fn new_markers_go_in_time_order_among_the_ones_already_there() {
     ];
     let text = session(&made.text())
         .unwrap()
-        .cut(&CutList::default(), &new)
+        .cut(&Edit::default(), &new)
         .unwrap();
     let times: Vec<_> = markers(&text).1.into_iter().map(|(at, ..)| at).collect();
     assert!(times.len() > new.len(), "some were there before");
@@ -575,7 +628,10 @@ fn a_clip_one_sample_off_is_rounding_not_stretching() {
         .replace("sourceOutPoint=\"100007\"", "sourceOutPoint=\"100008\"");
     assert_ne!(text, made.text());
     let cuts = CutList::new([cut(10_000, 20_000, 0)]).unwrap();
-    let moved = session(&text).unwrap().cut(&cuts, &[]).unwrap();
+    let moved = session(&text)
+        .unwrap()
+        .cut(&cuts.clone().into(), &[])
+        .unwrap();
     assert!(
         moved.contains("sourceOutPoint=\"100008\""),
         "left as it was"
@@ -610,7 +666,7 @@ fn what_is_not_understood_is_refused() {
         assert_ne!(text, base.text());
         let cuts = CutList::new([cut(100_000, 120_000, 0)]).unwrap();
         let error = session(&text)
-            .and_then(|s| s.cut(&cuts, &[]))
+            .and_then(|s| s.cut(&cuts.clone().into(), &[]))
             .unwrap_err()
             .to_string();
         assert!(error.contains(says), "{error}");
@@ -636,23 +692,33 @@ fn i3_a_cut_copy_goes_beside_the_original_and_overwrites_nothing() {
     assert_eq!(std::fs::read_to_string(&new).unwrap(), "cut");
 }
 
-/// Clips laid end to end with gaps, so none overlap.
+/// Clips laid end to end, with gaps between them or fading into each other as Audition has it, and
+/// some that fade on their own.
 fn a_track(name: &'static str) -> impl Strategy<Value = (&'static str, Vec<MadeClip>)> {
-    prop::collection::vec((0..40_000i64, 1..200_000i64, 0..100_000i64), 1..5).prop_map(
-        move |parts| {
-            let mut at = 0;
-            let clips = parts.into_iter().map(|(gap, length, source)| {
-                let made = clip(at + gap, length, source);
-                at = made.start + length;
-                made
-            });
-            (name, clips.collect())
-        },
-    )
+    let part = (-20_000..40_000i64, 1..200_000i64, 0..100_000i64, 0..9000i64);
+    prop::collection::vec(part, 1..5).prop_map(move |parts| {
+        let mut clips: Vec<MadeClip> = Vec::new();
+        for (index, (gap, length, source, alone)) in parts.into_iter().enumerate() {
+            let last = clips.last().map_or(0, |c| c.start + c.length);
+            // What the one before has left to fade over, and at most half of this one.
+            let room = clips.last().map_or(0, |c| c.length - c.fade_in);
+            let overlap = (-gap).clamp(0, room.min(length / 2));
+            let mut made = clip(last + gap.max(0) - overlap, length, source);
+            if overlap > 0 {
+                let before = clips.last_mut().unwrap();
+                (before.fade_out, before.tail) = (overlap, Some(index as i64));
+                (made.fade_in, made.head) = (overlap, Some(index as i64 - 1));
+            } else {
+                made.fade_in = alone.min(length / 2);
+            }
+            clips.push(made);
+        }
+        (name, clips)
+    })
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
     fn any_session_stays_consistent_under_any_cuts(
@@ -698,9 +764,9 @@ fn stale_fade_points_past_the_end_of_a_clip_are_no_fade() {
         fade.replace_range(at..end, stale);
     }
     let session = session(&format!("{}{fade}{}", &text[..from], &text[to..])).unwrap();
-    // A cut close to the end would be refused if the clip were fading there.
+    // A cut close to the end would shorten the fade if the clip were fading there.
     let cuts = CutList::new([cut(97_000, 98_000, 1000)]).unwrap();
-    check_consistent(&session.cut(&cuts, &[]).unwrap());
+    check_consistent(&session.cut(&cuts.clone().into(), &[]).unwrap());
 }
 
 #[test]
@@ -730,8 +796,8 @@ fn j4_clips_reach_further_out_and_fade_in_the_shape_they_had() {
         sounds: vec![],
     };
     let recordings = [(r"C:\Example\0.wav".to_owned(), ann)].into();
-    session.soften(&style, &cuts, &recordings);
-    let cut = session.cut(&cuts, &[]).unwrap();
+    session.soften(&style, &cuts.clone().into(), &recordings);
+    let cut = session.cut(&cuts.clone().into(), &[]).unwrap();
     check_consistent(&cut);
     let doc = xml(&cut);
     let clips: Vec<Node> = all(&doc, "audioClip").collect();
