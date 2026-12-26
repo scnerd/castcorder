@@ -100,6 +100,12 @@ export async function homeLinkChecks() {
   check(true, 'Cancel leaves the link alone');
   // The You card is in Settings, a place of the home's left nav (cast-n56.1).
   await P.click('#nav-settings');
+  // Settings, App: Report a bug as in the nav's foot, which narrow windows hide; Start at login
+  // only where an app embeds the host, so not here.
+  await waitFor(async () => (await P.getAttribute('#settings-report-bug', 'href')) === bug,
+    'Settings has the same Report a bug link', 10000);
+  check((await P.getAttribute('#settings-report-bug', 'target')) === '_blank', 'Settings opens it in a new tab');
+  check((await P.locator('#start-at-login').count()) === 0, 'a host with no app offers no Start at login');
   await P.waitForSelector('#person #link-device', { timeout: 15000 });
   // The card fills its fields from the host once; type after that.
   await waitFor(async () => (await P.inputValue('#device-name')).length > 0, 'the You card loaded the person', 10000);

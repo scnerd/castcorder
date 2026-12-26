@@ -10,13 +10,16 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
-- A guest who joined by link sees one large message after leaving: "Please wait, sending your
-  recording", then a green "All done. You can close this page." The screen stays awake until then.
+- Settings has an App section with "Start at login" and "Report a bug", which were in the tray menu.
+  The tray's Start at login and the one in Settings always show the same state.
 
 - During a call, the host's Recordings panel also lists what earlier calls still owe, in any room, so
   the host can ask someone who is right there.
 
 - After a call, the host's "You left" page has "Open recordings folder".
+
+- A guest who joined by link sees one large message after leaving: "Please wait, sending your
+  recording", then a green "All done. You can close this page." The screen stays awake until then.
 
 - The name you type to join your own first call is kept as your name; the home page no longer asks
   for it again.
