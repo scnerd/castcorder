@@ -58,7 +58,7 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             .map(|(_, v)| v.iter().filter(|l| !l.2).count())
             .sum();
         let summary = if total == 0 && drafts.is_empty() {
-            "Nothing yet. What people say in the call appears here, between takes too.".to_string()
+            "Nothing yet. Speech appears here, even between takes.".to_string()
         } else if total == 0 {
             "Listening...".to_string()
         } else if total == 1 && query.trim().is_empty() {

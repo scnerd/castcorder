@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 use castcorder_protocol::TrackState;
 
+use super::hints::Info;
 use super::view::Icon;
 use super::*;
 use crate::delivery::{Delivery, rows, track_state_label};
@@ -99,7 +100,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
             <p class="small muted">"Tracks are saved on the host's computer."</p>
         </Show>
         <Show when=move || state().is_some() && takes().is_empty()>
-            <div class="empty">"No takes yet. Each take appears here with everyone's tracks as they reach the host."</div>
+            <div class="empty">"No takes yet."</div>
         </Show>
         // Newest first: "Take 3 - 12:34 - saved", then each person's delivery;
         // the files themselves are folded away (cast-n56.8).
@@ -116,7 +117,7 @@ pub(super) fn Recordings(ui: Ui) -> impl IntoView {
                                 {(folder().is_some() && t.tracks.iter().any(|tr| tr.state == TrackState::Aligned)).then(|| {
                                     let n = t.take.0;
                                     view! {
-                                        <button class="btn tiny open-take" title="One file per microphone, lined up with each other: drop them all into your editor at 0:00"
+                                        <button class="btn tiny open-take" title="One file per microphone, already lined up. Place them all at 0:00 in your editor."
                                             on:click=move |_| open(Some(n))>"Open to edit"</button>
                                     }
                                 })}
@@ -197,7 +198,7 @@ pub(super) fn FromEarlierCalls(ui: Ui) -> impl IntoView {
     view! {
         <Show when=move || rows.with(|r| !r.is_empty())>
             <h3>"Still to arrive from earlier calls"</h3>
-            <p class="small muted">"Each arrives by itself while Castcorder, or the call page in the same browser as before, is open on that person's device."</p>
+            <p class="small muted">"They arrive while Castcorder or the call page is open on that person's device."</p>
             <ul id="earlier-calls" class="list small">
                 <For each=move || rows.get() key=|r| r.clone() let:r>
                     <li data-state=r.key>{format!("{}: {}", r.what, r.label)}</li>
@@ -323,13 +324,13 @@ pub(super) fn YourRecordings(ui: Ui) -> impl IntoView {
         <h3>"Your recordings"</h3>
         <p id="video-relay-note" class="small warn-text" role="status" hidden=move || !any_held()
             data-video-pending=move || ui.video_pending.get().len().to_string() data-relayed=move || relayed().to_string()>
-            "Your video is waiting: this connection goes through a relay server, and video is too large to send that way. "
-            "It stays safe on this device and uploads by itself once your connection is direct. "
-            "Your audio uploads as usual. Keep this page open, or come back to it in this same browser."
+            "Your video is saved here and uploads once you have a direct connection. Audio uploads as usual. "
+            "Keep this page open, or reopen it later in this browser."
         </p>
-        <p class="small muted">"Your recordings are saved in this browser first and sent to the host after each take; "
-           "each is removed here once the host has it. Keep this page open (or come back to it "
-           "in this same browser) until every recording says delivered."</p>
+        <div class="info-line">
+            <span class="small muted">"Keep this page open until every recording says delivered."</span>
+            <Info id="your-recordings-info" about="your recordings">"Recordings are saved in this browser first and removed once the host has them. If you close the page, reopen it in this browser to finish sending."</Info>
+        </div>
         <ul id="your-recordings" class="list small">
             <For each=worded key=|(n, d, words)| format!("{n}{d:?}{words}") let:row>
                 <li data-name=row.0.clone() data-state=delivery_key(row.1)>

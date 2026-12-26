@@ -235,7 +235,7 @@ pub(super) fn Chat(ui: Ui) -> impl IntoView {
         <div id="chat" class="chat">
             <p id="chat-empty" class="muted small"
                 hidden=move || !ui.chat.get().is_empty() || !ui.chat_pending.get().is_empty()>
-                "Messages go to everyone in this call, and are kept with its recordings. They get through even when audio does not."</p>
+                "Messages go to everyone and are saved with the recordings."</p>
             <ul id="chat-lines" class="chat-lines" node_ref=list>
                 <For each=move || ui.chat.get() key=|l| l.seq let:l>
                     <li class="chat-line" class:mine=move || me() == Some(l.participant.0) data-seq=l.seq>
@@ -257,7 +257,7 @@ pub(super) fn Chat(ui: Ui) -> impl IntoView {
             <form id="chat-form" class="chat-form" on:submit=move |ev| { ev.prevent_default(); send(ui) }>
                 <textarea id="chat-input" rows="1" autocomplete="off" maxlength="2000"
                     placeholder="Message everyone" aria-label="Message everyone in the call"
-                    title="Enter sends, Shift+Enter starts a new line. **bold**, *italic*, `code`; links work."
+                    title="Enter sends, Shift+Enter adds a line. **bold**, *italic*, `code`"
                     prop:value=move || ui.chat_draft.get()
                     on:keydown=move |ev| key(ev, ui)
                     on:input=move |ev| ui.chat_draft.set(event_target_value(&ev))></textarea>

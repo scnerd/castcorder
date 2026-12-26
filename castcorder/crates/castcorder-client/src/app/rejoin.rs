@@ -672,7 +672,7 @@ pub(super) fn MyRooms(ui: Ui) -> impl IntoView {
         <section class="home-main my-rooms" id="my-rooms" hidden=move || list.get().is_empty()>
             <div class="home-head">
                 <h2>"Rooms you joined"</h2>
-                <span class="small muted">"Rooms and calls this browser has been in. Rejoining a room lands in its current call; a past call continues only while it is the current one, or when a producer of the room continues it."</span>
+                <span class="small muted">"Rejoining a room takes you to its current call."</span>
                 {pending.filter(|_| !starts_fresh()).map(|c| view! { <span class="small" id="rejoin-target">{format!("Joining rejoins the call of {c}.")}</span> })}
             </div>
             <ul id="my-rooms-list" class="list">
@@ -825,7 +825,7 @@ fn RoomCard(
                 <button class="btn primary rejoin-room" on:click=move |_| rejoin(ui, &card.get_value(), None)>"Rejoin"</button>
                 <span class="small muted next-call">{next}</span>
             </div>
-            <span class="small muted link-changed-note" hidden=move || removed() || !changed()>"This room's link has changed - ask the host for the new link."</span>
+            <span class="small muted link-changed-note" hidden=move || removed() || !changed()>"This room's link has changed. Ask the host for the new link."</span>
             <span class="small muted removed-note" hidden=move || !removed()>"A producer removed you from this room."</span>
             <Show when=move || hidden != 0>
                 <button class="btn tiny outline toggle-archived" on:click=move |_| show_archived.update(|s| *s = !*s)>

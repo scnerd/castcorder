@@ -811,7 +811,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                             <div class="room-title"><h2>{move || format!("Castcorder {} is ready", update.get().unwrap_or_default())}</h2></div>
                             <span class="small muted room-line" id="update-note">{move || {
                                 let n = update_note.get();
-                                if n.is_empty() { "It installs when you restart the app or quit it.".to_string() } else { n }
+                                if n.is_empty() { "Installs when you restart or quit.".to_string() } else { n }
                             }}</span>
                             <span class="room-actions">
                                 <button id="install-update" class="btn primary" on:click=install_update>"Restart to update"</button>
@@ -822,7 +822,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                         hidden=move || place.get() != Place::Rooms || !who_loaded.get() || !who.with(|w| w.name.trim().is_empty())>
                         <div class="room-head">
                             <div class="room-title"><h2>"What's your name?"</h2></div>
-                            <span class="small muted room-line">"Your contacts and the people you call see it."</span>
+                            <span class="small muted room-line">"Shown to your contacts and the people you call."</span>
                         </div>
                         <div class="row">
                             <label class="sr-only" for="first-name">"Your name"</label>
@@ -843,7 +843,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                             <div id="still-to-arrive" class="room-card still-to-arrive" role="status" hidden=move || place.get() != Place::Rooms>
                                 <div class="room-head">
                                     <div class="room-title"><h2>{line}</h2></div>
-                                    <span class="small muted room-line">"Each room below lists them, with how much is here."</span>
+                                    <span class="small muted room-line">"Details are in each room below."</span>
                                 </div>
                             </div>
                         })
@@ -899,7 +899,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                     <section id="home-rooms" class="home-place" hidden=move || place.get() != Place::Rooms>
                         <div class="home-head">
                             <h1>"Rooms"</h1>
-                            <super::hints::Hint id="rooms-link">"Each room keeps one link. Guests join with it; joining continues the room's call, or starts a new one if nobody has been in it for a while."</super::hints::Hint>
+                            <super::hints::Hint id="rooms-link">"Each room has one link that works for all its calls. Send it to your guests."</super::hints::Hint>
                         </div>
                         <div class="row">
                             <label class="sr-only" for="new-room-name">"New room name"</label>
@@ -912,7 +912,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                         <Show when=move || !new_name.get().trim().is_empty() && !contacts.with(|l| l.is_empty())>
                             <div id="new-room-people" class="new-room-people">
                                 <span class="field">"Trusted people (optional)"</span>
-                                <span class="small muted">"Contacts you add can always get in and see this room in their list. Anyone else joins with the link."</span>
+                                <span class="small muted">"They can always join, and see this room in their list. Everyone else needs the link."</span>
                                 <div class="row">
                                     {move || new_people.get().into_iter().map(|id| {
                                         let i2 = id.clone();
@@ -964,7 +964,7 @@ pub(super) fn Home(ui: Ui) -> impl IntoView {
                                 }
                                 // The link opens the app's call window; say so, and what
                                 // an empty answer means, where the click happened.
-                                flash(message, "Rooms you joined opens in the app's call window; it lists calls once this app has joined one.".into());
+                                flash(message, "Rooms you joined are listed in the app's call window.".into());
                                 super::person::show_element("home-message");
                             }>"Rooms you joined"</a></span>
                         </div>
@@ -1185,7 +1185,7 @@ fn invite_list(
     act: impl Fn(&'static str, serde_json::Value, &'static str) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     view! {
-        <span class="small muted">"Invite contacts to this room's call. Someone offline gets it when back online."</span>
+        <span class="small muted">"Offline contacts get the invite when they are back online."</span>
         <ul class="list invite-list">
             <For each=move || invites.get().contacts key=|c| c.id.clone() let:c>
                 {
@@ -1387,7 +1387,7 @@ fn room_card(
                     view! {
                         <div class="room-incoming" role="status">
                             <h3>"Still to arrive"</h3>
-                            <p class="small muted">"These recordings are safe on each person's device. Each finishes by itself while Castcorder (or the call page) is open on both ends."</p>
+                            <p class="small muted">"Safe on each person's device. They arrive while Castcorder is open on both ends."</p>
                             {ask}
                             <ul>
                                 {rows.into_iter().map(|t| {
@@ -1396,8 +1396,8 @@ fn room_card(
                                     let body = serde_json::json!({ "room": nm.get_value(), "call": t.call.clone(), "take": t.take, "participant": t.participant.clone() });
                                     let stop = (key == "offline").then(|| view! {
                                         <button class="btn tiny ghost stop-waiting"
-                                            title="Take it off this list. If it arrives after all, it is still saved."
-                                            on:click=move |_| act("/rooms/stop-waiting", body.clone(), "No longer waiting for it. If it arrives after all, it is still saved.")>"Stop waiting"</button>
+                                            title="Remove it from this list. It is still saved if it arrives."
+                                            on:click=move |_| act("/rooms/stop-waiting", body.clone(), "Removed from the list. It is still saved if it arrives.")>"Stop waiting"</button>
                                     });
                                     view! {
                                         <li class="incoming-track" data-take=t.take data-call=t.call.clone() data-state=key title=t.file.clone()>
@@ -1455,7 +1455,7 @@ fn room_card(
                     open.rename_text.update(|m| { m.remove(&e4); });
                     act("/rooms/rename", serde_json::json!({ "room": e4.clone(), "title": title }), "Room renamed.");
                 }>
-                <label class="small muted" for=format!("rename-{name}")>"Room name (its link and folder stay the same)"</label>
+                <label class="small muted" for=format!("rename-{name}")>"Room name (the link and folder don't change)"</label>
                 <input class="rename-input" id=format!("rename-{name}") maxlength="80" prop:value=new_title
                     on:input={let n = name.clone(); move |ev| { let v = event_target_value(&ev); open.rename_text.update(|m| { m.insert(n.clone(), v); }) }}/>
                 <span class="room-actions">
@@ -1472,7 +1472,7 @@ fn room_card(
                 </span>
             </div>
             <div class="room-people room-replace" role="alertdialog" hidden=move || !replacing()>
-                <span class="small">"Replace this room's call link? The old link stops working for everyone, including copies pasted into invites or calendars. People already in the call stay."</span>
+                <span class="small">"Replace this room's call link? The old link stops working everywhere you shared it. People already in the call stay."</span>
                 <span class="room-actions">
                     <button class="btn cancel-replace" on:click=move |_| flip(open.replace, &r3, false)>"Cancel"</button>
                     <button class="btn primary confirm-replace" on:click={
@@ -1494,7 +1494,7 @@ fn room_card(
                 <span class="room-keep-wav-line">
                     <label class="small muted" for=format!("keep-wav-{name}")>"WAV copies"</label>
                     <select class="room-keep-wav" id=format!("keep-wav-{name}")
-                        title="Every track is also saved as FLAC. Delete a WAV once its FLAC matches it exactly, keep it, or do as Settings says."
+                        title="What to do with a track's WAV once it is saved as FLAC"
                         on:change={let n = name.clone(); move |ev| {
                             let keep = match event_target_value(&ev).as_str() {
                                 "keep" => serde_json::json!(true),

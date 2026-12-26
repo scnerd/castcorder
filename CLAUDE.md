@@ -9,6 +9,8 @@ vocabulary (use its terms exactly), [docs/adr/](docs/adr/) holds the decisions w
   terminals break on unicode. The `ascii-only` pre-commit hook enforces it.
 - **`task` is the entry point** for humans, agents, and CI. `task --list`. `task check` must pass
   before you call work done.
+- **Text a person reads in the app follows [docs/ui-text.md](docs/ui-text.md)**: labels first, help text
+  short, no explanations of how it was built.
 - **Never use mocks by default.** Prefer real implementations; simulations are behavioural fakes
   verified by a shared contract suite against the real one. See
   [ADR 0003](docs/adr/0003-core-behind-ports-tested-reality-first.md).

@@ -20,6 +20,7 @@ use castcorder_link::wire::{
 };
 use serde::Deserialize;
 
+use super::hints::Info;
 use super::native::NATIVE_HEADER;
 use super::view::{Icon, Mark, ThemeToggle};
 use super::*;
@@ -212,8 +213,7 @@ pub(super) fn PersonCard() -> impl IntoView {
                     flash(
                         message,
                         if none {
-                            "No link to share: this app has no network address another device can reach."
-                            .into()
+                            "No link to share: other devices can't reach this computer.".into()
                         } else {
                             "Open this link on the new device within 10 minutes, then approve it here."
                             .into()
@@ -246,7 +246,7 @@ pub(super) fn PersonCard() -> impl IntoView {
                         on:input=move |ev| device_name.set(event_target_value(&ev)) /></label>
                 <button id="save-person" class="btn" on:click=save>"Save"</button>
             </div>
-            <span class="small muted">"Your devices trust each other: on any of them you are a producer in your own rooms."</span>
+            <span class="small muted">"You are a producer in your own rooms on each of these devices."</span>
             <ul id="link-requests" class="list">
                 <For each=move || data.get().requests key=|r| r.device.clone() let:r>
                     {
@@ -286,7 +286,7 @@ pub(super) fn PersonCard() -> impl IntoView {
                             <span class="small muted">{if d.kind == "app" { "Castcorder app" } else { "Browser" }}</span>
                         </span>
                         <button class="btn tiny outline revoke-device"
-                            title="It stops being yours everywhere: your rooms and your contacts stop trusting it. Lost or sold devices."
+                            title="Your rooms and contacts stop trusting this device"
                             on:click=move |_| {
                                 if removing.get_untracked().as_deref() == Some(id2.as_str()) {
                                     removing.set(None);
@@ -314,7 +314,7 @@ pub(super) fn PersonCard() -> impl IntoView {
                             <span class="small muted">{format!("Castcorder app \u{b7} fingerprint {}", d.fingerprint)}</span>
                         </span>
                         <button class="btn tiny outline revoke-device"
-                            title="It stops being yours everywhere: your rooms and your contacts stop trusting it. Lost or sold devices."
+                            title="Your rooms and contacts stop trusting this device"
                             on:click=move |_| {
                                 if removing.get_untracked().as_deref() == Some(id2.as_str()) {
                                     removing.set(None);
@@ -340,8 +340,8 @@ pub(super) fn PersonCard() -> impl IntoView {
                 </For>
             </ul>
             <details class="join-existing">
-                <summary>"This computer belongs to someone already set up elsewhere?"</summary>
-                <span class="small muted">"Make a link on your other device (Settings > Link another device) and paste it here. Then approve it there."</span>
+                <summary>"Already use Castcorder on another device?"</summary>
+                <span class="small muted">"Choose Settings > Link another device there, paste its link here, then approve it there."</span>
                 <div class="row">
                     <label class="sr-only" for="join-code">"Link from another device"</label>
                     <input id="join-code" placeholder="Paste a link from your other device" prop:value=move || code.get()
@@ -350,16 +350,16 @@ pub(super) fn PersonCard() -> impl IntoView {
                 </div>
             </details>
             <details class="leave-person">
-                <summary>"This computer changed hands?"</summary>
-                <span class="small muted">{move || {
-                    let who = data.with(|d| if d.name.is_empty() { "your".to_string() } else { format!("{}'s", d.name) });
-                    format!("Take it out of {who} devices. Your other devices that are online now drop it (remove it there if one is not), and it starts over as a new person with no contacts. Its rooms and recordings stay on it.")
-                }}</span>
+                <summary>"Giving this computer to someone else?"</summary>
+                <div class="settings-line start">
+                    <span class="small muted">"It leaves your devices and starts over with no contacts. Rooms and recordings stay on it."</span>
+                    <Info id="leave-person-info" about="leaving">"If one of your other devices is offline now, remove this computer there too."</Info>
+                </div>
                 <button id="leave-person" class="btn outline"
                     on:click=move |_| {
                         if leaving.get_untracked() {
                             leaving.set(false);
-                            post("/person/leave", serde_json::json!({}), "This computer left. It is a new person now.");
+                            post("/person/leave", serde_json::json!({}), "This computer is no longer one of your devices.");
                         } else {
                             leaving.set(true);
                         }
@@ -735,22 +735,21 @@ pub(super) fn ContactsCard(
                     if !copied {
                         flash(
                             message,
-                            "Could not copy to the clipboard. The link is shown below: select and copy it."
-                                .into(),
+                            "Could not copy. Select the link below and copy it.".into(),
                         );
                     } else if id.is_some() {
                         flash(message, "Copied that link again.".into());
                     } else {
                         link_name.set(String::new());
                         let who = if one {
-                            "Whoever uses it first becomes your contact"
+                            "The first person to use it becomes your contact"
                         } else {
                             "Everyone who uses it becomes your contact"
                         };
                         flash(
                             message,
                             format!(
-                                "Made a new link and copied it. Send it to the person you want to add: it works for {}. {who}, with nothing to accept.",
+                                "Link copied. It works for {}. {who}.",
                                 lifetime_label(minutes)
                             ),
                         );
@@ -870,7 +869,7 @@ pub(super) fn ContactsCard(
         <section id="contacts" class="contacts-page">
             <header class="contacts-head">
                 <h2>"Contacts"</h2>
-                <span class="small muted">"People you record with. You see when they are online and can invite them straight into a room. Being a contact does not let anyone into your rooms."</span>
+                <span class="small muted">"See who is online and invite them to a room."</span>
                 <div class="add-contact-wrap">
                     <button id="add-contact" class="btn primary" aria-expanded=move || if adding_open.get() { "true" } else { "false" }
                         aria-controls="add-contact-panel" on:click=move |_| adding_open.update(|o| *o = !*o)>
@@ -878,7 +877,7 @@ pub(super) fn ContactsCard(
                     </button>
                     <div id="add-contact-panel" class="add-contact-panel" role="dialog" aria-label="Add a contact" hidden=move || !adding_open.get()>
                         <strong>"Add a contact"</strong>
-                        <span class="small muted">"Send them your contact link. Whoever uses it becomes your contact."</span>
+                        <span class="small muted">"Anyone who uses your link becomes your contact."</span>
                         <div class="row contact-link-terms">
                             <label class="field" for="contact-link-life">"Works for"</label>
                             <select id="contact-link-life"
@@ -945,7 +944,7 @@ pub(super) fn ContactsCard(
                 <div class="contacts-lists">
                     <div id="contact-list">
                         <Show when=move || data.with(|v| v.contacts.is_empty())>
-                            <p class="small muted">"No contacts yet. With Add contact you make a link to send someone, or paste one you were sent."</p>
+                            <p class="small muted">"No contacts yet. Use Add contact to send a link or paste one."</p>
                         </Show>
                         <Show when=move || data.with(|v| !v.contacts.is_empty())>
                         <Show when=presence_on fallback=move || view! {
@@ -985,7 +984,6 @@ pub(super) fn ContactsCard(
                         let (p1, p2, p3, p4, p5) = (c.id.clone(), c.id.clone(), c.id.clone(), c.id.clone(), c.id.clone());
                         // Removing asks twice: the first press arms it (like removing a device).
                         let sure = RwSignal::new(false);
-                        let first = c.name.split_whitespace().next().unwrap_or("them").to_string();
                         let dot = presence_on().then_some(online);
                         view! {
                             <aside id="contact-detail" class="contact-detail" aria-label=label.clone() data-person=c.id.clone()>
@@ -1065,10 +1063,6 @@ pub(super) fn ContactsCard(
                                     })}</span>
                                     <button class="btn tiny outline shared-rooms" on:click=move |_| ask_shared(p3.clone())>"Ask again"</button>
                                 </div>
-                                <div class="contact-shared-box">
-                                    <span class="group-label">"Their recordings"</span>
-                                    <span class="small muted">{format!("Files {first} records in your rooms arrive whenever you are both online.")}</span>
-                                </div>
                                 <button class="btn ghost remove-contact"
                                     on:click=move |_| {
                                         if sure.get_untracked() {
@@ -1128,9 +1122,9 @@ pub(super) fn RoomTrust(
                     message,
                     match (trust, producer) {
                         (false, _) => "Taken out of the room.",
-                        (true, Some(true)) => "Producer here: each of their devices joins as one.",
-                        (true, Some(false)) => "Guest here.",
-                        (true, None) => "Trusted: the room list updates in a moment.",
+                        (true, Some(true)) => "Now a producer in this room.",
+                        (true, Some(false)) => "Now a guest in this room.",
+                        (true, None) => "Trusted in this room.",
                     }
                     .into(),
                 ),
@@ -1162,7 +1156,7 @@ pub(super) fn RoomTrust(
     view! {
         <div class="room-trust">
             <span class="group-label">"Trusted people"</span>
-            <span class="small muted">"Every device of theirs may enter, even when the room is locked, and sees this room in their list. A producer runs the recording."</span>
+            <span class="small muted">"They can join from any device, even when the room is locked. Producers run the recording."</span>
             <ul class="list people-rows">
                 {trusted.into_iter().map(|id| {
                     let (room, room2, i2, i3, i4) = (r1.clone(), r1.clone(), id.clone(), id.clone(), id.clone());
@@ -1188,7 +1182,7 @@ pub(super) fn RoomTrust(
                     }
                 }).collect_view()}
             </ul>
-            {none_trusted.then(|| view! { <span class="small muted">"Nobody yet: anyone else joins with the link."</span> })}
+            {none_trusted.then(|| view! { <span class="small muted">"Nobody yet. Guests join with the link."</span> })}
             <div class="row">
                 <label class="sr-only">"Contact to trust in this room"</label>
                 <select class="trust-pick" on:change=move |ev| pick.set(event_target_value(&ev))>
@@ -1427,7 +1421,7 @@ fn ContactCodePage(ui: Ui) -> impl IntoView {
             <div class="home-main">
                 <div class="home-head">
                     <h1>"Add a contact"</h1>
-                    <span class="small muted">"Someone sent you this to add you as a contact. Contacts live in the Castcorder app: copy this page's address and paste it under Contacts on the app's home."</span>
+                    <span class="small muted">"To add this contact, paste this page's address in the Castcorder app under Contacts > Add contact."</span>
                 </div>
             </div>
         </div>
@@ -1485,7 +1479,7 @@ fn link_page(ui: Ui) -> impl IntoView {
             <div class="home-main">
                 <div class="home-head">
                     <h1>"Link this browser"</h1>
-                    <span class="small muted">"Your other device approves it. Then this browser is trusted in your rooms and joins them as a producer."</span>
+                    <span class="small muted">"Approve it on your other device. This browser can then join your rooms as a producer."</span>
                 </div>
                 <div class="row">
                     <label class="sr-only" for="link-name">"This browser's name"</label>

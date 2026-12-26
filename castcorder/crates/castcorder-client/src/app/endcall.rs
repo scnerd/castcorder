@@ -25,7 +25,7 @@ pub(super) fn EndCall(
     view! {
         <div class="end-call">
             <button id="end-call" class="btn outline danger" hidden=move || asking.get()
-                title="Everyone leaves the call; recordings still being sent go on"
+                title="Everyone leaves the call; recordings keep sending"
                 on:click=move |_| {
                     asking.set(true);
                     request_animation_frame(move || if let Some(b) = keep.get_untracked() { let _ = b.focus(); });
