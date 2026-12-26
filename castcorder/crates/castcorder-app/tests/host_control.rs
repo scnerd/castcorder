@@ -576,6 +576,71 @@ fn settings_turn_automatic_updates_off_and_on_through_the_app() {
     control.stop();
 }
 
+/// Start at login: Settings shows what the app says is so now, whoever changed
+/// it, and changes it through the app, from the host machine's own page only.
+/// An app without updates offers it too.
+#[test]
+fn settings_turn_start_at_login_on_and_off_through_the_app() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let root = scratch("start-at-login");
+    let control = HostControl::new(config(&root));
+    let login = std::sync::Arc::new(AtomicBool::new(false));
+    let refuse = std::sync::Arc::new(AtomicBool::new(false));
+    let (read, write, no) = (login.clone(), login.clone(), refuse.clone());
+    control.allow_start_at_login(
+        move || read.load(Ordering::SeqCst),
+        move |on| {
+            if no.load(Ordering::SeqCst) {
+                return Err("start at login did not change: access denied".into());
+            }
+            write.store(on, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    let status = control.start().unwrap();
+    let shown = || {
+        let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+        serde_json::from_str::<serde_json::Value>(&settings).unwrap()["start_at_login"].clone()
+    };
+    let path = "/settings/start-at-login";
+    assert_eq!(shown(), false);
+
+    // Only the host machine's own page may change it.
+    let (code, _) = request(status.http_addr, "POST", path, r#"{"on":true}"#);
+    assert_eq!(code, 403);
+    assert!(!login.load(Ordering::SeqCst));
+
+    let (code, why) = home(status.http_addr, "POST", path, r#"{"on":true}"#);
+    assert_eq!(code, 200, "{why}");
+    assert!(login.load(Ordering::SeqCst));
+    assert_eq!(shown(), true);
+
+    // Turned off elsewhere (the tray menu, Task Manager): Settings says so.
+    login.store(false, Ordering::SeqCst);
+    assert_eq!(shown(), false);
+
+    // A refusal says why, and nothing changed.
+    refuse.store(true, Ordering::SeqCst);
+    let (code, why) = home(status.http_addr, "POST", path, r#"{"on":true}"#);
+    assert_eq!(code, 409);
+    assert!(why.contains("access denied"), "{why}");
+    assert_eq!(shown(), false);
+    let (code, _) = home(status.http_addr, "POST", path, "nonsense");
+    assert_eq!(code, 400);
+    control.stop();
+
+    // Without the app, the choice is hidden.
+    let root = scratch("no-start-at-login");
+    let control = HostControl::new(config(&root));
+    let status = control.start().unwrap();
+    let (_, settings) = home(status.http_addr, "GET", "/settings", "");
+    let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+    assert!(settings["start_at_login"].is_null(), "{settings}");
+    let (code, _) = home(status.http_addr, "POST", path, r#"{"on":true}"#);
+    assert_eq!(code, 409);
+    control.stop();
+}
+
 /// Settings checks for an update now, as the tray menu does, from the host
 /// machine's own page only, and reads what the check found.
 #[test]

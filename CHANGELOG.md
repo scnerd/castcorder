@@ -10,6 +10,9 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Settings has an App section with "Start at login" and "Report a bug", which were in the tray menu.
+  The tray's Start at login and the one in Settings always show the same state.
+
 - During a call, the host's Recordings panel also lists what earlier calls still owe, in any room, so
   the host can ask someone who is right there.
 
