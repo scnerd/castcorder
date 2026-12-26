@@ -10,12 +10,18 @@
 //!   at the edge, and hands the upgrade to that host key's Durable Object
 //!   ([`mailbox::HostMailbox`]), which runs the shared mailbox state machine
 //!   with hibernatable WebSockets.
+//! - With `FORWARD_TO` set, `/ws` is passed on to the rendezvous at that
+//!   address instead ([`forward`]): the project's old address stays usable
+//!   while the mailboxes live in one place.
 //! - Relay (TURN) credentials ([`relay`]): Cloudflare Realtime TURN, or a
 //!   coturn with a shared secret, minted for a host and its guests under a
 //!   per-host-key daily cap kept in the Durable Object's storage.
 
 use castcorder_link::wire::to_json;
-use worker::{Context, Env, Request, Response, Result, WebSocketPair, event};
+use castcorder_mailbox::forward::{IP_HEADER, KEY_HEADER};
+use worker::{
+    Context, Env, Fetch, Headers, Request, RequestInit, Response, Result, WebSocketPair, event,
+};
 
 mod log;
 // `#[durable_object]` generates undocumented JS-facing methods.
@@ -67,14 +73,44 @@ pub(crate) fn refuse(refusal: castcorder_mailbox::Refusal) -> Result<Response> {
     Response::from_websocket(pair.client)
 }
 
-/// The client's address, as Cloudflare saw it.
-pub(crate) fn client_ip(req: &Request) -> std::net::IpAddr {
-    req.headers()
-        .get("CF-Connecting-IP")
-        .ok()
-        .flatten()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+/// The client's address: as the deployment that passed the connection on
+/// names it, if one that knows `FORWARD_KEY` did, else as Cloudflare saw it.
+pub(crate) fn client_ip(req: &Request, env: &Env) -> std::net::IpAddr {
+    let header = |name: &str| req.headers().get(name).ok().flatten();
+    castcorder_mailbox::forward::client_ip(
+        header(IP_HEADER).as_deref(),
+        header(KEY_HEADER).as_deref(),
+        relay::var(env, "FORWARD_KEY").as_deref(),
+    )
+    .or_else(|| header("CF-Connecting-IP")?.parse().ok())
+    .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+}
+
+/// Pass a `/ws` connection from `ip` on to the rendezvous at `to`, whose
+/// mailbox answers it. The upgrade response carries the WebSocket, so the two
+/// ends then speak to each other. Never served from a mailbox here if `to`
+/// fails: a host registered here would be out of reach of guests there.
+async fn forward(to: &str, query: &str, ip: std::net::IpAddr, env: &Env) -> Result<Response> {
+    let headers = Headers::new();
+    headers.set("Upgrade", "websocket")?;
+    headers.set("User-Agent", "Castcorder rendezvous")?;
+    headers.set(IP_HEADER, &ip.to_string())?;
+    if let Some(key) = relay::var(env, "FORWARD_KEY") {
+        headers.set(KEY_HEADER, &key)?;
+    }
+    let url = format!("{}/ws?{query}", to.trim_end_matches('/'));
+    let req = Request::new_with_init(&url, RequestInit::new().with_headers(headers))?;
+    match Fetch::Request(req).send().await {
+        Ok(r) if r.status_code() == 101 => Ok(r),
+        Ok(r) => {
+            tracing::error!(status = r.status_code(), "connection not passed on");
+            Response::error("the rendezvous is unavailable", 502)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "connection not passed on");
+            Response::error("the rendezvous is unavailable", 502)
+        }
+    }
 }
 
 async fn ws(req: Request, env: Env) -> Result<Response> {
@@ -89,7 +125,7 @@ async fn ws(req: Request, env: Env) -> Result<Response> {
         tracing::warn!("connection refused: names no host's mailbox");
         return refuse(castcorder_mailbox::no_mailbox());
     };
-    let ip = client_ip(&req);
+    let ip = client_ip(&req, &env);
     // Per IP at the edge, across every host's mailbox; each Durable Object
     // also limits per IP and per host key within that mailbox.
     if let Ok(limiter) = env.rate_limiter(CONNECTIONS_BINDING)
@@ -97,6 +133,9 @@ async fn ws(req: Request, env: Env) -> Result<Response> {
     {
         tracing::warn!(ip = %ip, "connection refused: rate limited at the edge");
         return refuse(castcorder_mailbox::rate_limited());
+    }
+    if let Some(to) = relay::var(&env, "FORWARD_TO") {
+        return forward(&to, &query, ip, &env).await;
     }
     let stub = env
         .durable_object(MAILBOX_BINDING)?

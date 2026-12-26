@@ -830,13 +830,17 @@ fn new_window(u: tauri::Url) -> tauri::webview::NewWindowResponse<tauri::Wry> {
 /// pages (cast-40e.10): "Add as contact" and accepting an offer in a call.
 /// Remote pages reach no command unless a capability names their origin.
 fn bridge(app: &AppHandle, host: &HostControl) {
-    let Some(origin) = host.project_origin() else {
+    let origins = host.project_origins();
+    if origins.is_empty() {
         return;
-    };
-    let capability = CapabilityBuilder::new("call-window-contacts")
+    }
+    let mut capability = CapabilityBuilder::new("call-window-contacts")
         .local(false)
-        .window(CALL)
-        .remote(format!("{origin}/*"))
+        .window(CALL);
+    for origin in &origins {
+        capability = capability.remote(format!("{origin}/*"));
+    }
+    let capability = capability
         .permission("allow-contact-code")
         .permission("allow-contact-add")
         .permission("allow-joined-rooms-save")
@@ -851,7 +855,7 @@ fn bridge(app: &AppHandle, host: &HostControl) {
         .permission("allow-install-key")
         .permission("allow-delegation-save");
     match app.add_capability(capability) {
-        Ok(()) => tracing::info!(%origin, "the call window may reach the contacts"),
+        Ok(()) => tracing::info!(?origins, "the call window may reach the contacts"),
         Err(e) => tracing::warn!(error = %e, "the call window cannot reach the contacts"),
     }
 }
@@ -859,8 +863,8 @@ fn bridge(app: &AppHandle, host: &HostControl) {
 /// The host, if `webview` may use the bridge ([`bridge_allows`]).
 fn bridged<'a>(webview: &Webview, shell: &'a State<'_, Shell>) -> Result<&'a HostControl, String> {
     let url = webview.url().map_err(|e| e.to_string())?;
-    let origin = shell.host.project_origin();
-    if bridge_allows(webview.label(), url.as_str(), origin.as_deref()) {
+    let origins = shell.host.project_origins();
+    if bridge_allows(webview.label(), url.as_str(), &origins) {
         Ok(&shell.host)
     } else {
         Err("only the call window on the project's pages may do that".into())

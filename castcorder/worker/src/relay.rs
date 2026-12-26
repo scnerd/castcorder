@@ -75,7 +75,7 @@ pub const DEFAULT_BUDGET_BYTES: u64 = 20_000_000_000;
 const CF_API: &str = "https://rtc.live.cloudflare.com/v1/turn/keys";
 
 /// A non-empty, trimmed var or secret.
-fn var(env: &Env, name: &str) -> Option<String> {
+pub(crate) fn var(env: &Env, name: &str) -> Option<String> {
     let v = env.var(name).ok()?.to_string();
     let v = v.trim();
     (!v.is_empty()).then(|| v.to_string())

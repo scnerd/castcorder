@@ -30,7 +30,11 @@
   // See src/relay.rs for every relay setting. Secrets (never here):
   // CF_TURN_KEY_ID and CF_TURN_API_TOKEN for RELAY=cloudflare, TURN_SECRET for
   // RELAY=coturn (`wrangler secret put NAME`).
+  // FORWARD_KEY, on both deployments when one passes connections to the other.
   "vars": {
+    // The rendezvous address every /ws is passed on to, or "" to serve the
+    // mailboxes here (src/lib.rs `forward`).
+    "FORWARD_TO": "",
     // Space-separated stun: URLs every hello carries.
     "STUN_URLS": "stun:stun.cloudflare.com:3478",
     // cloudflare (Realtime TURN), coturn (TURN_URLS + TURN_SECRET) or none.

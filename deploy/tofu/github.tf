@@ -55,6 +55,16 @@ resource "github_actions_environment_secret" "production" {
   }
 }
 
+# The other account's token. Not made here: the bootstrap token sees one account only.
+resource "github_actions_environment_secret" "diecast" {
+  count = nonsensitive(var.diecast_deploy_token != "") ? 1 : 0
+
+  repository  = var.github_repository
+  environment = github_repository_environment.production.environment
+  secret_name = "DIECAST_CLOUDFLARE_API_TOKEN"
+  value       = var.diecast_deploy_token
+}
+
 resource "github_actions_secret" "ci" {
   for_each = toset(["CF_TURN_KEY_ID", "CF_TURN_API_TOKEN"])
 

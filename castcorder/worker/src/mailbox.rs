@@ -294,7 +294,7 @@ impl DurableObject for HostMailbox {
         let query = req.url()?.query().unwrap_or_default().to_string();
         // The Worker routed here on the mailbox it names (this object's host
         // key); `open_url` scopes the connection to it.
-        let ip = crate::client_ip(&req);
+        let ip = crate::client_ip(&req, &self.env);
         let peer = std::net::SocketAddr::new(ip, 0);
         let nonce = nonce()?;
         let pair = WebSocketPair::new()?;

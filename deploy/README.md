@@ -111,6 +111,7 @@ with [SOPS](https://github.com/getsops/sops) to the maintainer's age key
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `cloudflare_bootstrap_token` | account API token: Account API Tokens Edit, Realtime (Calls) Edit, Account Settings Read; this account only |
 | `tofu_state_passphrase`      | 16 or more characters; encrypts the OpenTofu state and plans                                                |
+| `diecast_deploy_token`       | deploy token for the DieCast Media Group account (below); optional                                          |
 
 The tasks hand them to tofu through `sops exec-env`, so they exist only in the
 environment of the processes that need them: never decrypted to disk, never in the
@@ -185,6 +186,26 @@ returns token and key values only when it creates them, so tofu refuses to write
 overwrite a good one. `task deploy:infra:validate` (fmt and validate, no secrets) runs in
 CI's hygiene job. To remove a secret from the Worker, run
 `npx wrangler secret delete NAME` in `castcorder/worker`.
+
+### The deployment at diecastmediagroup.com
+
+The rendezvous' own domain, `castcorder-rendezvous.diecastmediagroup.com`, is a second
+deployment of the same Worker, in the DieCast Media Group account (ADR 0004). The
+`diecast` job of deploy.yml deploys it and attaches the domain; the `deploy` job then
+deploys the `workers.dev` one with `FORWARD_TO`, so it passes its connections on. Without
+the token below the first job skips and the second serves the mailboxes as before.
+
+1. In the DieCast Media Group account, **Manage account** > **Account API tokens** >
+   **Create token**, custom, named `castcorder deploy`: _Account_ > _Workers Scripts_ >
+   _Edit_ and _Account Settings_ > _Read_ on that account; _Zone_ > _Workers Routes_ >
+   _Edit_ and _Zone_ > _Read_ on `diecastmediagroup.com` only.
+2. `task deploy:secrets:edit` and add it as `diecast_deploy_token`.
+3. `task deploy:infra`, commit the two files, and run the Deploy workflow.
+
+The relay's key and its metering stay in the first account, which is billed for them.
+To go back, remove `diecast_deploy_token`, apply, and run Deploy: the `workers.dev`
+address then serves the mailboxes again (hosts using the domain as their rendezvous need
+`--rendezvous` or a build with the old default).
 
 ### The default rendezvous
 
