@@ -218,7 +218,7 @@ try {
 
   // 4. Relay metering against a stand-in for Cloudflare's APIs.
   {
-    const cf = { generate: [], untagged: 0, queries: [], egress: null, failGenerate: false, auth: [] };
+    const cf = { generate: [], untagged: 0, queries: [], egress: null, total: 0, failGenerate: false, auth: [] };
     const fake = createHttpServer((req, res) => {
       let body = '';
       req.on('data', (d) => { body += d; });
@@ -233,7 +233,12 @@ try {
         }
         if (req.url === '/turn/key1/credentials/generate-ice-servers') { cf.untagged++; return json(201, { iceServers: [server] }); }
         if (req.url === '/graphql') {
-          cf.queries.push(JSON.parse(body).variables);
+          const asked = JSON.parse(body).variables;
+          // No host named: every host together.
+          if (!asked.id) {
+            return json(200, { data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [{ sum: { egressBytes: cf.total } }] }] } }, errors: null });
+          }
+          cf.queries.push(asked);
           if (cf.egress === null) return json(200, { data: null, errors: [{ message: 'not authorized' }] });
           return json(200, { data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [{ sum: { egressBytes: cf.egress } }] }] } }, errors: null });
         }
@@ -246,7 +251,7 @@ try {
     const st4 = join(tmpdir(), 'castcorder-worker-metered-' + process.pid);
     rmSync(st4, { recursive: true, force: true });
     const w4 = await startWorker('worker-metered', p4, st4,
-      { STUN_URLS: '', RELAY: 'cloudflare', TURN_TTL: String(TTL), RELAY_BUDGET_BYTES: '1000',
+      { STUN_URLS: '', RELAY: 'cloudflare', TURN_TTL: String(TTL), RELAY_BUDGET_BYTES: '1000', RELAY_TOTAL_BUDGET_BYTES: '9000',
         CF_TURN_API_URL: base + '/turn', CF_GRAPHQL_URL: base + '/graphql' },
       { CF_TURN_KEY_ID: 'key1', CF_TURN_API_TOKEN: 'turn-token', CF_ACCOUNT_ID: 'acct1', CF_ANALYTICS_TOKEN: 'analytics-token' });
     const m = startHost('host-metered', p4);
@@ -273,6 +278,18 @@ try {
     const g3 = await guestHello(p4, M);
     check((g3.relay_error || '').startsWith('relay_quota') && cf.queries.length === asked,
       'the figure is kept for 15 minutes (' + asked + ' queries): ' + g3.relay_error);
+    // Another host, well under its own budget, once all hosts together are at theirs.
+    cf.total = 9000;
+    const minted = cf.generate.length;
+    const o = startHost('host-metered-other', p4);
+    const O = await hostId(o);
+    const g4 = await waitFor(async () => {
+      const g = await guestHello(p4, O);
+      return (g.relay_error || '').startsWith('relay_quota') ? g : null;
+    }, 'the total budget refusal', 30000);
+    check(g4.relay_error.includes('9000 of 9000 bytes') && cf.generate.length === minted,
+      'every host is refused once all together reach the total budget: ' + g4.relay_error);
+    killTree(o.p);
     check(!(w4.out + w4.err).includes('analytics-token') && !(w4.out + w4.err).includes('turn-token'),
       'no log holds the analytics or TURN token');
     killTree(m.p);

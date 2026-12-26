@@ -34,7 +34,10 @@
 //!   GraphQL analytics ([`castcorder_mailbox::cf_usage`]), cached in its
 //!   Durable Object for 15 minutes, and its new credentials are refused once
 //!   it reaches `RELAY_BUDGET_BYTES` (default [`DEFAULT_BUDGET_BYTES`]; `0`
-//!   measures without refusing). Without the secrets, nothing is metered. An
+//!   measures without refusing). Every host's credentials are refused once
+//!   all of them together reach `RELAY_TOTAL_BUDGET_BYTES` (default
+//!   [`DEFAULT_TOTAL_BUDGET_BYTES`], `0` for no limit), so the relay stops
+//!   before Cloudflare starts to charge. Without the secrets, nothing is metered. An
 //!   analytics failure never refuses credentials: the last known figure, or
 //!   none, stands.
 //! - `CF_TURN_API_URL` and `CF_GRAPHQL_URL`: tests only, to point the
@@ -69,6 +72,12 @@ pub const DEFAULT_DAILY_CAP: u32 = 300;
 /// `RELAY_BUDGET_BYTES`: 20 GB, about 40 hours of a four-person call
 /// relayed in full (Opus and VP8 at Castcorder's rates).
 pub const DEFAULT_BUDGET_BYTES: u64 = 20_000_000_000;
+
+/// Every host's relay egress together over 30 days without
+/// `RELAY_TOTAL_BUDGET_BYTES`: 900 GB. Cloudflare charges past 1,000 GB a
+/// month; the rest is margin for analytics that lag and for credentials
+/// already given, which stay good for up to `TURN_TTL`.
+pub const DEFAULT_TOTAL_BUDGET_BYTES: u64 = 900_000_000_000;
 
 /// The Realtime TURN API (Cloudflare docs: Realtime, TURN, Generate
 /// Credentials).
@@ -189,6 +198,8 @@ pub struct Metering {
     url: String,
     /// Egress bytes per 30 days; 0 for no limit (measure only).
     pub budget: u64,
+    /// Egress bytes per 30 days of every host together; 0 for no limit.
+    pub total_budget: u64,
 }
 
 /// The metering, if this deployment relays through Cloudflare and has the
@@ -204,18 +215,26 @@ pub fn metering(env: &Env) -> Option<Metering> {
     let budget = var(env, "RELAY_BUDGET_BYTES")
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_BUDGET_BYTES);
+    let total_budget = var(env, "RELAY_TOTAL_BUDGET_BYTES")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_TOTAL_BUDGET_BYTES);
     Some(Metering {
         account,
         token,
         url: var(env, "CF_GRAPHQL_URL").unwrap_or_else(|| cf_usage::GRAPHQL_URL.into()),
         budget,
+        total_budget,
     })
 }
 
 impl Metering {
-    /// `host`'s relay egress over the last 30 days, from analytics.
-    pub async fn egress(&self, host: &HostId, now_ms: u64) -> Result<u64, String> {
-        let body = cf_usage::query(&self.account, host, now_ms);
+    /// The relay egress of `host`, or of every host together for `None`,
+    /// over the last 30 days, from analytics.
+    pub async fn egress(&self, host: Option<&HostId>, now_ms: u64) -> Result<u64, String> {
+        let body = match host {
+            Some(h) => cf_usage::query(&self.account, h, now_ms),
+            None => cf_usage::total_query(&self.account, now_ms),
+        };
         let answer = post(&self.url, &self.token, body).await?;
         cf_usage::egress_bytes(&answer)
     }

@@ -15,13 +15,13 @@
 //! of relay credentials ([`RelayDay`] under [`RELAY_DAY`]), so the daily cap
 //! (`RELAY_DAILY_CAP`, [`crate::relay`]) survives hibernation and restarts,
 //! and, when relay metering is on, its last known relay egress ([`Usage`]
-//! under [`RELAY_USAGE`]).
+//! under [`RELAY_USAGE`], every host's together under [`RELAY_TOTAL`]).
 
 use std::cell::RefCell;
 
 use castcorder_link::HostId;
 use castcorder_link::wire::{IceServer, ServerMsg, b64, to_json};
-use castcorder_mailbox::cf_usage::Usage;
+use castcorder_mailbox::cf_usage::{Usage, total_refusal};
 use castcorder_mailbox::turn::RelayDay;
 use castcorder_mailbox::{
     ConnId, ConnState, Limits, MAX_FRAME, Mailbox, Millis, Out, Rate, RelayAsk, fill_registered,
@@ -48,6 +48,10 @@ const RELAY_DAY: &str = "relay-day";
 /// The storage key of the host key's [`Usage`]: its 30-day relay egress as
 /// Cloudflare's analytics last reported it.
 const RELAY_USAGE: &str = "relay-usage";
+
+/// The storage key of every host's [`Usage`] together, as this host key's
+/// object last read it.
+const RELAY_TOTAL: &str = "relay-total";
 
 /// The storage key of the host's relay gates (cast-d74): the host sends them
 /// after registering and on every change, and a woken object (its memory lost
@@ -190,37 +194,22 @@ impl HostMailbox {
         Some(turn.mint(&host, now / 1000).await)
     }
 
-    /// Why `host` gets no relay credentials for its relay egress, if
-    /// metering is on and it reached its budget. The figure is refreshed from
-    /// analytics when older than [`castcorder_mailbox::cf_usage::REFRESH_MS`];
-    /// any failure keeps the last known figure (fail open: metering never
-    /// takes the relay away on its own trouble).
+    /// Why `host` gets no relay credentials for relay egress, if metering is
+    /// on: every host together reached the total budget, or this one its own.
     async fn over_budget(&self, host: HostId, now: Millis) -> Option<String> {
         let metering = relay::metering(&self.env)?;
-        let storage = self.state.storage();
-        let mut usage: Usage = storage
-            .get(RELAY_USAGE)
-            .await
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        if !usage.fresh(now) {
-            match metering.egress(&host, now).await {
-                Ok(bytes) => {
-                    usage = Usage {
-                        bytes,
-                        checked_ms: now,
-                    };
-                    if let Err(e) = storage.put(RELAY_USAGE, usage).await {
-                        tracing::error!(error = %e, "relay usage not stored");
-                    }
-                    tracing::info!(host = %host.short(), bytes, budget = metering.budget, "relay usage read");
-                }
-                Err(e) => {
-                    tracing::error!(host = %host.short(), error = %e, "relay usage unreadable; keeping the last figure");
-                }
+        if metering.total_budget > 0 {
+            let total = self.usage(&metering, RELAY_TOTAL, None, now).await;
+            if total.bytes >= metering.total_budget {
+                tracing::warn!(
+                    bytes = total.bytes,
+                    budget = metering.total_budget,
+                    "relay credentials refused: every host's relay budget reached"
+                );
+                return Some(total_refusal(total.bytes, metering.total_budget));
             }
         }
+        let usage = self.usage(&metering, RELAY_USAGE, Some(&host), now).await;
         if metering.budget == 0 {
             return None;
         }
@@ -229,6 +218,43 @@ impl HostMailbox {
             tracing::warn!(host = %host.short(), bytes = usage.bytes, budget = metering.budget, "relay credentials refused: relay budget reached");
         }
         why
+    }
+
+    /// The relay egress of `host` (`None`: every host together), kept under
+    /// `key` and read again from analytics when older than
+    /// [`castcorder_mailbox::cf_usage::REFRESH_MS`]; any failure keeps the
+    /// last known figure (fail open: metering never takes the relay away on
+    /// its own trouble).
+    async fn usage(
+        &self,
+        metering: &relay::Metering,
+        key: &str,
+        host: Option<&HostId>,
+        now: Millis,
+    ) -> Usage {
+        let storage = self.state.storage();
+        let usage: Usage = storage.get(key).await.ok().flatten().unwrap_or_default();
+        if usage.fresh(now) {
+            return usage;
+        }
+        let of = host.map_or_else(|| "all".to_string(), |h| h.short().to_string());
+        match metering.egress(host, now).await {
+            Ok(bytes) => {
+                let usage = Usage {
+                    bytes,
+                    checked_ms: now,
+                };
+                if let Err(e) = storage.put(key, usage).await {
+                    tracing::error!(error = %e, "relay usage not stored");
+                }
+                tracing::info!(host = %of, bytes, "relay usage read");
+                usage
+            }
+            Err(e) => {
+                tracing::error!(host = %of, error = %e, "relay usage unreadable; keeping the last figure");
+                usage
+            }
+        }
     }
 
     async fn closed(&self, ws: &WebSocket) {

@@ -98,7 +98,9 @@ Write (creating the Worker on its first deploy needs account-wide Workers Admin)
 Account Settings Read, for this account only (`deploy_token_permission_groups` in
 [tofu/variables.tf](tofu/variables.tf)). The analytics token holds only Account Analytics
 Read: the Worker uses it to read each host key's relay egress from Cloudflare's GraphQL
-analytics and refuses new relay credentials past `RELAY_BUDGET_BYTES` per 30 days
+analytics and refuses new relay credentials past `RELAY_BUDGET_BYTES` per 30 days, or
+to every host once all of them together pass `RELAY_TOTAL_BUDGET_BYTES` (900 GB,
+below the 1,000 GB a month Cloudflare gives free)
 (cast-lxt.10; `worker/src/relay.rs`). deploy.yml hands it to the Worker as the secret
 `CF_ANALYTICS_TOKEN`, with `CF_ACCOUNT_ID`; without it the deploy warns and nothing is
 metered.
