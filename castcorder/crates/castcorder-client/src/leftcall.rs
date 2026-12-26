@@ -74,9 +74,74 @@ pub fn left_line(left: usize, stays: bool) -> String {
     format!("{} still to send. {then}", recordings(left))
 }
 
+/// What the background sync knows besides how many files are left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncInfo {
+    /// The outbox was listed since Leave, with every track of the call closed.
+    /// Until then "nothing left" means nothing.
+    pub known: bool,
+    /// All that is left still waits for its FLAC copy: nothing to send yet.
+    pub preparing: bool,
+    /// The host refused files; they stay on this device.
+    pub kept: bool,
+}
+
+/// Whether a guest whose page is all that sends their recordings can go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goodbye {
+    /// Not known yet what is left.
+    Checking,
+    /// Files are left, this many recordings among them.
+    Sending(usize),
+    /// Nothing more will be sent, but the host does not have everything.
+    Kept,
+    /// The host has everything.
+    Done,
+}
+
+impl Goodbye {
+    /// `left` counts files, `recordings` the recordings among them.
+    pub fn of(info: SyncInfo, left: usize, recordings: usize) -> Self {
+        if left > 0 {
+            Goodbye::Sending(recordings)
+        } else if !info.known {
+            Goodbye::Checking
+        } else if info.kept {
+            Goodbye::Kept
+        } else {
+            Goodbye::Done
+        }
+    }
+
+    /// The large line on the "You left" page.
+    pub fn headline(self) -> &'static str {
+        match self {
+            Goodbye::Checking => "Please wait, checking your recordings",
+            Goodbye::Sending(0) => "Please wait, finishing up",
+            Goodbye::Sending(1) => "Please wait, sending your recording",
+            Goodbye::Sending(_) => "Please wait, sending your recordings",
+            Goodbye::Kept => "Some of your recordings were not sent",
+            Goodbye::Done => "All done. You can close this page.",
+        }
+    }
+
+    /// For styles and tests.
+    pub fn key(self) -> &'static str {
+        match self {
+            Goodbye::Checking => "checking",
+            Goodbye::Sending(_) => "sending",
+            Goodbye::Kept => "kept",
+            Goodbye::Done => "done",
+        }
+    }
+}
+
 /// Why nothing moves yet, or empty: the call left was mid-take and no file
 /// has started, or the page is still reaching the host.
-pub fn waiting_line(mid_take: bool, moving: bool, state: &str) -> &'static str {
+pub fn waiting_line(mid_take: bool, moving: bool, info: SyncInfo, state: &str) -> &'static str {
+    if info.preparing {
+        return "Getting your recording ready to send...";
+    }
     match (state, moving) {
         ("connected", false) if mid_take => {
             "The take is still recording. Your files are sent once it stops."
@@ -135,10 +200,53 @@ mod tests {
 
     #[test]
     fn the_wait_for_a_take_to_stop_is_explained() {
-        assert!(waiting_line(true, false, "connected").contains("once it stops"));
-        assert_eq!(waiting_line(true, true, "connected"), "");
-        assert_eq!(waiting_line(false, false, "connected"), "");
-        assert_eq!(waiting_line(true, false, ""), "Connecting to the host...");
+        let info = SyncInfo::default();
+        assert!(waiting_line(true, false, info, "connected").contains("once it stops"));
+        assert_eq!(waiting_line(true, true, info, "connected"), "");
+        assert_eq!(waiting_line(false, false, info, "connected"), "");
+        assert_eq!(
+            waiting_line(true, false, info, ""),
+            "Connecting to the host..."
+        );
+        let preparing = SyncInfo {
+            preparing: true,
+            ..info
+        };
+        assert!(waiting_line(false, false, preparing, "").contains("ready to send"));
+    }
+
+    // transfers: T13
+    #[test]
+    fn a_guest_is_told_to_go_only_once_nothing_is_owed() {
+        let unknown = SyncInfo::default();
+        let known = SyncInfo {
+            known: true,
+            ..unknown
+        };
+        let kept = SyncInfo {
+            kept: true,
+            ..known
+        };
+        assert_eq!(Goodbye::of(unknown, 0, 0), Goodbye::Checking);
+        assert_eq!(Goodbye::of(unknown, 2, 1), Goodbye::Sending(1));
+        assert_eq!(Goodbye::of(kept, 2, 1), Goodbye::Sending(1));
+        assert_eq!(Goodbye::of(kept, 0, 0), Goodbye::Kept);
+        assert_eq!(Goodbye::of(known, 0, 0), Goodbye::Done);
+        let all = [
+            Goodbye::Checking,
+            Goodbye::Sending(0),
+            Goodbye::Sending(1),
+            Goodbye::Sending(3),
+            Goodbye::Kept,
+            Goodbye::Done,
+        ];
+        for g in all {
+            assert_eq!(
+                g.headline().contains("You can close"),
+                g == Goodbye::Done,
+                "{g:?}"
+            );
+        }
     }
 
     #[test]

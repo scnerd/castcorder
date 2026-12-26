@@ -30,7 +30,11 @@
   // See src/relay.rs for every relay setting. Secrets (never here):
   // CF_TURN_KEY_ID and CF_TURN_API_TOKEN for RELAY=cloudflare, TURN_SECRET for
   // RELAY=coturn (`wrangler secret put NAME`).
+  // FORWARD_KEY, on both deployments when one passes connections to the other.
   "vars": {
+    // The rendezvous address every /ws is passed on to, or "" to serve the
+    // mailboxes here (src/lib.rs `forward`).
+    "FORWARD_TO": "",
     // Space-separated stun: URLs every hello carries.
     "STUN_URLS": "stun:stun.cloudflare.com:3478",
     // cloudflare (Realtime TURN), coturn (TURN_URLS + TURN_SECRET) or none.
@@ -42,7 +46,10 @@
     // Relay egress one host key may use per 30 days before it is refused new
     // relay credentials (0: measure only). Needs the secrets CF_ACCOUNT_ID and
     // CF_ANALYTICS_TOKEN (deploy.yml); without them nothing is metered.
-    "RELAY_BUDGET_BYTES": "20000000000"
+    "RELAY_BUDGET_BYTES": "20000000000",
+    // The same for every host together: the relay stops for all of them before
+    // Cloudflare charges (past 1,000 GB a month). 0: no limit.
+    "RELAY_TOTAL_BUDGET_BYTES": "900000000000"
   },
   // The free plan ingests a limited number of events a day, and every /ws is
   // a request: keep a tenth of them, and not the per-request invocation line.

@@ -30,12 +30,19 @@
 //! connect (an e2e makes a call live elsewhere first).
 
 use super::*;
+use crate::leftcall::SyncInfo;
 
 thread_local! {
     /// The deliverable items the outbox last listed.
     static LISTED: RefCell<Vec<(OfferKey, Option<String>)>> = const { RefCell::new(Vec::new()) };
     /// Seconds since the outbox was last listed while not connected.
     static IDLE_TICKS: Cell<u32> = const { Cell::new(0) };
+    /// Finished tracks the worker holds back while it makes their FLAC copy.
+    static HELD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Seconds since this background sync started.
+    static AGE: Cell<u32> = const { Cell::new(0) };
+    /// Whether this page keeps the screen awake to send.
+    static AWAKE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The storage worker is ready: a page opened without joining delivers what
@@ -91,13 +98,22 @@ pub(super) fn start(ui: Ui, ctx: Ctx) {
         e.refused.clear();
         e.attempts = 0;
     });
-    LISTED.with(|l| l.borrow_mut().clear());
-    ui.sync.set(String::new());
-    ui.sync_left.set(0);
-    ui.sync_done.set(String::new());
+    forget(ui);
     let tick = every(1000, move || tick(ui, epoch));
     with_engine(|e| e.timers.extend(tick));
     ask_outbox();
+}
+
+/// Nothing listed, nothing said.
+fn forget(ui: Ui) {
+    LISTED.with(|l| l.borrow_mut().clear());
+    HELD.with(|h| h.borrow_mut().clear());
+    AGE.set(0);
+    ui.sync.set(String::new());
+    ui.sync_left.set(0);
+    ui.sync_info.set(SyncInfo::default());
+    ui.sync_done.set(String::new());
+    keep_awake(false);
 }
 
 /// Joining: the sync-only connection, if any, gives way.
@@ -119,10 +135,7 @@ pub(super) fn stop(ui: Ui) {
     if let Some(id) = retry {
         window().clear_timeout_with_handle(id);
     }
-    LISTED.with(|l| l.borrow_mut().clear());
-    ui.sync.set(String::new());
-    ui.sync_left.set(0);
-    ui.sync_done.set(String::new());
+    forget(ui);
 }
 
 /// Ask the worker for every pending item of this host.
@@ -134,9 +147,12 @@ fn ask_outbox() {
     post_worker(&msg, None);
 }
 
-/// The worker listed the outbox (`outbox {offers, rooms, calls}`).
+/// The worker listed the outbox (`outbox {offers, rooms, calls, held, call}`).
 pub(super) fn on_outbox(ui: Ui, msg: &JsValue) {
-    if !with_engine(|e| e.sync_only) {
+    let scope = with_engine(|e| e.sync_only.then(|| e.ctx.host_scope.clone()));
+    // A list still on its way from the call just left names that call's
+    // items without their call: not the whole.
+    if scope.is_none_or(|s| s != string(msg, "call")) {
         return;
     }
     let (rooms, calls) = (
@@ -157,16 +173,35 @@ pub(super) fn on_outbox(ui: Ui, msg: &JsValue) {
         }
     }
     LISTED.with(|l| *l.borrow_mut() = items);
+    HELD.with(|h| {
+        *h.borrow_mut() = Array::from(&get(msg, "held"))
+            .iter()
+            .filter_map(|n| n.as_string())
+            .collect()
+    });
+    // A track the worker has not closed yet is in no list: wait for the one
+    // that follows. Not for ever, should its "stopped" never come.
+    if !closing(ui) || AGE.get() >= CLOSING_SECONDS {
+        ui.sync_info.update(|i| i.known = true);
+    }
     recount(ui);
 }
 
+/// Whether a track of this device is still being closed after Leave.
+fn closing(ui: Ui) -> bool {
+    let open = |s: &String| s.starts_with("recording") || s.starts_with("starting");
+    ui.recording.with_untracked(open) || ui.video_rec.with_untracked(open)
+}
+
+/// How long closing a track may keep the page from saying what is left.
+const CLOSING_SECONDS: u32 = 30;
+
 /// The host confirmed an item (its local copy is deleted): list again.
-pub(super) fn synced(ui: Ui) {
+pub(super) fn synced() {
     if !with_engine(|e| e.sync_only) {
         return;
     }
     with_engine(|e| e.sync_delivered += 1);
-    ui.sync_done.set(String::new());
     ask_outbox();
 }
 
@@ -183,6 +218,12 @@ pub(super) fn refused(ui: Ui, why: &str) {
     disconnect();
     with_engine(|e| e.sync_refused = true);
     ui.sync_left.set(0);
+    ui.sync_info.set(SyncInfo {
+        known: true,
+        kept: true,
+        ..SyncInfo::default()
+    });
+    keep_awake(false);
     ui.sync.set(String::new());
     ui.sync_done.set(format!(
         "The host did not take your recordings ({}). They stay on this device.",
@@ -206,19 +247,34 @@ pub(super) fn recount(ui: Ui) {
         return;
     }
     let listed = LISTED.with(|l| l.borrow().clone());
+    let held = HELD.with(|h| h.borrow().clone());
     let kept = listed.iter().filter(|(k, _)| refused.contains(k)).count();
-    let left = listed.len() - kept;
+    let ready = listed.len() - kept;
+    let left = ready + held.len();
     let recordings = |refused_ones: bool| {
         listed
             .iter()
             .filter(|(k, _)| refused.contains(k) == refused_ones)
             .filter_map(|(_, r)| r.as_deref())
+            .chain(
+                held.iter()
+                    .filter(|_| !refused_ones)
+                    .map(|n| crate::delivery::track_of(n)),
+            )
             .collect::<std::collections::BTreeSet<_>>()
             .len()
     };
     ui.sync_left.set(left);
     ui.sync_recordings.set(recordings(false));
+    ui.sync_info.update(|i| {
+        i.preparing = ready == 0 && left > 0;
+        i.kept = kept > 0;
+    });
+    keep_awake(left > 0 && (ready == 0 || ui.sync.get_untracked() == "connected"));
     if left == 0 {
+        if !ui.sync_info.with_untracked(|i| i.known) {
+            return;
+        }
         if connected {
             info!(
                 delivered,
@@ -239,6 +295,10 @@ pub(super) fn recount(ui: Ui) {
             ui.sync_done
                 .set("All your recordings reached the host.".into());
         }
+        return;
+    }
+    // Held for its FLAC copy: listed in a moment, nothing to send until then.
+    if ready == 0 {
         return;
     }
     if connected || waiting || get(&window(), "__castcorderHoldSync").is_truthy() {
@@ -266,6 +326,7 @@ fn tick(ui: Ui, epoch: u32) {
     if stale(epoch) {
         return;
     }
+    AGE.set(AGE.get().saturating_add(1));
     if with_engine(|e| e.pc.is_some()) {
         send_signal(&Signal::Hb);
         check_connection(ui, epoch);
@@ -280,6 +341,34 @@ fn tick(ui: Ui, epoch: u32) {
     }
 }
 
+/// Keep the screen on while recordings are on their way: a phone or laptop
+/// that sleeps stops this page, the only thing sending them. Not while the
+/// host cannot be reached (that may take days), and not on the host machine
+/// or in the app, which go on without this page.
+fn keep_awake(on: bool) {
+    let on = on && page_must_stay();
+    if AWAKE.replace(on) == on {
+        return;
+    }
+    if on {
+        acquire_wake_lock(join_epoch());
+    } else {
+        release_wake_lock();
+    }
+}
+
+/// Whether this page wants the screen kept on to send recordings.
+pub(super) fn awake() -> bool {
+    AWAKE.get()
+}
+
+/// Whether only this page sends this device's recordings: a guest's plain
+/// browser. The host machine's home goes on sending, and so does the app
+/// from the tray.
+pub(super) fn page_must_stay() -> bool {
+    !home::is_local_page() && super::contact_offer::bridge().is_none()
+}
+
 /// How often an idle background sync lists the outbox again.
 const RELIST_SECONDS: u32 = 10;
 
@@ -290,17 +379,18 @@ const RELIST_SECONDS: u32 = 10;
 /// home goes on sending) nor the app's call window (closing it hides it;
 /// it goes on sending from the tray).
 pub(super) fn warn_before_unload(ui: Ui) {
-    if home::is_local_page() || super::contact_offer::bridge().is_some() {
+    if !page_must_stay() {
         return;
     }
     let cb = Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(
         move |ev: web_sys::BeforeUnloadEvent| {
             let left = ui.sync_left.get_untracked();
-            if ui.joined.get_untracked() && ui.take.with_untracked(|t| t.starts_with("recording")) {
+            let joined = ui.joined.get_untracked();
+            if joined && ui.take.with_untracked(|t| t.starts_with("recording")) {
                 info!("page closing while a take records; asked first");
                 ev.prevent_default();
                 ev.set_return_value(TAKE_WARNING);
-            } else if left > 0 {
+            } else if left > 0 || (joined && unsent_in_call(ui)) || (!joined && unsure(ui)) {
                 info!(
                     left,
                     "page closing with recordings still to send; asked first"
@@ -312,6 +402,22 @@ pub(super) fn warn_before_unload(ui: Ui) {
     );
     let _ = window().add_event_listener_with_callback("beforeunload", cb.as_ref().unchecked_ref());
     cb.forget();
+}
+
+/// In a call, no take recording: whether a recording of this device is not
+/// with the host yet (what the call's banner says).
+fn unsent_in_call(ui: Ui) -> bool {
+    let rows = untrack(|| super::recordings::my_rows(ui));
+    crate::syncbanner::mine(&rows, None).is_some()
+        || rows
+            .iter()
+            .any(|(_, d)| *d == crate::delivery::Delivery::Recording)
+}
+
+/// After a call in which this device recorded: whether what is left of it is
+/// not known yet.
+fn unsure(ui: Ui) -> bool {
+    left::recorded_any() && !ui.sync_info.with_untracked(|i| i.known)
 }
 
 /// The same while a take records: closing ends this device's track.

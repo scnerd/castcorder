@@ -258,7 +258,7 @@ fn the_call_window_bridge_makes_and_uses_contact_codes() {
     assert!(b.add_contact("x").is_err(), "stopped");
     a.start().unwrap();
     b.start().unwrap();
-    assert_eq!(a.project_origin(), None, "no rendezvous");
+    assert!(a.project_origins().is_empty(), "no rendezvous");
     let code = a.contact_code_for("someone").unwrap();
     assert!(code.starts_with("https://"), "{code}");
     assert!(b.add_contact("not a code").is_err());

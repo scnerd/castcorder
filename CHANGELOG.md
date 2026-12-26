@@ -23,6 +23,9 @@ moves them under the new version (docs/release.md).
 
 - After a call, the host's "You left" page has "Open recordings folder".
 
+- A guest who joined by link sees one large message after leaving: "Please wait, sending your
+  recording", then a green "All done. You can close this page." The screen stays awake until then.
+
 - The name you type to join your own first call is kept as your name; the home page no longer asks
   for it again.
 
@@ -193,6 +196,12 @@ moves them under the new version (docs/release.md).
 
 - A producer let in as a trusted person, or made a producer on another of their devices, can continue
   a past call; the host used to refuse them.
+
+- After leaving, a guest's page could say that all recordings reached the host while the last one
+  was still being prepared. It now waits for it.
+
+- Closing a guest's page always asks first while a recording is not with the host yet: also in the
+  call once a take stopped, and right after leaving.
 
 - Transcription on a Windows PC with no graphics card is many times faster: the installers built
   the speech engine without optimization.

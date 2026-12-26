@@ -273,7 +273,9 @@ missing until it offers it or the host stops waiting. The take's `aligned` folde
   `castcorder-client/src/delivery.rs::a_track_goes_recording_waiting_uploading_delivered`,
   `castcorder-client/src/syncbanner.rs::my_files_owed_count_waiting_and_uploading_only`,
   `castcorder-client/src/syncbanner.rs::a_producer_sees_everyone_elses_files_still_owed_across_takes`,
-  `castcorder-client/browser-test/lib/syncbanner.mjs`
+  `castcorder-client/browser-test/lib/syncbanner.mjs`,
+  `castcorder-client/src/leftcall.rs::a_guest_is_told_to_go_only_once_nothing_is_owed`,
+  `castcorder-client/browser-test/lib/goodbye.mjs`
 
 ### T14. Stopping what delivers asks first, and updates wait
 
@@ -284,7 +286,8 @@ update installs only once the app has been quiet, including no transfers either 
 - Source: David, 2026-12-16; #273.
 - Checked by: `castcorder-app/src/autoupdate.rs::only_a_quiet_app_in_the_tray_updates_by_itself`,
   `castcorder-app/src/quitting.rs::quitting_with_uploads_pending_asks_first`,
-  `castcorder-app/src/quitting.rs::a_quiet_app_quits_without_asking`
+  `castcorder-app/src/quitting.rs::a_quiet_app_quits_without_asking`,
+  `castcorder-client/browser-test/lib/goodbye.mjs`
 - Gaps: the update's quiet check does not see the host machine's own page outbox. (The
   service's delivery under way holds an update, and Quit names what the disk outbox owes:
   cast-5vyz.)

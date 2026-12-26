@@ -349,6 +349,7 @@ tasks:
         TF_VAR_state_passphrase="$tofu_state_passphrase"
         TF_VAR_cf_turn_key_id="${cf_turn_key_id:-}"
         TF_VAR_cf_turn_api_token="${cf_turn_api_token:-}"
+        TF_VAR_diecast_deploy_token="${diecast_deploy_token:-}"
         CLOUDFLARE_API_TOKEN="$cloudflare_bootstrap_token"
         GITHUB_TOKEN="$(gh auth token)"
         tofu -chdir=deploy/tofu {{.CLI_ARGS}}

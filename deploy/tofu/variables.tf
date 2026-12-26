@@ -56,3 +56,10 @@ variable "cf_turn_api_token" {
   sensitive   = true
   default     = ""
 }
+
+variable "diecast_deploy_token" {
+  description = "Deploy token for the DieCast Media Group account, which holds the diecastmediagroup.com zone (diecast_deploy_token in deploy/secrets.sops.yaml; made by hand, deploy/README.md). Empty: not deployed there."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
