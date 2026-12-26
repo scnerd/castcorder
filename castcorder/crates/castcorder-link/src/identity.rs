@@ -66,7 +66,7 @@ pub struct DeviceProof {
     pub sig: String,
     /// Another device this key speaks for (cast-5udb.2): the install's key
     /// delivering what its app's call window recorded. Only a sync-only
-    /// connection honours it.
+    /// connection and a status query honour it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<Delegation>,
 }
@@ -74,8 +74,8 @@ pub struct DeviceProof {
 const DELEGATION: &[u8] = b"castcorder-link device delegation v1\0";
 
 /// A device's statement, signed once with its key, that another key
-/// (`delegate`, the install's) may deliver its recordings as that device
-/// (docs/transfers.md, slice SVC-KEY): an app's call window records under a
+/// (`delegate`, the install's) may deliver its recordings, and ask how its
+/// rooms are, as that device (docs/transfers.md, slice SVC-KEY): an app's call window records under a
 /// WebCrypto key the app process cannot use, so it vouches for the install's
 /// key instead. It names no host and does not expire: it lets the delegate
 /// do only what the device itself may (a host that kicked the device refuses

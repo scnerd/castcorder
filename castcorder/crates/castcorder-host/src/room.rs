@@ -982,6 +982,23 @@ impl Room {
         owner: bool,
         person: Option<&[u8; 32]>,
     ) -> Option<Membership> {
+        let person = person.map(castcorder_link::person::person_id);
+        self.membership_of(device, alias, owner, person.as_deref())
+    }
+
+    /// The person `device` named (verified) when it last joined this room.
+    pub fn person_of_device(&self, device: &str) -> Option<&str> {
+        self.saved.devices.get(device)?.person.as_deref()
+    }
+
+    /// [`membership_as`](Self::membership_as), the person by id.
+    pub fn membership_of(
+        &self,
+        device: &str,
+        alias: Option<&str>,
+        owner: bool,
+        person: Option<&str>,
+    ) -> Option<Membership> {
         if owner {
             return Some(Membership {
                 removed: false,
@@ -993,23 +1010,20 @@ impl Room {
         let rec = self
             .record_for(device, alias)
             .or_else(|| self.saved.devices.get(device));
-        let by_person = self.person_trusted(person).then(|| {
-            let id = castcorder_link::person::person_id(person.expect("trusted, so present"));
-            self.saved.producer_persons.contains(&id)
-        });
-        match (rec, by_person) {
-            (None, None) => None,
-            (rec, by_person) => {
-                let trusted = rec.is_some_and(|d| d.trusted) || by_person.is_some();
-                let producer =
-                    rec.is_some_and(|d| d.producer && trusted) || by_person == Some(true);
-                Some(Membership {
-                    removed,
-                    trusted: trusted && !removed,
-                    producer: producer && !removed,
-                })
-            }
+        let by_person = person.is_some_and(|p| self.saved.persons.contains(p));
+        if rec.is_none() && !by_person {
+            return None;
         }
+        let trusted = rec.is_some_and(|d| d.trusted) || by_person;
+        // As [`conn_role`](Self::conn_role) judges it once joined: a producer
+        // is a person, not one device.
+        let person_producer = person.is_some_and(|p| self.person_producer(p));
+        let producer = trusted && (rec.is_some_and(|d| d.producer) || person_producer);
+        Some(Membership {
+            removed,
+            trusted: trusted && !removed,
+            producer: producer && !removed,
+        })
     }
 
     /// The transport accepted an admitted offer as `conn`: bind its device.

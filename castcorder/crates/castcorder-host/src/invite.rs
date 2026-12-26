@@ -70,6 +70,10 @@ pub struct Outgoing {
     pub person: String,
     /// The room's name.
     pub room: String,
+    /// The host it is on (its id), for a room this install joined elsewhere;
+    /// `None`: a room of this host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
     /// At least one of their installs has it.
     pub delivered: bool,
     /// When it was made (ms since the Unix epoch).
@@ -98,6 +102,13 @@ pub struct Due {
     pub device: String,
     /// What to send.
     pub invite: RoomInvite,
+}
+
+/// The host a call link leads to.
+fn host_of(link: &str) -> Option<String> {
+    castcorder_link::CallLink::parse(link)
+        .ok()
+        .map(|l| l.host.encode())
 }
 
 /// This install's invites, both ways.
@@ -157,8 +168,11 @@ impl Invites {
     /// Invite `person` with `invite`, replacing their invite to that room.
     pub fn send(&mut self, person: &str, invite: RoomInvite, now_ms: u64) {
         self.expire(now_ms);
-        self.outgoing
-            .retain(|o| !(o.person == person && o.invite.room == invite.room));
+        // Rooms of two hosts may share a name.
+        let host = host_of(&invite.link);
+        self.outgoing.retain(|o| {
+            !(o.person == person && o.invite.room == invite.room && host_of(&o.invite.link) == host)
+        });
         self.outgoing.push(Out {
             person: person.to_string(),
             invite,
@@ -233,14 +247,15 @@ impl Invites {
             .collect()
     }
 
-    /// The invites sent at `now_ms`, oldest first.
-    pub fn outgoing(&self, now_ms: u64) -> Vec<Outgoing> {
+    /// The invites sent at `now_ms`, oldest first; `own` is this host's id.
+    pub fn outgoing(&self, now_ms: u64, own: &str) -> Vec<Outgoing> {
         self.outgoing
             .iter()
             .filter(|o| now_ms.saturating_sub(o.at_ms) < TTL_MS)
             .map(|o| Outgoing {
                 person: o.person.clone(),
                 room: o.invite.room.clone(),
+                host: host_of(&o.invite.link).filter(|h| h != own),
                 delivered: !o.delivered.is_empty(),
                 at_ms: o.at_ms,
             })
@@ -405,7 +420,7 @@ mod tests {
         let mut i = Invites::default();
         i.send("bob", inv("show"), 0);
         assert!(i.due(1, |_| vec![]).is_empty(), "nobody online: it waits");
-        assert!(!i.outgoing(1)[0].delivered);
+        assert!(!i.outgoing(1, "")[0].delivered);
         let due = i.due(2, |p| {
             if p == "bob" {
                 vec!["laptop".into()]
@@ -417,7 +432,7 @@ mod tests {
         assert_eq!(due[0].device, "laptop");
         assert!(i.due(3, |_| vec!["laptop".into()]).is_empty(), "being sent");
         i.sent(&due[0], true, 4);
-        assert!(i.outgoing(4)[0].delivered);
+        assert!(i.outgoing(4, "")[0].delivered);
         assert!(
             i.due(5, |_| vec!["laptop".into()]).is_empty(),
             "delivered once"
@@ -462,7 +477,7 @@ mod tests {
             RETRY_MS,
             "never waits longer than RETRY_MS"
         );
-        assert!(i.outgoing(TTL_MS).is_empty(), "stale");
+        assert!(i.outgoing(TTL_MS, "").is_empty(), "stale");
         assert!(i.due(TTL_MS, |_| vec!["desk".into()]).is_empty());
     }
 
@@ -472,7 +487,7 @@ mod tests {
         i.send("bob", inv("show"), 0);
         i.send("bob", inv("show"), 5);
         i.send("bob", inv("other"), 6);
-        assert_eq!(i.outgoing(7).len(), 2);
+        assert_eq!(i.outgoing(7, "").len(), 2);
         let a = i.receive("ann", "Ann", inv("show"), 10);
         let b = i.receive("ann", "Ann", inv("show"), 20);
         assert_eq!(a, b, "the same invite again keeps its id");
@@ -488,6 +503,6 @@ mod tests {
         i.receive("ann", "Ann", inv("show"), 40);
         i.forget("ann");
         i.forget("bob");
-        assert!(i.incoming(41).is_empty() && i.outgoing(41).is_empty());
+        assert!(i.incoming(41).is_empty() && i.outgoing(41, "").is_empty());
     }
 }

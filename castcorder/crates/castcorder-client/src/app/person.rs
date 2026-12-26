@@ -513,6 +513,9 @@ impl SharedView {
 struct SentItem {
     person: String,
     room: String,
+    /// The host it is on, for a room joined elsewhere.
+    #[serde(default)]
+    host: Option<String>,
     #[serde(default)]
     delivered: bool,
 }
@@ -1017,7 +1020,7 @@ pub(super) fn ContactsCard(
                                                     return view! { <li class="small muted">"No rooms yet: make one under Rooms."</li> }.into_any();
                                                 }
                                                 all.into_iter().map(|(room, shown)| {
-                                                    let state = match sent.iter().find(|s| s.person == person && s.room == room) {
+                                                    let state = match sent.iter().find(|s| s.person == person && s.room == room && s.host.is_none()) {
                                                         Some(s) if s.delivered => "Invited",
                                                         Some(_) => "Gets it when back online",
                                                         None => "",
@@ -1552,7 +1555,10 @@ pub(super) fn InviteContacts(
         list.sort_by_key(|c| (c.online.is_empty(), c.label().to_lowercase()));
         list.into_iter()
             .map(|c| {
-                let sent = v.invited.iter().find(|s| s.person == c.id && s.room == r);
+                let sent = v
+                    .invited
+                    .iter()
+                    .find(|s| s.person == c.id && s.room == r && s.host.is_none());
                 let state = match sent {
                     Some(s) if s.delivered => "Invited",
                     Some(_) => "Gets it when online",

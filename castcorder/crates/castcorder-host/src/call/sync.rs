@@ -74,6 +74,33 @@ pub(super) fn poll_syncers(
     failed
 }
 
+/// The device a verified offer's `signer` speaks for, by the delegation its
+/// proof carries (`None`: it carries none, so it speaks for itself).
+pub(super) fn speaks_for(
+    signer: &str,
+    proof: Option<&DeviceProof>,
+) -> Result<Option<String>, String> {
+    let Some((p, d)) = proof.and_then(|p| p.delegation.as_ref().map(|d| (p, d))) else {
+        return Ok(None);
+    };
+    match castcorder_link::identity::verify_delegation(d, &p.key) {
+        Ok(principal) => {
+            crate::room::decision(
+                signer,
+                "guest",
+                "speak for device",
+                true,
+                "delegation signed by that device for this key",
+            );
+            Ok(Some(principal))
+        }
+        Err(e) => {
+            crate::room::decision(signer, "guest", "speak for device", false, e.reason());
+            Err(format!("bad_device: {}", e.reason()))
+        }
+    }
+}
+
 fn refuse(kind: ErrorKind, message: String) -> Response {
     Response::Error { kind, message }
 }
@@ -104,24 +131,11 @@ impl<C: Clock + Clone> Call<C> {
         // An install's key delivering what its call window recorded
         // (cast-5udb.2): with the window's delegation it is that device, for
         // admission, each call's device list and the manifest alike.
-        let (device, alias) = match proof.and_then(|p| p.delegation.as_ref().map(|d| (p, d))) {
-            Some((p, d)) => match castcorder_link::identity::verify_delegation(d, &p.key) {
-                Ok(principal) => {
-                    crate::room::decision(
-                        &signer,
-                        "guest",
-                        "speak for device",
-                        true,
-                        "delegation signed by that device for this key",
-                    );
-                    info!(signer = %signer, device = %principal, "sync-only: the install's key speaks for its call window's device");
-                    (principal, None)
-                }
-                Err(e) => {
-                    crate::room::decision(&signer, "guest", "speak for device", false, e.reason());
-                    return Err(format!("bad_device: {}", e.reason()));
-                }
-            },
+        let (device, alias) = match speaks_for(&signer, proof)? {
+            Some(principal) => {
+                info!(signer = %signer, device = %principal, "sync-only: the install's key speaks for its call window's device");
+                (principal, None)
+            }
             None => (signer, proof.and_then(|p| p.alias.as_deref())),
         };
         self.judge(&room, |r| r.admit_sync(&device, alias, seat))

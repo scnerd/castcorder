@@ -519,6 +519,7 @@ kbd { font: inherit; font-size: 11px; color: var(--muted); border: 1px solid var
   border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); }
 .menu-item { text-align: left; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent;
   color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+a.menu-item { text-decoration: none; }
 .menu-item:hover { background: var(--surface2); }
 .menu-item.regen-room-link { color: var(--warn); }
 .room-people { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }

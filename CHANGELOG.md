@@ -10,6 +10,11 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Rooms you joined on other people's computers now look like your own rooms on the home page: a Join
+  button, Copy link, and whether the room is live and who is in it. If you are a producer there, the
+  ... menu also starts a fresh call or invites your contacts, and past calls can be continued. The
+  room's host needs this version too for all of it to show.
+
 - Settings has an App section with "Start at login" and "Report a bug", which were in the tray menu.
   The tray's Start at login and the one in Settings always show the same state.
 
@@ -188,6 +193,9 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- A producer let in as a trusted person, or made a producer on another of their devices, can continue
+  a past call; the host used to refuse them.
 
 - After leaving, a guest's page could say that all recordings reached the host while the last one
   was still being prepared. It now waits for it.
