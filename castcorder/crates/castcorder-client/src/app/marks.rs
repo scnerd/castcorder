@@ -165,7 +165,7 @@ pub(super) fn MarkList(ui: Ui) -> impl IntoView {
     view! {
         <Show when=move || ui.marks.with(|m| m.values().any(|v| !v.is_empty()))>
             <h3 class="marks-head">"Marks"</h3>
-            <p class="small muted">"In each take's aligned folder, as labels for Audacity and markers for Audition."</p>
+            <p class="small muted">"Saved in each take's aligned folder for Audacity and Audition."</p>
             <ul id="marks" class="list small">
                 <For each=rows key=|(t, m)| (*t, m.id, m.name.clone()) let((take, m))>
                     {

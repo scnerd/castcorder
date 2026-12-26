@@ -205,7 +205,6 @@ pub(super) fn NativeMic(
         <Show when=move || state.get().available>
             <div class="native">
             <h2>"Or use the microphone on this machine"</h2>
-            <span class="small muted">"The host records it directly, at full quality."</span>
             <div class="native-row">
                 <label class="sr-only" for="native-device">"Microphone on this machine"</label>
                 <select id="native-device" disabled=move || busy.get()
@@ -222,13 +221,13 @@ pub(super) fn NativeMic(
                 // Call-only, as in the dock: the track keeps recording.
                 <button id="native-mute" class="btn"
                     aria-pressed=move || if state.get().muted { "true" } else { "false" }
-                    title="Mute in the call only: the host keeps recording this microphone"
+                    title="Mutes you in the call; your track keeps recording"
                     disabled=move || !joined() || busy.get() on:click=move |_| mute(!state.get_untracked().muted)>
                     {move || if state.get().muted { "Unmute" } else { "Mute" }}</button>
             </div>
             <Show when=move || !backup_choices(&state.get()).is_empty()>
                 <fieldset id="native-backups" class="native-backups">
-                    <legend class="small">"Backup microphones (recorded only, each a track of its own)"</legend>
+                    <legend class="small">"Backup microphones (recorded as separate tracks)"</legend>
                     <For each=move || backup_choices(&state.get()) key=|d| d.clone() let:d>
                         {
                             let name = StoredValue::new(d.clone());

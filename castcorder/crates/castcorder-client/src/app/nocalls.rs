@@ -34,14 +34,14 @@ pub(super) fn NoCalls(ui: Ui) -> impl IntoView {
         }
     };
     let after = if home::is_local_page() {
-        "Castcorder keeps running here, and the recordings are saved here as always."
+        "Recordings are still saved on this computer."
     } else {
-        "Your browser records you. Keep it open after the call until it says everything is sent."
+        "Keep the browser open after the call until it says everything is sent."
     };
     view! {
         <div class="notice" role="note" id="no-calls">
             <span class="info" aria-hidden="true">"i"</span>
-            <span><b>"On this system, calls open in your browser, not in this window."</b>" "{after}</span>
+            <span><b>"On this system, calls open in your browser."</b>" "{after}</span>
         </div>
         <a class="btn primary big" id="open-in-browser" target="_blank" rel="noopener" href=href>"Open the call in your browser"</a>
     }

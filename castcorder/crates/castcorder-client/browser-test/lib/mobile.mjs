@@ -21,8 +21,8 @@ import { chips } from './trackchips.mjs';
 //   was missed.
 // WebKit itself is not run (its Linux build has no fake microphone); the
 // iPhone check is the page's own reading of an iPhone's user agent.
-const ON_PHONE = 'On a phone, keep this page open and on screen';
-const ON_IPHONE = 'On an iPhone or iPad, keep this page open and on screen';
+const ON_PHONE = 'locking the phone or a phone call can pause your microphone';
+const ON_IPHONE = 'a phone call or Siri pauses your microphone';
 
 async function lobbyFits(page, n, expect) {
   const notice = await page.locator('#phone-notice').isVisible() ? await text(page, '#phone-notice') : '';

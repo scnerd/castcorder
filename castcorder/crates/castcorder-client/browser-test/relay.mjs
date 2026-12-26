@@ -353,7 +353,7 @@ try {
   await waitFor(async () => P.isChecked('#record-video'), 'the producer turned video recording on', 10000);
   await waitFor(async () => await P.isVisible('#video-relay-warning'), 'the producer is warned about relayed video', 10000);
   const warn = await text(P, '#video-relay-warning');
-  check(warn.includes('G') && warn.includes('relay server') && await P.isVisible('#record-video-relay-note'),
+  check(warn.includes('G') && warn.includes('direct connection') && await P.isVisible('#record-video-relay-note'),
     'the producer is warned beside Record video, naming the relayed guest: ' + warn);
   const started3 = await post2('/take/start');
   check(started3[0] === 200, 'a take with video started: ' + started3.join(' '));
@@ -371,7 +371,7 @@ try {
     throw e;
   });
   const noteG = await text(G, '#video-relay-note');
-  check(noteG.includes('relay server') && noteG.includes('audio uploads as usual'), 'G is told its video waits for a direct connection while its audio uploads as usual');
+  check(noteG.includes('direct connection') && noteG.includes('Audio uploads as usual'), 'G is told its video waits for a direct connection while its audio uploads as usual');
   const TAKE_V = join(callDir(LIB2, 'relay-video'), 'take01');
   const audioSynced = await waitFor(() => existsSync(TAKE_V) && readdirSync(TAKE_V).some((f) => /^take01_G.*\.wav$/.test(f)),
     'the take\'s audio synced', 60000).then(() => true, () => false);

@@ -132,6 +132,9 @@ moves them under the new version (docs/release.md).
 
 ### Changed
 
+- Help text is shorter everywhere: Settings, rooms, contacts, the lobby and the call. Details that
+  only some people need are behind a "?" beside the control, shown on hover, focus or tap.
+
 - The home page lists the room in use first, then the one recorded last, not in the order of their
   names. Join stays at the top of a room's card while recordings are still to arrive.
 

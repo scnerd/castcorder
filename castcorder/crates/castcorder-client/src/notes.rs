@@ -44,9 +44,9 @@ pub fn source_changed(notes: &mut Vec<String>, by: &str, kind: &str, what: &str)
 /// come and go in the call, and nothing else says why. Only the latest is
 /// said.
 pub fn producer_changed(notes: &mut Vec<String>, producer: bool) {
-    const NOW: &str = "You are now a producer: you can start and stop takes for everyone, \
-        and People has the room's settings.";
-    const NOT: &str = "You are no longer a producer: someone else starts and stops the takes.";
+    const NOW: &str = "You are now a producer. You can start and stop takes; \
+        room settings are under People.";
+    const NOT: &str = "You are no longer a producer.";
     notes.retain(|n| n != NOW && n != NOT);
     notes.push(if producer { NOW } else { NOT }.to_string());
 }
@@ -54,9 +54,8 @@ pub fn producer_changed(notes: &mut Vec<String>, producer: bool) {
 /// What a guest whose connection needs a relay is told when the host's relay
 /// budget is spent (cast-gln): once, however often it reconnects.
 pub fn relay_budget_spent(notes: &mut Vec<String>) {
-    const NOTE: &str = "This call's host has used up its relay allowance for now, so your \
-        connection cannot go through a relay. If you cannot connect, try another network, \
-        such as a home connection instead of a work or public one.";
+    const NOTE: &str = "This host has used up its relay allowance for now. \
+        If you can't connect, try another network, such as home instead of work.";
     if !notes.iter().any(|n| n == NOTE) {
         notes.push(NOTE.to_string());
     }

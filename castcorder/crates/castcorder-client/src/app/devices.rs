@@ -1391,7 +1391,7 @@ pub(super) fn LobbyAllowNames(ui: Ui) -> impl IntoView {
     view! {
         <div class="row" style:visibility=move || if d.unnamed.get() { "visible" } else { "hidden" }>
             <button id="devices-allow" class="btn outline" on:click=move |_| spawn_local(allow(ui))>"Show device names"</button>
-            <span class="small muted">"The browser names your devices once you allow them."</span>
+            <span class="small muted">"Your browser asks for permission first."</span>
         </div>
     }
 }
@@ -1444,7 +1444,7 @@ pub(super) fn DevicesDialog(ui: Ui) -> impl IntoView {
                     <label for="dev-cam">"Camera"</label>
                     {picker(ui, Kind::Camera, "dev-cam")}
                 </div>
-                <Show when=sink_supported fallback=|| view! { <span class="small muted">"This browser plays the call on its default speakers."</span> }>
+                <Show when=sink_supported fallback=|| view! { <span class="small muted">"This browser can't switch speakers."</span> }>
                     <div class="field">
                         <label for="dev-out">"Speakers"</label>
                         {picker(ui, Kind::Speakers, "dev-out")}
@@ -1456,7 +1456,7 @@ pub(super) fn DevicesDialog(ui: Ui) -> impl IntoView {
                 <ul id="dev-recorded" class="list">
                     <li class="dev-row" class:rec=move || ui.take_started_us.get().is_some() data-source="mic" data-state="main">
                         <span class="dev-name">{move || { let l = d.live_mic.get(); if l.is_empty() { "Microphone".to_string() } else { l } }}</span>
-                        <span class="small muted">"Main track (your live microphone)"</span>
+                        <span class="small muted">"Main track"</span>
                         {meter(ui, "mic".to_string())}
                     </li>
                     <For each=move || d.backups.get() key=|r| (r.source.clone(), r.state.clone()) let:r>
@@ -1493,7 +1493,7 @@ pub(super) fn DevicesDialog(ui: Ui) -> impl IntoView {
                     </select>
                     <button id="dev-backup-add" class="btn" disabled=move || candidates().is_empty() on:click=add>"Add backup microphone"</button>
                 </div>
-                <span class="small muted">"A backup microphone records its own track beside your main one; the others never hear it."</span>
+                <span class="small muted">"Backups are recorded as separate tracks. The others never hear them."</span>
             </div>
             <span id="dev-status" class="small muted" role="status">{move || d.status.get()}</span>
             <Show when=home::is_local_page>

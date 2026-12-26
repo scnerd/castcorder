@@ -9,7 +9,8 @@
 use super::*;
 
 /// What the Relay badge (tiles, People) means (cast-9ok).
-pub(super) const RELAY_TITLE: &str = "Connected to the host through a relay server: it works, but may add delay. Video recordings wait to upload until the connection is direct; audio uploads as usual.";
+pub(super) const RELAY_TITLE: &str =
+    "Connected through a relay server. May add delay; video uploads wait for a direct connection.";
 
 /// Up to two initials of a display name, for avatars.
 pub(super) fn initials(name: &str) -> String {
@@ -343,14 +344,14 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
                                 prop:checked=open on:change=move |ev| act(RoomAction::SetOpen(event_target_checked(&ev)))/>
                             <span class="settings-key">"Always open"</span>
                         </label>
-                        <span class="small muted">"Guests can come in before a producer is here. Off: they wait until one joins."</span>
+                        <span class="small muted">"Guests can join before a producer does."</span>
                     </Show>
                     <label class="settings-line start">
                         <input id="record-video" type="checkbox" role="switch" class="switch"
                             prop:checked=record_video on:change=move |ev| act(RoomAction::SetRecordVideo(event_target_checked(&ev)))/>
                         <span class="settings-key">"Record video"</span>
                     </label>
-                    <span class="small muted">"Everyone's camera is recorded on their machine, beside their audio. A change applies from the next take."</span>
+                    <span class="small muted">"Each camera is recorded on its own device, from the next take."</span>
                     <span class="small warn-text" id="record-video-relay-note"
                         hidden=move || video_warning().is_none()>{move || video_warning().unwrap_or_default()}</span>
                     <label class="settings-key" for="new-password">"Password"</label>
@@ -368,7 +369,7 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
                     <div class="row">
                         <button id="regen-link" class="btn outline" on:click=move |_| act(RoomAction::RegenerateLink)>"New call link"</button>
                     </div>
-                    <span class="small muted">"Links you gave out before stop working. People in the call stay."</span>
+                    <span class="small muted">"Old links stop working. People in the call stay."</span>
                     <ul id="profile-warnings" class="list">
                         <For each=move || ui.profile_warnings.get() key=|w| w.clone() let:w>
                             <li class="warn-text">{w}</li>
@@ -380,9 +381,8 @@ pub(super) fn Producer(ui: Ui) -> impl IntoView {
                 <summary><span>"Calls in this room"</span>
                     <span class="small muted">{move || ui.calls.get().into_iter().find(|c| c.current).map(|c| format!("{}, {} take{}", home::when(c.started_ms), c.takes, if c.takes == 1 { "" } else { "s" })).unwrap_or_default()}</span></summary>
                 <div class="fold-body">
-                    <span class="small muted">"A call is one folder; rejoining continues it."</span>
                     <div class="row">
-                        <button id="new-call" class="btn" title="Everyone moves into a new call: a new folder, takes from 1"
+                        <button id="new-call" class="btn" title="Moves everyone to a new call with its own recordings folder"
                             on:click=move |_| act(RoomAction::NewCall)>"Start new call"</button>
                     </div>
                     <ul id="calls" class="list">
@@ -575,7 +575,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
                             <span class="small warn-text" id="lobby-old-link" role="status">"This call link no longer works. Ask the host for a new one."</span>
                         </Show>
                         <Show when=move || elsewhere.get() && ui.connection.with(|c| c == "idle" || c == "left")>
-                            <span class="small warn-text" id="lobby-other-tab" role="status">"You are in this call already, in another tab or window. Joining here too adds you a second time."</span>
+                            <span class="small warn-text" id="lobby-other-tab" role="status">"You are already in this call in another tab or window. Joining here adds you twice."</span>
                         </Show>
                         // Someone late, or back after a reload or a crash: every
                         // second in the lobby is missing from their recording.
@@ -586,7 +586,7 @@ fn Lobby(ui: Ui) -> impl IntoView {
                             <span class="small" id="lobby-fresh" role="status">"Joining starts a fresh call."</span>
                         </Show>
                         <Show when=move || link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
-                            <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. You can join now: you get in by yourself once they are."</span>
+                            <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. Join now and you'll get in when they are."</span>
                         </Show>
                     </div>
                     {(!calls).then(|| view! { <nocalls::NoCalls ui=ui/> })}
@@ -605,8 +605,8 @@ fn Lobby(ui: Ui) -> impl IntoView {
                     <div class="notice" role="note" hidden=!calls>
                         <span class="info" aria-hidden="true">"i"</span>
                         // One notice, not two: Join stays on a phone's screen.
-                        <span><b>"Wear headphones, or everyone else ends up in your recording too."</b>
-                            " This call is recorded. This device records your microphone, and your camera if it is on, at full quality and sends the files to the host after each take. Producers can see and switch which microphone and camera you use."</span>
+                        <span><b>"Wear headphones to keep other voices out of your recording."</b>
+                            " This device records your microphone, and your camera if it is on, and sends the files to the host. Producers can switch your microphone and camera."</span>
                     </div>
                     {(!phone_notice.is_empty()).then(|| view! {
                         <div class="notice warn" role="note" id="phone-notice">
@@ -1039,7 +1039,7 @@ fn Call(ui: Ui) -> impl IntoView {
                             on:click=move |_| ui.panel.set(Panel::People)>{text}</button>
                     })}
                     <button id="video-waiting-chip" class="chip warn" hidden=move || producer() || !video_waiting()
-                        title="Your video uploads once your connection is direct; audio uploads as usual"
+                        title="Audio uploads as usual"
                         on:click=move |_| ui.panel.set(Panel::Recordings)>
                         "Your video is waiting for a direct connection"</button>
                     <button class="chip warn" hidden=move || ui.errors.get().is_empty()
@@ -1056,7 +1056,7 @@ fn Call(ui: Ui) -> impl IntoView {
                     <div class="pill idle" role="status" hidden=take_rec>
                         <span class="dot"></span>"Not recording"
                         <span id="transcript-on" class="pill-note" hidden=move || !ui.transcript_on.get()
-                            title="What people say is transcribed and kept with the call, between takes too">
+                            title="Speech is transcribed and saved with the call, even between takes">
                             "Transcribing"</span>
                     </div>
                 </div>
@@ -1242,7 +1242,7 @@ fn Call(ui: Ui) -> impl IntoView {
                         <Show when=move || ui.mute_tip.get()>
                             <div class="tip" role="dialog" aria-label="What mute does">
                                 <strong>"Muted for the others"</strong>
-                                <p>"They can't hear you, but your track is still recording on this computer, so anything you say stays in it."</p>
+                                <p>"Your track keeps recording what you say."</p>
                                 <button class="btn" on:click=move |_| dismiss_mute_tip(ui)>"Got it"</button>
                             </div>
                         </Show>
@@ -1320,7 +1320,7 @@ fn Call(ui: Ui) -> impl IntoView {
                             <button id="take-stop" class="take-btn stop" hidden=move || !can_stop() disabled=move || !can_stop()
                                 on:click=move |_| producer_request(ui, Request::StopTake, false)>
                                 {move || format!("Stop {}", take_label(&ui.take.get()).to_lowercase())}</button>
-                            <span class="dock-label">{move || if can_stop() { "Stops it for everyone" } else { "Every machine starts its tracks" }}</span>
+                            <span class="dock-label">{move || if can_stop() { "Stops it for everyone" } else { "Records everyone" }}</span>
                         </div>
                         <super::marks::MarkButton ui=ui/>
                     </Show>

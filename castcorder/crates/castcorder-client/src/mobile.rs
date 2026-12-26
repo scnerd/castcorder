@@ -45,14 +45,12 @@ pub fn phone(user_agent: &str, coarse_pointer: bool, max_touch_points: i32) -> O
 pub fn lobby_notice(phone: Phone) -> &'static str {
     match phone {
         Phone::Ios => {
-            "On an iPhone or iPad, keep this page open and on screen until the take ends. \
-             Switching apps, locking the screen, a phone call or Siri pauses your microphone, \
-             and that part of the take is silent."
+            "Keep this page on screen while you record. Switching apps, locking the screen, \
+             a phone call or Siri pauses your microphone."
         }
         Phone::Android | Phone::Other => {
-            "On a phone, keep this page open and on screen while you record. \
-             Switching apps, locking the phone or a phone call can pause your microphone, \
-             and that part of the take is silent."
+            "Keep this page on screen while you record. Switching apps, locking the phone \
+             or a phone call can pause your microphone."
         }
     }
 }
@@ -61,9 +59,8 @@ pub fn lobby_notice(phone: Phone) -> &'static str {
 /// take (the track was muted under us, then came back).
 pub fn paused_note(secs: u64) -> String {
     format!(
-        "Your microphone was paused for {} while recording (the device took it: \
-         another app, the lock screen or a call). That part of the take is silent; \
-         keep this page open and on screen while you record.",
+        "Your microphone was paused for {} while recording, so that part of the take is silent. \
+         Keep this page on screen while you record.",
         duration(secs)
     )
 }
@@ -72,9 +69,8 @@ pub fn paused_note(secs: u64) -> String {
 /// again `secs` later (its track ended under us).
 pub fn reopened_note(secs: u64) -> String {
     format!(
-        "Your microphone stopped while recording and was turned back on after {}. \
-         The take goes on; that part of it is missing. Keep this page open and on \
-         screen while you record.",
+        "Your microphone stopped for {} while recording, so that part of the take is missing. \
+         It is recording again. Keep this page on screen while you record.",
         duration(secs)
     )
 }
@@ -114,7 +110,7 @@ mod tests {
         assert!(paused_note(150).contains("3 minutes"));
         assert!(reopened_note(8).contains("8 seconds"));
         for n in [paused_note(5), reopened_note(5)] {
-            assert!(n.to_lowercase().contains("keep this page open"), "{n}");
+            assert!(n.to_lowercase().contains("keep this page on screen"), "{n}");
             assert!(n.is_ascii(), "{n}");
         }
         assert!(lobby_notice(Phone::Ios).contains("Siri"));

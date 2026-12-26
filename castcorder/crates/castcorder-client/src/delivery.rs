@@ -110,8 +110,8 @@ pub fn is_video_item(name: &str) -> bool {
 /// host never pulls it that way (cast-btf).
 pub fn relay_video_warning(names: &[String]) -> String {
     format!(
-        "Video from {} can't be received automatically while their connection goes through a relay server. \
-         It stays on their device and uploads once their connection is direct; audio is not affected.",
+        "Video from {} is waiting for a direct connection. It stays on their device until then; \
+         audio is not affected.",
         names.join(", ")
     )
 }
@@ -182,7 +182,9 @@ mod tests {
         assert!(!is_video_item("take0001-9-mic"));
         let w = relay_video_warning(&["Ann".into(), "Bo".into()]);
         assert!(
-            w.contains("Ann, Bo") && w.contains("relay") && w.contains("audio is not affected")
+            w.contains("Ann, Bo")
+                && w.contains("direct connection")
+                && w.contains("audio is not affected")
         );
     }
 

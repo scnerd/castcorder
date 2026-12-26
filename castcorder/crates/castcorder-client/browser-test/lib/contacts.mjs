@@ -233,7 +233,7 @@ export async function contactsChecks({ HTTP, rendezvous }) {
   await page.click('#nav-settings');
   const reach = await waitFor(async () => {
     const t = await text(page, '#status-reach');
-    return t && t.includes('Guests can reach you from anywhere') ? t : null;
+    return t && t.includes('Guests can join from anywhere') ? t : null;
   }, 'settings: Ann reachable from anywhere', 15000, 250);
   check(true, 'settings: ' + reach);
   const settings = await call(HTTP, '/settings');

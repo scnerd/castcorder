@@ -196,7 +196,7 @@ export async function rejoinChecks({ rendezvous } = {}) {
   await U.waitForSelector('#join');
   await waitFor(async () => (await card(U).count()) === 1 && (await chip(U)) === 'Link changed', 'U\x27s room says the link changed', 40000);
   check((await chip(U)) === 'Link changed', 'after the link is regenerated an untrusted guest\x27s room says the link changed, not unknown');
-  check((await card(U).locator('.link-changed-note').innerText()).includes('ask the host for the new link'), 'the room says to ask the host for the new link');
+  check((await card(U).locator('.link-changed-note').innerText()).includes('Ask the host for the new link'), 'the room says to ask the host for the new link');
   check(await card(U).locator('.rejoin-room').isHidden(), 'no Rejoin is offered with a link that no longer works');
   await K.reload();
   try {
