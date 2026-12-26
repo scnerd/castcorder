@@ -25,6 +25,7 @@ pub mod joined;
 pub mod lan;
 pub mod library;
 mod local;
+pub mod loginitem;
 #[cfg(feature = "native-capture")]
 mod native;
 mod participant;
@@ -125,6 +126,9 @@ pub struct Config {
     /// The embedding app's update, for the home (cast-b3k); `None`: the home
     /// never offers one.
     pub update: Option<appupdate::AppUpdate>,
+    /// The embedding app's start at login, for Settings; `None`: Settings
+    /// does not offer it.
+    pub start_at_login: Option<loginitem::StartAtLogin>,
     /// The embedding app's delivery service (cast-5vyz): what its call
     /// window recorded for other hosts goes to them from here; `None`: no
     /// service (a host alone owes no one).
@@ -164,6 +168,7 @@ impl Config {
             log: false,
             relocate: None,
             update: None,
+            start_at_login: None,
             delivery: None,
         }
     }
@@ -1332,6 +1337,7 @@ pub fn start(
         contact_links: contact_links.clone(),
         relocate: args.relocate.clone(),
         update: args.update.clone(),
+        start_at_login: args.start_at_login.clone(),
         keep_wav,
         joined: Arc::new(joined::Asks::new(
             args.rendezvous.clone(),

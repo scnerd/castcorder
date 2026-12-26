@@ -210,8 +210,8 @@ tasks:
       which starts the host in its own process (same flags as castcorder-host,
       pass them after --) and shows the producer page; join the call from the
       window. Closing the window keeps hosting from the tray; Quit in the tray
-      menu finishes the take and stops. Start at login is a tray toggle, off by
-      default. The app registers castcorder:// links for this executable unless
+      menu finishes the take and stops. Start at login is a toggle in the tray and in
+      Settings, off by default. The app registers castcorder:// links for this executable unless
       given --no-register. Built with native-capture (needs GStreamer, as
       test:gst), so --participate works as in `task host`.
       Linux needs the Tauri prerequisites (webkit2gtk-4.1, libsoup-3,

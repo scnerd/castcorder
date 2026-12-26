@@ -15,6 +15,9 @@ moves them under the new version (docs/release.md).
   ... menu also starts a fresh call or invites your contacts, and past calls can be continued. The
   room's host needs this version too for all of it to show.
 
+- Settings has an App section with "Start at login" and "Report a bug", which were in the tray menu.
+  The tray's Start at login and the one in Settings always show the same state.
+
 - During a call, the host's Recordings panel also lists what earlier calls still owe, in any room, so
   the host can ask someone who is right there.
 

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use castcorder_host::appupdate::{AppUpdate, AutoUpdates, BetaTrack, UpdateChecks};
 use castcorder_host::library::{self, Moved, Relocate};
+use castcorder_host::loginitem::StartAtLogin;
 use castcorder_host::{Config, LiveStatus, NativeInput, NativeState, Running};
 
 /// The file in the app's data folder that says where the library was moved
@@ -228,6 +229,21 @@ impl HostControl {
             u.checks = Some(UpdateChecks {
                 check: Arc::new(check),
                 status: Arc::new(status),
+            });
+        }
+    }
+
+    /// Let Settings turn start at login on and off, as the tray menu does:
+    /// `on` asks the operating system, `set` changes it there.
+    pub fn allow_start_at_login(
+        &self,
+        on: impl Fn() -> bool + Send + Sync + 'static,
+        set: impl Fn(bool) -> Result<(), String> + Send + Sync + 'static,
+    ) {
+        if let Ok(mut c) = self.config.lock() {
+            c.start_at_login = Some(StartAtLogin {
+                on: Arc::new(on),
+                set: Arc::new(set),
             });
         }
     }
