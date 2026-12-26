@@ -1333,6 +1333,10 @@ pub fn start(
         relocate: args.relocate.clone(),
         update: args.update.clone(),
         keep_wav,
+        joined: Arc::new(joined::Asks::new(
+            args.rendezvous.clone(),
+            args.delivery.clone(),
+        )),
     });
     threads.push(http::serve(
         https,

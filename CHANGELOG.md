@@ -10,6 +10,11 @@ moves them under the new version (docs/release.md).
 
 ### Added
 
+- Rooms you joined on other people's computers now look like your own rooms on the home page: a Join
+  button, Copy link, and whether the room is live and who is in it. If you are a producer there, the
+  ... menu also starts a fresh call or invites your contacts, and past calls can be continued. The
+  room's host needs this version too for all of it to show.
+
 - During a call, the host's Recordings panel also lists what earlier calls still owe, in any room, so
   the host can ask someone who is right there.
 
@@ -182,6 +187,9 @@ moves them under the new version (docs/release.md).
   Re-aligning an older take replaces its old-named aligned files.
 
 ### Fixed
+
+- A producer let in as a trusted person, or made a producer on another of their devices, can continue
+  a past call; the host used to refuse them.
 
 - Transcription on a Windows PC with no graphics card is many times faster: the installers built
   the speech engine without optimization.

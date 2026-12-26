@@ -394,7 +394,7 @@ impl Contacts {
             appear_offline: g.saved.appear_offline,
             presence_traffic: g.board.traffic(),
             invites: g.invites.incoming(now_ms),
-            invited: g.invites.outgoing(now_ms),
+            invited: g.invites.outgoing(now_ms, &self.host.id().encode()),
         }
     }
 

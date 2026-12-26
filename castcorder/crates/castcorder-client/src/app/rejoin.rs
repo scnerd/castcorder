@@ -20,6 +20,8 @@
 //!   Join on this very page); the host lands it there if it is the current
 //!   call, else lets only a producer who was in it continue it
 //!   (`not_current:` otherwise; the next Join then takes the current call).
+//!   `?call=new`, from the app's home, starts a fresh call instead: a
+//!   producer's, while the room is not live.
 //! - A `kicked:` refusal marks the room removed: it stays listed, with no
 //!   way back in.
 
@@ -130,6 +132,12 @@ thread_local! {
 /// The call the next offer names, if any.
 pub(super) fn target() -> Option<String> {
     TARGET.with(|t| t.borrow().clone())
+}
+
+/// Whether the next Join starts a fresh call of the room (a producer picked
+/// it on the app's home).
+pub(super) fn starts_fresh() -> bool {
+    target().as_deref() == Some(castcorder_link::wire::NEW_CALL)
 }
 
 fn set_target(call: Option<String>) {
@@ -665,7 +673,7 @@ pub(super) fn MyRooms(ui: Ui) -> impl IntoView {
             <div class="home-head">
                 <h2>"Rooms you joined"</h2>
                 <span class="small muted">"Rooms and calls this browser has been in. Rejoining a room lands in its current call; a past call continues only while it is the current one, or when a producer of the room continues it."</span>
-                {pending.map(|c| view! { <span class="small" id="rejoin-target">{format!("Joining rejoins the call of {c}.")}</span> })}
+                {pending.filter(|_| !starts_fresh()).map(|c| view! { <span class="small" id="rejoin-target">{format!("Joining rejoins the call of {c}.")}</span> })}
             </div>
             <ul id="my-rooms-list" class="list">
                 <For each=move || list.get() key=|r| format!("{r:?}") let:r>

@@ -70,8 +70,8 @@ export async function homeLinkChecks() {
   await P.goto(HTTP11 + '/');
   await P.waitForSelector('#joined-cards li[data-joined-room="Their-show"]', { timeout: 15000 });
   const theirs = P.locator('#joined-cards li[data-joined-room="Their-show"]');
-  check((await theirs.textContent()).includes('2 calls'), 'the home lists a room the app joined elsewhere as a card with its calls');
-  check((await theirs.locator('a').getAttribute('href')) === 'castcorder://rv.example.org/v/1/#hostid.secret',
+  check((await theirs.textContent()).includes('Calls you were in (2)'), 'the home lists a room the app joined elsewhere as a card with its calls');
+  check((await theirs.locator('a.join-joined').getAttribute('href')) === 'castcorder://rv.example.org/v/1/#hostid.secret',
     'its card opens the room in the app\x27s call window');
   // "Report a bug" opens the bug-report issue form with this app's version and system
   // filled in (cast-0wr), in a new tab, not over the home.

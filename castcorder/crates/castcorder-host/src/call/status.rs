@@ -21,6 +21,11 @@
 //!   who was in that call continues it, and only while the room is not live
 //!   (in a live room it lands in the live call, where the in-call Continue
 //!   applies). Anyone else is refused `not_current:`.
+//! - A producer's offer may name [`NEW_CALL`] instead: with no call live it
+//!   starts a fresh call of the room and lands in it (what `NewCall` does
+//!   from inside a call); in a live room it lands in the live call.
+//! - An app install asks for its home (`crate::joined`) with its own key and
+//!   the call window's delegation: it is told what that window would be.
 
 use castcorder_port_clock::Clock;
 use std::collections::BTreeSet;
@@ -28,11 +33,11 @@ use std::path::Path;
 
 use castcorder_core::library::{MANIFEST, MEMBERS, members_in, parse_manifest};
 use castcorder_link::DeviceProof;
-use castcorder_link::wire::{CallStatus, HostStatus, RoomStatus};
+use castcorder_link::wire::{CallStatus, HostStatus, NEW_CALL, RoomStatus};
 use castcorder_protocol::TakeStatus;
 
 use super::Call;
-use crate::room::{Membership, NOT_CURRENT};
+use crate::room::{Membership, NOT_CURRENT, Seat};
 use crate::rooms;
 
 /// The devices a call folder names: those in its `devices.jsonl`; for a call
@@ -138,12 +143,17 @@ impl<C: Clock + Clone> Call<C> {
         owner: bool,
         person: Option<[u8; 32]>,
     ) -> Result<StatusPlan, String> {
-        let device = self
+        let signer = self
             .room
             .verify(device, proof, audience, nonce, self.rooms.now_ms())
             .map_err(|r| r.message().to_string())?;
-        let alias = proof.and_then(|p| p.alias.clone());
-        let revoked = self.rooms.persons.is_revoked(&device);
+        // The app asking for its home, as its call window's device.
+        let (device, alias, delegated) = match super::sync::speaks_for(&signer, proof)? {
+            Some(principal) => (principal, None, true),
+            None => (signer.clone(), proof.and_then(|p| p.alias.clone()), false),
+        };
+        let revoked =
+            self.rooms.persons.is_revoked(&device) || self.rooms.persons.is_revoked(&signer);
         let now = self.rooms.now_ms();
         let live = self.is_live();
         let mut plan = StatusPlan {
@@ -159,9 +169,20 @@ impl<C: Clock + Clone> Call<C> {
             if !self.rooms.exists(&name) {
                 continue;
             }
-            let m = self.judge(&name, |r| {
-                r.membership_as(&device, alias.as_deref(), owner, person.as_ref())
-            });
+            let m = if delegated {
+                // Its own certificate is not here: the person it proved when
+                // it last joined the room counts.
+                let own = self.rooms.persons.id();
+                self.judge(&name, |r| {
+                    let person = r.person_of_device(&device);
+                    let owner = !revoked && person == Some(own.as_str());
+                    r.membership_of(&device, None, owner, person)
+                })
+            } else {
+                self.judge(&name, |r| {
+                    r.membership_as(&device, alias.as_deref(), owner, person.as_ref())
+                })
+            };
             // A revoked device keeps no trust (dropped from the room itself
             // when it next offers).
             let m = m.map(|m| {
@@ -231,6 +252,7 @@ impl<C: Clock + Clone> Call<C> {
                     current,
                     in_call,
                     producer: m.producer,
+                    fresh: m.producer && !live,
                     calls: Vec::new(),
                     removed: false,
                     room: name,
@@ -265,12 +287,23 @@ impl<C: Clock + Clone> Call<C> {
         &mut self,
         device: &str,
         alias: Option<&str>,
-        at_host: bool,
+        seat: Seat,
         call: Option<&str>,
     ) -> Result<(), String> {
         let Some(target) = call.filter(|c| !c.is_empty()) else {
             return self.enter_call();
         };
+        // Whoever is at the host machine, or on a device of its owner, is a
+        // producer.
+        let at_host = seat.at_host || seat.owner;
+        let producer = at_host
+            || self
+                .room
+                .membership_as(device, alias, false, seat.person.as_ref())
+                .is_some_and(|m| m.producer);
+        if target == NEW_CALL {
+            return self.enter_fresh(device, producer);
+        }
         let room_dir = self.rooms.room_dir(&self.room_name);
         let call_dir = room_dir.join(target);
         if !rooms::is_call_id(target) || rooms::read_meta(&call_dir).is_none() {
@@ -289,12 +322,6 @@ impl<C: Clock + Clone> Call<C> {
             )
             .map(|c| c.id.clone())
         };
-        // Whoever is at the host machine is a producer.
-        let producer = at_host
-            || self
-                .room
-                .membership(device, alias)
-                .is_some_and(|m| m.producer);
         let (allowed, why) = if current.as_deref() == Some(target) {
             (true, "the room's current call")
         } else if !was_in && !at_host {
@@ -316,6 +343,39 @@ impl<C: Clock + Clone> Call<C> {
         if !live && current.as_deref() != Some(target) {
             let room = self.room_name.clone();
             self.choose_call(&room, Some(target.to_string()))?;
+        }
+        self.enter_call()
+    }
+
+    /// Enter a fresh call of the loaded room ([`NEW_CALL`]): a producer, with
+    /// nobody in the room. The room's current call is fresh already when
+    /// nobody was ever in it, or when only this device was and it holds no
+    /// take: a connection that failed and is tried again leaves no empty
+    /// call behind.
+    fn enter_fresh(&mut self, device: &str, producer: bool) -> Result<(), String> {
+        let live = self.is_live();
+        let why = match (producer, live) {
+            (false, _) => "not a producer",
+            (true, true) => "a producer: the room is live; lands in its call",
+            (true, false) => "a producer starts a fresh call",
+        };
+        crate::room::decision(device, "guest", "start a fresh call", producer, why);
+        if !producer {
+            return Err(format!(
+                "{NOT_CURRENT} (only a producer starts a fresh call)"
+            ));
+        }
+        if !live {
+            let room_dir = self.rooms.room_dir(&self.room_name);
+            let calls = rooms::list_calls(&room_dir);
+            let fresh =
+                rooms::route(&calls, self.rooms.now_ms(), self.rooms.gap).is_some_and(|c| {
+                    c.takes == 0 && members(&room_dir.join(&c.id)).iter().all(|m| m == device)
+                });
+            if !fresh {
+                let room = self.room_name.clone();
+                self.choose_call(&room, None)?;
+            }
         }
         self.enter_call()
     }

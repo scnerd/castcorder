@@ -462,6 +462,11 @@ pub struct HostStatus {
     pub recording: Option<u32>,
 }
 
+/// The [`OfferPlain::call`] with which a producer starts a fresh call of the
+/// room instead of rejoining one ([`RoomStatus::fresh`]); no call's id (those
+/// are dates).
+pub const NEW_CALL: &str = "new";
+
 /// One room as a device that was in it sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomStatus {
@@ -491,6 +496,11 @@ pub struct RoomStatus {
     /// This device holds the producer role in the room.
     #[serde(default)]
     pub producer: bool,
+    /// This device may start a fresh call here now, by joining with
+    /// [`NEW_CALL`] as the call: a producer, while no call of this host is
+    /// live. Older hosts never say so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fresh: bool,
     /// The room's call link, for a trusted device (it can rejoin after the
     /// link was regenerated).
     #[serde(default, skip_serializing_if = "Option::is_none")]

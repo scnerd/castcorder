@@ -253,6 +253,8 @@ pub(super) fn refusal_note(why: &str) -> &'static str {
         "That password isn't right. Check it with the host, type it again, then press Try again."
     } else if why.contains("bad_device:") {
         "Your browser couldn't prove who it is. Reload this page, then press Join call."
+    } else if why.contains("not_current:") && why.contains("fresh call") {
+        "Only a producer of this room can start a fresh call. Press Join call to join the current one."
     } else if why.contains("not_current:") {
         "That call has ended and the room has moved on. Press Join call to join the current one, or ask a producer to continue the old one."
     } else if why.contains("unknown_room:") {

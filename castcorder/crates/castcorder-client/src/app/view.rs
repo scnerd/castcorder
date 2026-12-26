@@ -582,6 +582,9 @@ fn Lobby(ui: Ui) -> impl IntoView {
                         <Show when=move || link.recording.get() != 0 && !link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
                             <span class="small warn-text" id="lobby-recording" role="status">{move || format!("Take {} is being recorded now. You are recorded from the moment you join.", link.recording.get())}</span>
                         </Show>
+                        <Show when=move || ui.connection.with(|c| c == "idle" || c == "left") && rejoin::starts_fresh()>
+                            <span class="small" id="lobby-fresh" role="status">"Joining starts a fresh call."</span>
+                        </Show>
                         <Show when=move || link.offline.get() && ui.connection.with(|c| c == "idle" || c == "left")>
                             <span class="small warn-text" id="lobby-offline" role="status">"The host isn't online yet. You can join now: you get in by yourself once they are."</span>
                         </Show>

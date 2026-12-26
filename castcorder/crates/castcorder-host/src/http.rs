@@ -120,6 +120,8 @@ pub struct App {
     pub update: Option<crate::appupdate::AppUpdate>,
     /// The host's default for keeping WAVs after a verified FLAC (cast-yztg).
     pub keep_wav: crate::wavpolicy::KeepWav,
+    /// Asks the hosts of the rooms joined elsewhere (`/joined-rooms/status`).
+    pub joined: Arc<crate::joined::Asks>,
 }
 
 /// `GET /person`: the person as the home shows it (never the key).
@@ -247,6 +249,9 @@ struct ContactRequest {
     appear_offline: bool,
     #[serde(default)]
     room: Option<String>,
+    /// `/contacts/invite`: the host `room` is on, when joined elsewhere.
+    #[serde(default)]
+    host: Option<String>,
     #[serde(default)]
     id: Option<u64>,
 }
@@ -324,6 +329,11 @@ fn contact_post(app: &App, path: &str, r: ContactRequest) -> Response {
         "/contacts/presence" => done(app.contacts.set_appear_offline(r.appear_offline)),
         "/contacts/invite" => done(person().and_then(|p| {
             let room = r.room.clone().ok_or("no room")?;
+            // A room joined on another host.
+            if let Some(host) = &r.host {
+                let invite = app.joined.invite(&app.library, host, &room)?;
+                return app.contacts.invite(&p, invite, crate::wall_ms());
+            }
             let in_call = ask(app, |reply| Command::InCall {
                 room: room.clone(),
                 reply,
@@ -1167,7 +1177,11 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 None => gone(),
             }
         }
-        ("GET", "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms")
+        (
+            "GET",
+            "/native" | "/rooms" | "/person" | "/settings" | "/joined-rooms"
+            | "/joined-rooms/status",
+        )
         | (
             "POST",
             "/settings/library" | "/settings/update" | "/settings/update-check" | "/settings/beta"
@@ -1287,6 +1301,11 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
             }
         }
         ("GET", "/joined-rooms") => json(200, crate::joined::read(&app.library)),
+        ("GET", "/joined-rooms/status") => json(
+            200,
+            serde_json::to_string(&app.joined.ask(&app.library, &app.contacts))
+                .unwrap_or_default(),
+        ),
         (
             "POST",
             "/person" | "/person/code" | "/person/decide" | "/person/join" | "/person/revoke"
@@ -1693,6 +1712,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1777,6 +1797,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = lan.local_addr().unwrap();
@@ -1858,6 +1879,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1957,6 +1979,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = local.local_addr().unwrap();
@@ -2015,6 +2038,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = local.local_addr().unwrap();
@@ -2050,6 +2074,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2095,6 +2120,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -2192,6 +2218,7 @@ mod tests {
             relocate: None,
             update: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
+            joined: Default::default(),
         });
         let local = TcpListener::bind("127.0.0.1:0").unwrap();
         let lan = TcpListener::bind("127.0.0.1:0").unwrap();
