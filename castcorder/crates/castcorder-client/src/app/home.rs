@@ -1472,7 +1472,7 @@ fn room_card(
                 </span>
             </div>
             <div class="room-people room-replace" role="alertdialog" hidden=move || !replacing()>
-                <span class="small">"Replace this room's call link? The old one stops working everywhere you shared it. People already in the call stay."</span>
+                <span class="small">"Replace this room's call link? The old link stops working everywhere you shared it. People already in the call stay."</span>
                 <span class="room-actions">
                     <button class="btn cancel-replace" on:click=move |_| flip(open.replace, &r3, false)>"Cancel"</button>
                     <button class="btn primary confirm-replace" on:click={
