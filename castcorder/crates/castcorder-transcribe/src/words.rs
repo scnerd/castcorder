@@ -1,6 +1,8 @@
 //! Every word of a recording with its time, for editing after the call.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use castcorder_port_transcribe::SAMPLE_RATE;
 use whisper_rs::{DtwMode, DtwModelPreset, DtwParameters, WhisperContextParameters};
@@ -28,6 +30,14 @@ const LONGEST_PIECE: usize = 28 * SAMPLE_RATE as usize;
 const CUT_WITHIN: usize = 10 * SAMPLE_RATE as usize;
 /// How long a moment is when looking for the quietest one.
 const MOMENT: usize = SAMPLE_RATE as usize / 10;
+/// Silence put before what the model is given. whisper.cpp stops the program
+/// when it times words in less than 0.16 s, so no phrase may end before that.
+const LEAD: usize = SAMPLE_RATE as usize / 5;
+/// Less than this after the last phrase is not listened to.
+const LEFTOVER: usize = SAMPLE_RATE as usize * 16 / 100;
+/// With less than this left, what was said before confuses the model more than
+/// it helps (whisper.cpp's own rule).
+const ALONE: usize = 5 * SAMPLE_RATE as usize;
 
 impl Whisper {
     /// Load the ggml model at `path` so that [`Whisper::words`] works. This
@@ -80,6 +90,10 @@ impl Whisper {
     }
 
     /// The words of one piece, which begins `offset` samples into the whole.
+    ///
+    /// The model may stop before the end of what it is given. It then listens
+    /// again from there. whisper.cpp would do so by itself, but it stops the
+    /// program if very little is left.
     fn piece_words(
         &mut self,
         pcm: &[f32],
@@ -87,33 +101,70 @@ impl Whisper {
         offset: usize,
         words: &mut Vec<Word>,
     ) -> Result<(), String> {
-        // One loud moment is enough: a short um hardly shows in the average.
-        if pcm
-            .chunks(MOMENT)
-            .all(|m| mean_square(m) < QUIET_RMS * QUIET_RMS)
-        {
-            return Ok(());
+        let mut said = prompt.to_string();
+        let mut start = 0;
+        while worth_hearing(&pcm[start..]) {
+            let rest = &pcm[start..];
+            if start > 0 && rest.len() < ALONE {
+                said.clear();
+            }
+            match self.window_words(rest, &mut said, offset + start, words)? {
+                Some(heard) if heard > 0 => start = (start + heard).min(pcm.len()),
+                _ => break,
+            }
         }
-        let mut audio = pcm.to_vec();
-        audio.resize(pcm.len().max(SAMPLE_RATE as usize * 11 / 10), 0.0);
+        Ok(())
+    }
+
+    /// The words of the first window of `pcm`, which begins `offset` samples
+    /// into the whole. `said` is what the model is told was said before, and
+    /// gets what it hears now. Answers how many samples it has listened to if
+    /// there is more.
+    fn window_words(
+        &mut self,
+        pcm: &[f32],
+        said: &mut String,
+        offset: usize,
+        words: &mut Vec<Word>,
+    ) -> Result<Option<usize>, String> {
+        let mut audio = vec![0.0; LEAD];
+        audio.extend(pcm);
+        audio.resize(audio.len().max(SAMPLE_RATE as usize * 11 / 10), 0.0);
 
         let _one = engine();
         let mut p = self.params();
-        p.set_initial_prompt(prompt);
+        p.set_initial_prompt(said);
+        // Stop at the second window. whisper.cpp tells its progress before each.
+        let windows = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&windows);
+        p.set_progress_callback_safe(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let count = Arc::clone(&windows);
+        // whisper-rs reads the closure back as the type given here, but has put
+        // it in this box: only with the box as that type are they the same.
+        let stop: Box<dyn FnMut() -> bool> = Box::new(move || count.load(Ordering::Relaxed) > 1);
+        p.set_abort_callback_safe(stop);
         let (state, context) = self.inner.as_mut().ok_or("the model is closed")?;
-        state
-            .full(p, &audio)
-            .map_err(|e| format!("transcription failed: {e}"))?;
+        let more = match state.full(p, &audio) {
+            Ok(_) => false,
+            Err(_) if windows.load(Ordering::Relaxed) > 1 => true,
+            Err(e) => return Err(format!("transcription failed: {e}")),
+        };
 
-        // Times are in 10 ms steps.
-        let ms = |at: i64| at.max(0) as u64 * 10;
+        // Times are in 10 ms steps, and count from before the silence.
+        let lead = LEAD as u64 * 1000 / u64::from(SAMPLE_RATE);
+        let ms = |at: i64| (at.max(0) as u64 * 10).saturating_sub(lead);
         let offset = offset as u64 * 1000 / u64::from(SAMPLE_RATE);
         let length = pcm.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
         let mut heard = 0;
+        let mut until = None;
         for segment in state.as_iter() {
             let text = segment
                 .to_str_lossy()
                 .map_err(|e| format!("bad segment text: {e}"))?;
+            until = Some(ms(segment.end_timestamp()));
+            said.extend(text.chars().filter(|c| *c != '\0'));
             let mut parts = Vec::new();
             heard = heard.max(ms(segment.start_timestamp()));
             for i in 0..segment.n_tokens() {
@@ -141,7 +192,9 @@ impl Whisper {
                 words.extend(join(parts));
             }
         }
-        Ok(())
+        Ok(until
+            .filter(|_| more)
+            .map(|ms| (ms * u64::from(SAMPLE_RATE) / 1000) as usize))
     }
 }
 
@@ -178,6 +231,16 @@ fn join(parts: Vec<Part>) -> Vec<Word> {
         })
         .filter(|word| !word.text.is_empty())
         .collect()
+}
+
+/// Whether the model is to listen to what is left of a piece: not if it is so
+/// little that whisper.cpp would stop the program, nor if it is silent.
+fn worth_hearing(rest: &[f32]) -> bool {
+    // One loud moment is enough: a short um hardly shows in the average.
+    rest.len() >= LEFTOVER
+        && rest
+            .chunks(MOMENT)
+            .any(|m| mean_square(m) >= QUIET_RMS * QUIET_RMS)
 }
 
 /// How much of `pcm` to give the model next: all of it if it fits, else up to
@@ -231,6 +294,22 @@ fn preset(file: &str) -> Option<DtwModelPreset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// whisper.cpp stops the program when it times words in 7 or fewer steps of
+    /// 20 ms, so it must never be left with so little.
+    #[test]
+    fn a_leftover_too_short_to_time_is_not_listened_to() {
+        let loud = |ms: usize| vec![0.1; ms * SAMPLE_RATE as usize / 1000];
+        for ms in 0..160 {
+            assert!(!worth_hearing(&loud(ms)), "{ms} ms");
+        }
+        assert!(worth_hearing(&loud(160)));
+        assert!(!worth_hearing(&vec![0.0; 2 * SAMPLE_RATE as usize]));
+        let um = [vec![0.0; 9 * SAMPLE_RATE as usize], loud(200)].concat();
+        assert!(worth_hearing(&um), "a short um after a long pause");
+        // Nor can a phrase at the very start be that short.
+        const { assert!(LEAD >= LEFTOVER) };
+    }
 
     fn part(bytes: &[u8], start_ms: u64, end_ms: u64, probability: f32) -> Part {
         Part {
