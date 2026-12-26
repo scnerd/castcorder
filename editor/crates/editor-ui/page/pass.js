@@ -162,11 +162,13 @@ function load(u) {
     // Dragging can bring in a little more than is shown.
     piece.start = Math.max(0, from - 1);
     piece.loading = (async () => {
-      const [around, ...sound] = await Promise.all([
+      const [around, sounds, ...sound] = await Promise.all([
         ask("around", { from, to }),
+        editor.sounds(piece.start, to + 1, Math.round((to + 1 - piece.start) * 200)),
         ...tracks().map((t) => ask("audio", { track: t.index, from: piece.start, to: to + 1 })),
       ]);
       Object.assign(piece, around);
+      piece.sounds = sounds;
       tracks().forEach((t, i) => (piece.audio[t.index] = new Float32Array(sound[i])));
       piece.ready = true;
     })();
@@ -368,6 +370,8 @@ function picture() {
     after: (t) => cutTo(all, t),
     breaths: piece.breaths,
     take: (...a) => take(piece, ...a),
+    mode: likes().sound,
+    sound: (track) => piece.sounds?.get(track),
     edited(track) {
       if (!piece.ready) return empty;
       if (!sound.has(track)) sound.set(track, edited(piece, all, track, from, to));
@@ -616,6 +620,19 @@ function go(by) {
   if (!to) return;
   at = first(to, walk ?? "open");
   update(true);
+}
+
+// Something else is to be seen on the tracks. What is loaded may lack it.
+export function look() {
+  for (const piece of pieces.values()) {
+    if (!piece.ready || piece.sounds.size) continue;
+    const [from, to] = [piece.start, piece.to + 1];
+    attempt(() => editor.sounds(from, to, Math.round((to - from) * 200))).then((all) => {
+      if (all) piece.sounds = all;
+      draw();
+    });
+  }
+  draw();
 }
 
 async function like(name, value) {

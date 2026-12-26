@@ -120,6 +120,8 @@ pub struct Preferences {
     pub play_before: bool,
     /// Play the cut again after a drag.
     pub play_after_drag: bool,
+    /// What the tracks show: `wave`, `spectrum` or `both`.
+    pub sound: String,
     /// Measure the gap out on the waveforms.
     pub tape: bool,
     /// The language model that may be asked about longer parts.
@@ -141,6 +143,7 @@ impl Default for Preferences {
             order: "episode".into(),
             play_before: true,
             play_after_drag: true,
+            sound: "both".into(),
             tape: true,
             helper: Helper::default(),
             scores: true,

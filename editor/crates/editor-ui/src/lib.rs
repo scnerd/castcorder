@@ -143,12 +143,20 @@ impl Studio {
             Ok(input) => input,
             Err(error) => return Answer::refused(400, &error.to_string()),
         };
-        if call == "audio" {
-            return match self.audio(input) {
-                Ok(samples) => Answer {
+        let bytes = match call {
+            "audio" => Some(
+                self.audio(input.clone())
+                    .map(|all| all.iter().flat_map(|s| s.to_le_bytes()).collect()),
+            ),
+            "spectrum" => Some(self.spectrum(input.clone())),
+            _ => None,
+        };
+        if let Some(bytes) = bytes {
+            return match bytes {
+                Ok(body) => Answer {
                     status: 200,
                     kind: "application/octet-stream",
-                    body: samples.iter().flat_map(|s| s.to_le_bytes()).collect(),
+                    body,
                 },
                 Err(error) => Answer::refused(400, &error.to_string()),
             };

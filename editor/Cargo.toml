@@ -29,6 +29,7 @@ claxon = "0.4"
 hound = "3.5"
 proptest = "1"
 roxmltree = "0.21"
+rustfft = "6.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"
@@ -37,4 +38,6 @@ uuid = { version = "1", features = ["v5"] }
 
 # Per-sample arithmetic: unoptimised it makes the audio tests crawl.
 [profile.dev.package.claxon]
+opt-level = 3
+[profile.dev.package.rustfft]
 opt-level = 3

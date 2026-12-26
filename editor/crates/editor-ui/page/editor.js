@@ -34,6 +34,16 @@ export const tracks = () =>
 
 export const shows = (name) => Boolean(root) && tab === name;
 
+// The frequencies on each track between two moments, by track, if they are to be shown.
+export async function sounds(from, to, steps) {
+  if (state.preferences.sound === "wave") return new Map();
+  const all = tracks().map(async ({ index: track }) => {
+    const shades = new Uint8Array(await ask("spectrum", { track, from, to, steps }));
+    return [track, { from, to, shades }];
+  });
+  return new Map(await Promise.all(all));
+}
+
 // A button at the bottom of a tab, with the key that does the same.
 export function key(id, text, hint, act, more) {
   const node = button(text, act, { id, ...more });
@@ -165,6 +175,16 @@ export function settings(on) {
   $("settings").setAttribute("aria-expanded", String(on));
 }
 
+// What the tracks show.
+const SOUND = { both: "Both", spectrum: "Spectrogram", wave: "Waveform" };
+async function look(sound) {
+  const kept = await attempt(() => ask("preferences", { ...state.preferences, sound }));
+  if (!kept || !root) return;
+  state.preferences = kept;
+  $("sound").value = kept.sound;
+  VIEWS[tab].look?.();
+}
+
 // ---- undo
 
 // Takes the last change back, and goes to where it was made so that it is seen.
@@ -220,6 +240,19 @@ function build() {
       el(
         "div",
         { class: "row" },
+        el(
+          "select",
+          {
+            id: "sound",
+            title: "What the tracks show (S)",
+            "aria-label": "What the tracks show",
+            onchange: (e) => {
+              e.target.blur();
+              look(e.target.value);
+            },
+          },
+          ...Object.entries(SOUND).map(([value, text]) => el("option", { value, selected: value === state.preferences.sound }, text)),
+        ),
         plain("Undo", undo, { id: "undo", title: "Z" }),
         plain("Settings", () => settings(!tuned), { id: "settings", "aria-controls": "tune" }),
         plain("Close", async () => (await change("close")) && show()),
@@ -246,10 +279,14 @@ function build() {
 
 addEventListener("keydown", (e) => {
   if (!root || document.querySelector("dialog[open]")) return;
-  if (e.key.toLowerCase() !== "z" || e.altKey || e.shiftKey || e.repeat) return;
+  const name = e.key.toLowerCase();
+  if (!["z", "s"].includes(name) || e.altKey || e.shiftKey || e.repeat) return;
   if (e.target.matches("input:not([type=checkbox],[type=range]),select")) return;
+  if (name === "s" && (e.ctrlKey || e.metaKey)) return;
   e.preventDefault();
-  undo();
+  if (name === "z") return void undo();
+  const all = Object.keys(SOUND);
+  look(all[(all.indexOf(state.preferences.sound) + 1) % all.length]);
 });
 
 // What is below the edge of a panel fades out, so that it is seen that there is more.

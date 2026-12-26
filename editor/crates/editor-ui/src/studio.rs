@@ -153,6 +153,15 @@ struct Play {
     to: f64,
 }
 
+/// A picture of the frequencies on one track.
+#[derive(Deserialize)]
+struct Columns {
+    track: usize,
+    from: f64,
+    to: f64,
+    steps: usize,
+}
+
 /// Where a part starts and ends, in seconds.
 #[derive(Deserialize)]
 struct PartEdges {
@@ -800,6 +809,15 @@ impl Studio {
         let mut audio = lock(&self.0.audio);
         let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
         audio.play(play.track, play.from, play.to)
+    }
+
+    /// The frequencies that are heard on one track, as a column of shades for each step.
+    pub(crate) fn spectrum(&self, input: Value) -> Result<Vec<u8>> {
+        let wanted: Columns = read(input)?;
+        let mut audio = lock(&self.0.audio);
+        let audio = audio.as_mut().ok_or("the recordings are not open yet")?;
+        let columns = wanted.steps.clamp(1, 4000);
+        audio.spectrum(wanted.track, wanted.from, wanted.to, columns)
     }
 
     /// Has the cut copy of a session follow what was changed, a moment after the last change and on

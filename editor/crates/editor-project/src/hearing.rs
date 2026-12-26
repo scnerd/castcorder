@@ -1,4 +1,5 @@
 use crate::progress::{Together, Tracker};
+use crate::spectrum::{ROWS, Spectrum, shade};
 use crate::{
     Episode, Library, Progress, Reel, Result, ShowStyle, Step, TrackKind, samples, sources,
 };
@@ -27,6 +28,8 @@ pub struct Audio {
     /// Loudness of each reel that is not music, for drawing.
     levels: Vec<Option<Levels>>,
     recordings: HashMap<PathBuf, Recording>,
+    /// The loudest frequency on each reel that a picture was made of, in dB.
+    loudest: HashMap<usize, f64>,
 }
 
 /// About how long the work on an hour of one recording takes, in seconds on a desktop with a
@@ -217,6 +220,7 @@ pub fn listen(
         speakers,
         levels,
         recordings: HashMap::new(),
+        loudest: HashMap::new(),
     })
 }
 
@@ -510,6 +514,72 @@ impl Audio {
         let mut mono = Vec::new();
         read(&mut self.sources, reel, span, &mut mono)?;
         Ok(mono.into_iter().map(|s| s as f32).collect())
+    }
+
+    /// Which frequencies are heard on a reel from `from` to `to`, in `columns` columns of
+    /// [`ROWS`] shades, the lowest frequency first (V2). One shade means the same loudness all
+    /// through a reel, so stretches can be compared.
+    pub fn spectrum(&mut self, reel: usize, from: f64, to: f64, columns: usize) -> Result<Vec<u8>> {
+        let rate = self.episode.rate;
+        let length = self.episode.length() as f64 / f64::from(rate);
+        let mut look = Spectrum::new(rate);
+        let loudest = match self.loudest.get(&reel) {
+            Some(known) => *known,
+            None => {
+                // Few looks are enough to know how loud someone talks.
+                let some = self.loudness(&mut look, reel, 0.0, length, 1500, 1)?;
+                let mut tops: Vec<f64> = (some.chunks(ROWS))
+                    .map(|column| column.iter().copied().fold(f64::MIN, f64::max))
+                    .collect();
+                tops.sort_by(f64::total_cmp);
+                let loudest = tops[tops.len() * 98 / 100].max(-60.0);
+                self.loudest.insert(reel, loudest);
+                loudest
+            }
+        };
+        // Between two columns that are far apart something short would be missed.
+        let apart = (to - from) / columns as f64 * f64::from(rate);
+        let looks = (apart / look.size() as f64 * 2.0).ceil().clamp(1.0, 6.0) as usize;
+        let loud = self.loudness(&mut look, reel, from, to, columns, looks)?;
+        Ok(loud.into_iter().map(|l| shade(l, loudest)).collect())
+    }
+
+    /// The loudest of `looks` looks in each of `columns` parts of a stretch, for each row.
+    fn loudness(
+        &mut self,
+        look: &mut Spectrum,
+        reel: usize,
+        from: f64,
+        to: f64,
+        columns: usize,
+        looks: usize,
+    ) -> Result<Vec<f64>> {
+        let rate = self.episode.rate;
+        let reel = self.episode.reels.get(reel).ok_or("no such track")?;
+        let size = look.size() as i64;
+        let steps = columns * looks;
+        let apart = (to - from) * f64::from(rate) / steps as f64;
+        // Looks that overlap are read together.
+        let ahead = if apart < size as f64 { BLOCK } else { size };
+        let mut held = Span::new(0, 0);
+        let mut mono = Vec::new();
+        let mut rows = [0.0; ROWS];
+        let mut all = vec![f64::MIN; columns * ROWS];
+        for step in 0..steps {
+            let middle = from * f64::from(rate) + (step as f64 + 0.5) * apart;
+            let start = middle as i64 - size / 2;
+            if start < held.start || start + size > held.end {
+                held = Span::new(start, start + ahead.max(size));
+                read(&mut self.sources, reel, held, &mut mono)?;
+            }
+            let at = (start - held.start) as usize;
+            look.look(&mono[at..at + size as usize], &mut rows);
+            let column = &mut all[step / looks * ROWS..][..ROWS];
+            for (out, row) in column.iter_mut().zip(&rows) {
+                *out = out.max(*row);
+            }
+        }
+        Ok(all)
     }
 
     /// Writes stretches of the episode one after another, a second apart, as one WAV for each track

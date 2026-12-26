@@ -20,6 +20,7 @@ editor-core.workspace = true
 editor-find.workspace = true
 editor-sesx.workspace = true
 editor-words.workspace = true
+rustfft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

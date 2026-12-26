@@ -56,6 +56,70 @@ function shape(g, data, x0, x1, mid, half, colour) {
   }
 }
 
+// ---- frequencies
+
+const ROWS = 96; // as the app sends them, the lowest first
+
+const pixel = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+function rgb(colour) {
+  pixel.fillStyle = colour;
+  pixel.fillRect(0, 0, 1, 1);
+  return pixel.getImageData(0, 0, 1, 1).data;
+}
+
+// From the colour of the clip, where nothing is heard, to that of its waveform and on to the ink.
+const shades = new Map();
+function ramp(track) {
+  const c = `t${track.colour}`;
+  const key = [colours[`${c}body`], colours[`${c}wave`], colours.ink].join();
+  if (!shades.has(key)) {
+    const stops = [colours[`${c}body`], colours[`${c}wave`], colours.ink].map(rgb);
+    const all = Array.from({ length: 256 }, (_, v) => {
+      // The quietest third is mostly the noise of the room.
+      const q = Math.max(0, v / 255 - 0.22) / 0.78;
+      const [a, b, t] = q < 0.65 ? [stops[0], stops[1], (q / 0.65) ** 1.3] : [stops[1], stops[2], (q - 0.65) / 0.35];
+      return [0, 1, 2].map((k) => a[k] + (b[k] - a[k]) * t);
+    });
+    shades.set(key, all);
+  }
+  return { key, all: shades.get(key) };
+}
+
+// Pictures of frequencies: {from, to, shades}, where `shades` is a column of rows for each step.
+function painted(sound, track) {
+  const { key, all } = ramp(track);
+  if (sound.key === key) return sound.picture;
+  const wide = sound.shades.length / ROWS;
+  const picture = new OffscreenCanvas(wide, ROWS);
+  const g = picture.getContext("2d");
+  const data = g.createImageData(wide, ROWS);
+  sound.shades.forEach((v, i) => {
+    const at = ((ROWS - 1 - (i % ROWS)) * wide + Math.floor(i / ROWS)) * 4;
+    [data.data[at], data.data[at + 1], data.data[at + 2]] = all[v];
+    data.data[at + 3] = 255;
+  });
+  g.putImageData(data, 0, 0);
+  Object.assign(sound, { key, picture });
+  return picture;
+}
+
+// Draws what is heard from `a` to `b` between two places across.
+function frequencies(g, sound, track, a, b, x0, x1, y, h) {
+  if (!sound || x1 <= x0 || b <= a) return;
+  const picture = painted(sound, track);
+  const each = picture.width / (sound.to - sound.from);
+  g.drawImage(picture, (a - sound.from) * each, 0, (b - a) * each, ROWS, x0, y, x1 - x0, h);
+}
+
+// How the room of a clip is shared out: the frequencies above the waveform, or only one of them.
+// Both need some room to be of use.
+export function split(mode, y, h) {
+  if (mode === "wave") return { wave: [y, h] };
+  if (mode === "spectrum" || h < 44) return { sound: [y, h] };
+  const top = Math.round(h * 0.62);
+  return { sound: [y, top], wave: [y + top, h - top] };
+}
+
 // Whether the window is so low that everything around the tracks has to be smaller.
 const short = () => innerHeight < 820;
 
@@ -195,8 +259,13 @@ export function drawBefore(cv, view) {
       said = Math.max(3, x(a)) + g.measureText("breath ").width;
       g.fillText("breath", Math.max(3, x(a)), y + h - 7);
     }
-    const data = view.take(track.index, view.from, view.to);
-    shape(g, data, 0, w, body + bh / 2, bh / 2 - 4, colours[`t${track.colour}wave`]);
+    const show = split(view.mode, body, bh);
+    if (show.sound) frequencies(g, view.sound(track.index), track, view.from, view.to, 0, w, ...show.sound);
+    if (show.wave) {
+      const [top, tall] = show.wave;
+      const data = view.take(track.index, view.from, view.to);
+      shape(g, data, 0, w, top + tall / 2, Math.max(1, tall / 2 - (show.sound ? 2 : 4)), colours[`t${track.colour}wave`]);
+    }
     // What goes is dimmed, as a trimmed clip is.
     g.globalAlpha = 0.62;
     g.fillStyle = colours.well;
@@ -257,6 +326,30 @@ export function drawBefore(cv, view) {
   if (view.playing === "before") needle(g, x(view.head), L.all);
 }
 
+// The frequencies as cut: each stretch that stays, faded in over the end of the one before.
+function after(g, view, track, x, [y, h]) {
+  const sound = view.sound(track.index);
+  let from = view.from;
+  let fade = 0;
+  for (const cut of [...view.made, null]) {
+    const to = cut ? cut.cut_out + cut.fade / 2 : view.to;
+    // Where a moment of this stretch is once cut.
+    const shift = x(view.after(from + fade / 2)) - x(from + fade / 2);
+    const place = (t) => x(t) + shift;
+    const steps = Math.ceil(place(from + fade) - place(from));
+    for (let k = 0; k < steps; k++) {
+      const [a, b] = [from + (fade * k) / steps, from + (fade * (k + 1)) / steps];
+      g.globalAlpha = Math.sin((((k + 0.5) / steps) * Math.PI) / 2);
+      frequencies(g, sound, track, a, b, place(a), place(b), y, h);
+    }
+    g.globalAlpha = 1;
+    frequencies(g, sound, track, from + fade, to, place(from + fade), place(to), y, h);
+    if (!cut) return;
+    fade = cut.fade;
+    from = cut.cut_in - fade / 2;
+  }
+}
+
 // As cut: the clips overlap for the length of each fade.
 export function drawAfter(cv, view) {
   const { made, tape } = view;
@@ -272,12 +365,17 @@ export function drawAfter(cv, view) {
       clip(g, row, from, joins[i]?.[1] ?? end, i ? "" : track.name);
       g.restore();
     });
+    const show = split(view.mode, body, bh);
+    if (show.sound) after(g, view, track, x, show.sound);
     g.fillStyle = colours[`t${track.colour}`];
     g.globalAlpha = 0.3;
     for (const [a, b] of joins) g.fillRect(a, body, b - a, bh);
     g.globalAlpha = 1;
-    const data = view.edited(track.index);
-    shape(g, data, 0, end, body + bh / 2, bh / 2 - 4, colours[`t${track.colour}wave`]);
+    if (show.wave) {
+      const [top, tall] = show.wave;
+      const data = view.edited(track.index);
+      shape(g, data, 0, end, top + tall / 2, Math.max(1, tall / 2 - (show.sound ? 2 : 4)), colours[`t${track.colour}wave`]);
+    }
     g.strokeStyle = colours.cut;
     g.lineWidth = 2;
     for (const [a, b] of joins) {
@@ -294,7 +392,7 @@ export function drawAfter(cv, view) {
 }
 
 // A longer part and what is around it: what goes is dimmed, between two edges that can be dragged.
-export function drawPart(cv, { peaks, tracks, from, to, cut_out, cut_in, out, head, room }) {
+export function drawPart(cv, { peaks, sounds, mode, tracks, from, to, cut_out, cut_in, out, head, room }) {
   const shown = tracks.filter((t) => peaks[t.index]);
   // The tracks share `room` pixels, if that is given.
   const fair = room ? Math.min(90, room / shown.length - 4) : shown.length > 3 ? 30 : 40;
@@ -308,7 +406,12 @@ export function drawPart(cv, { peaks, tracks, from, to, cut_out, cut_in, out, he
     g.beginPath();
     g.roundRect(0, y, w, each, 4);
     g.fill();
-    shape(g, peaks[track.index], 0, w, y + each / 2, each / 2 - 2, colours[`t${track.colour}wave`]);
+    const show = split(mode, y, each);
+    if (show.sound) frequencies(g, sounds.get(track.index), track, from, to, 0, w, ...show.sound);
+    if (show.wave) {
+      const [top, tall] = show.wave;
+      shape(g, peaks[track.index], 0, w, top + tall / 2, tall / 2 - 2, colours[`t${track.colour}wave`]);
+    }
     font(g, 12);
     g.fillStyle = colours.ink;
     g.fillText(track.name, 6, y + 13);

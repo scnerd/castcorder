@@ -210,7 +210,7 @@ function picture(head = null) {
   if (!root || !view || !cur()) return;
   // The words get what the tracks leave.
   const room = matchMedia(editor.FIT).matches ? root.clientHeight * 0.42 : 0;
-  drawPart($("tracks"), { ...view, tracks: tracks(), head, room, out: isOut(cur()) });
+  drawPart($("tracks"), { ...view, mode: state.preferences.sound, tracks: tracks(), head, room, out: isOut(cur()) });
 }
 
 // Its edges can be dragged. A click plays from there.
@@ -440,9 +440,10 @@ async function load(part, key) {
   wanted = key;
   const stay = staying;
   const [from, to] = [Math.max(0, part.cut_out - BESIDE), Math.min(project().length, part.cut_in + BESIDE)];
-  const peaks = await attempt(() => ask("overview", { steps: 1200, from, to }));
-  if (!peaks || !root || wanted !== key || at !== part.id) return;
-  view = { key, id: part.id, from, to, peaks, cut_out: part.cut_out, cut_in: part.cut_in };
+  const both = await attempt(() => Promise.all([ask("overview", { steps: 1200, from, to }), editor.sounds(from, to, 1600)]));
+  if (!both || !root || wanted !== key || at !== part.id) return;
+  const [peaks, sounds] = both;
+  view = { key, id: part.id, from, to, peaks, sounds, cut_out: part.cut_out, cut_in: part.cut_in };
   text.draw(part);
   picture();
   if (other && !stay) text.show();
@@ -627,6 +628,16 @@ export function stop() {
   root = null;
   foot = null;
   view = null;
+}
+
+// Something else is to be seen on the tracks. What is loaded may lack it.
+export async function look() {
+  if (view && !view.sounds.size) {
+    const now = view;
+    const all = await attempt(() => editor.sounds(now.from, now.to, 1600));
+    if (all) now.sounds = all;
+  }
+  if (!playing) picture();
 }
 
 export const place = () => at;

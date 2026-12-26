@@ -19,21 +19,33 @@ Rules carry an id so tests can name them. Never reuse an id.
 ### Suggestions and decisions
 
 - **D1** A recording is never changed. An edit is a list of suggestions plus the decisions on them.
+
 - **D2** Accept takes the edit as it stands on screen, not the original suggestion.
+
 - **D3** A marker is independent of the decision: open, accepted and rejected cuts can all carry one.
+
 - **D4** Finding suggestions again never reopens, moves or removes one a person has touched, and
   never proposes the same spot again.
+
 - **D5** Two accepted cuts never collide. Accepting one that would is refused, naming the other.
+
 - **D6** Only proposed cuts can be edited. There is no way to draw a new one, except for where the
   show starts and ends (L4).
+
 - **D7** The app never asks for a choice before the person can see and hear what it does. Setting an
   episode up asks only what the slow work needs. Everything else is chosen beside the timeline, and
   what nobody has touched follows at once.
+
 - **D8** Longer parts, cuts and writing the edit are tabs of one view, open in any order. Every answer
   can be changed on any of them, before and after the edit is written, and undo shows what it took
   back.
+
 - **D9** The editor fits its window. The tracks take whatever room is left, and a list that goes on
   below its edge shows that it does.
+
+- **V2** The tracks show what is heard as waveforms, as the frequencies in it, or as both, the
+  frequencies on top. How dark a frequency is goes by how loud it seems to an ear, and compares all
+  through a track.
 
 ### Cuts and time
 

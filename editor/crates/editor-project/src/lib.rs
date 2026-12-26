@@ -15,6 +15,7 @@ mod parts;
 mod progress;
 mod project;
 mod show;
+mod spectrum;
 
 pub use episode::{Episode, Input, LooseFile, Reel, TrackKind, episode, guess_kind, sources};
 pub use explain::{Left, cut_mark, explain_cut, explain_left, left_mark};
