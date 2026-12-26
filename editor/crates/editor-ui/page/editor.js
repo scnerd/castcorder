@@ -1,6 +1,7 @@
 // The editor: one view of the episode with tabs for its transcript with the longer parts, its cuts and writing it.
 // They can be gone through in any order, and whatever was answered can be changed on any of them.
 import { ask, attempt, button, change, el, episode, say, show, state } from "/app.js";
+import { tip } from "/tips.js";
 import { clock, drawOver, overAt } from "/draw.js";
 import * as parts from "/parts.js";
 import * as pass from "/pass.js";
@@ -18,6 +19,7 @@ let root = null; // the editor while it is on the page
 let tab = null; // which tab is open, once that is known
 let tuned = null; // whether the settings are shown, once that is known
 let peaks = [];
+let gaps = []; // where each track has nothing in the session, by track: [from, to]
 export let tuner = null; // the settings beside the timeline
 
 const $ = (id) => root?.querySelector(`#${id}`);
@@ -29,8 +31,10 @@ export const once = (work) => (line = line.then(work, work));
 
 export const tracks = () =>
   project()
-    .tracks.map((t, index) => ({ ...t, index, colour: index % 6 }))
-    .filter((t) => t.kind !== "music");
+    .tracks.map((t, index) => ({ ...t, index, colour: index % 6, gaps: gaps[index] || [] }))
+    .filter((t) => t.kind !== "music" && !silent(t));
+// Whether nothing on a track is heard, as on one that is muted.
+const silent = ({ gaps }) => gaps.length === 1 && gaps[0][0] === 0 && gaps[0][1] >= project().length - 0.01;
 
 export const shows = (name) => Boolean(root) && tab === name;
 
@@ -363,6 +367,7 @@ const size = new ResizeObserver(redraw);
 const inside = new MutationObserver(() => root && fade());
 
 export async function start(app, wanted) {
+  gaps = (await attempt(() => ask("gaps"))) || [];
   // Longer parts are suggested first, as the small cuts in one need no answer once it is gone.
   const untouched = project().cuts.every((c) => c.decision === "open");
   const waiting = project().parts.some((p) => p.choice === "open");
@@ -386,6 +391,7 @@ export async function start(app, wanted) {
   go(tab);
   size.observe(app);
   size.observe($("bench"));
+  if (tracks().some((t) => t.gaps.length)) tip("gaps");
   for (const node of [$("bench"), tuner.node]) {
     node.addEventListener("scroll", fade, true);
     node.addEventListener("toggle", fade, true);
@@ -407,6 +413,6 @@ export function forget() {
   tab = null;
   tuned = null;
   kept = null;
-  peaks = [];
+  [peaks, gaps] = [[], []];
   for (const one of Object.values(VIEWS)) one.forget();
 }

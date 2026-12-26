@@ -977,3 +977,48 @@ fn l12_what_was_lost_is_listed_and_cut_only_when_asked_for() {
     };
     assert!(from <= at(2.7) && to == at(4.2), "{from} {to}");
 }
+
+#[test]
+fn v3_what_a_session_leaves_out_or_mutes_is_not_heard() {
+    let desk = Desk::new();
+    desk.speaker("ann.wav", ANN);
+    let (path, text) = session(&desk);
+    let mute = |id: &str, on: u8| {
+        format!(
+            r#"<component componentID="Audition.Mute" id="{id}" name="Mute" powered="true">
+              <parameter index="0" parameterValue="0"/>
+              <parameter index="1" name="mute" parameterValue="{on}"/></component>"#
+        )
+    };
+    let gaps = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        let (_, mut audio) = desk.open(Input::Session(path.clone()));
+        let reel = &audio.episode().reels[0];
+        let gaps = reel.gaps(audio.episode().length());
+        for gap in &gaps {
+            let seconds = |at: i64| at as f64 / f64::from(RATE);
+            let heard = audio.play(0, seconds(gap.start), seconds(gap.end)).unwrap();
+            assert!(heard.iter().all(|s| *s == 0.0));
+            let all = audio.words(*gap);
+            let middle = |w: &editor_find::Word| i64::midpoint(w.at.start, w.at.end);
+            assert!(
+                !all.iter()
+                    .any(|(_, w)| gap.start < middle(w) && middle(w) < gap.end)
+            );
+        }
+        gaps
+    };
+    let span = |from, to| Span::new(at(from), at(to));
+    assert_eq!(gaps(&text), [span(0.0, 1.0), span(6.0, 12.5)]);
+    // Its first clip is muted.
+    let first = |on| text.replacen("<fadeIn", &format!("{}<fadeIn", mute("clipMute", on)), 1);
+    assert_eq!(gaps(&first(0)), [span(0.0, 1.0), span(6.0, 12.5)]);
+    assert_eq!(gaps(&first(1)), [span(0.0, 12.5)]);
+    // The whole track is.
+    let track = format!(
+        "</trackParameters><trackAudioParameters>{}</trackAudioParameters>",
+        mute("trackMute", 1)
+    );
+    let muted = text.replacen("</trackParameters>", &track, 1);
+    assert_eq!(gaps(&muted), [span(0.0, 21.0)]);
+}

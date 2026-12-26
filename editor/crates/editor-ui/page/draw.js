@@ -171,6 +171,29 @@ function clip(g, { track, y, h, head }, x0, x1, name) {
   }
 }
 
+// Where a track has nothing: what the session leaves out or has muted (V3).
+function empty(g, spans, x, y, h, left, right) {
+  g.save();
+  g.beginPath();
+  for (const [from, to] of spans) {
+    const [a, b] = [Math.max(left, x(from)), Math.min(right, x(to))];
+    if (b - a > 1) g.rect(a, y, b - a, h);
+  }
+  g.clip();
+  g.globalAlpha = 1;
+  g.fillStyle = colours.well;
+  g.fillRect(left, y, right - left, h);
+  g.strokeStyle = colours.line;
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let at = left - h - ((left - h) % 9); at < right; at += 9) {
+    g.moveTo(at, y + h);
+    g.lineTo(at + h, y);
+  }
+  g.stroke();
+  g.restore();
+}
+
 function curve(g, a, b, y, h, falling) {
   g.beginPath();
   for (let k = 0; k <= 24; k++) {
@@ -278,6 +301,7 @@ export function drawBefore(cv, view) {
       const data = view.take(track.index, view.from, view.to);
       shape(g, data, 0, w, top + tall / 2, Math.max(1, tall / 2 - (show.sound ? 2 : 4)), colours[`t${track.colour}wave`]);
     }
+    empty(g, track.gaps, x, body, bh, 0, w);
     // What goes is dimmed, as a trimmed clip is.
     g.globalAlpha = 0.62;
     g.fillStyle = colours.well;
@@ -395,6 +419,8 @@ export function drawAfter(cv, view) {
       shape(g, data, 0, end, top + tall / 2, Math.max(1, tall / 2 - (show.sound ? 2 : 4)), colours[`t${track.colour}wave`]);
       g.restore();
     }
+    for (const { from, to, shift } of stays)
+      empty(g, track.gaps, (t) => x(Math.max(from, Math.min(to, t)) + shift), body, bh, 0, Math.min(w, end));
     g.strokeStyle = colours.cut;
     g.lineWidth = 2;
     for (const { a, b, falling } of fades) curve(g, a, b, body + 2, bh - 4, falling);
@@ -492,6 +518,7 @@ export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cu
       const place = (t) => Math.round(((t - a) / (b - a)) * data.length);
       shape(g, data.slice(place(start), place(end) + 1), x(start), x(end), top + tall / 2, tall / 2 - 2, colours[`t${track.colour}wave`]);
     }
+    empty(g, track.gaps, x, y, each, 0, w);
     for (const cut of shown) {
       const there = on(cut, track.name);
       if (!there) continue;

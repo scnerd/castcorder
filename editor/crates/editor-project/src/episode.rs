@@ -48,6 +48,32 @@ pub struct Reel {
     pub kind: TrackKind,
     /// Each clip and the file it plays, in time order.
     pub clips: Vec<(Clip, PathBuf)>,
+    /// Which of them are not heard, by where they are in the list.
+    pub muted: BTreeSet<usize>,
+}
+
+impl Reel {
+    /// The clips that are heard.
+    pub fn heard(&self) -> impl Iterator<Item = &(Clip, PathBuf)> {
+        let all = self.clips.iter().enumerate();
+        all.filter(|(i, _)| !self.muted.contains(i)).map(|(_, c)| c)
+    }
+
+    /// Where nothing is heard, up to `end` (V3).
+    pub fn gaps(&self, end: i64) -> Vec<Span> {
+        let mut heard: Vec<Span> = self.heard().map(|(clip, _)| clip.at).collect();
+        heard.sort_by_key(|at| at.start);
+        heard.push(Span::new(end, end));
+        let mut gaps = Vec::new();
+        let mut from = 0;
+        for at in heard {
+            if at.start > from {
+                gaps.push(Span::new(from, at.start));
+            }
+            from = from.max(at.end);
+        }
+        gaps
+    }
 }
 
 /// Everything that was opened, on one timeline.
@@ -69,7 +95,7 @@ impl Episode {
     /// Where there is music. Pauses under it are left alone (Q1).
     pub fn music(&self) -> Vec<Span> {
         let music = self.reels.iter().filter(|r| r.kind == TrackKind::Music);
-        music.flat_map(|r| r.clips.iter().map(|c| c.0.at)).collect()
+        music.flat_map(|r| r.heard().map(|c| c.0.at)).collect()
     }
 }
 
@@ -104,6 +130,10 @@ pub fn episode(input: &Input, kind: impl Fn(&str) -> TrackKind) -> Result<Episod
                 kind: kind(&track.name),
                 clips: (track.clips.iter())
                     .map(|c| (c.clip, found_from(path, &c.file)))
+                    .collect(),
+                muted: (track.clips.iter().enumerate())
+                    .filter(|(_, c)| c.muted)
+                    .map(|(i, _)| i)
                     .collect(),
             });
             Ok(Episode {
@@ -142,6 +172,7 @@ pub fn episode(input: &Input, kind: impl Fn(&str) -> TrackKind) -> Result<Episod
                     name,
                     kind,
                     clips: vec![(clip, file.path.clone())],
+                    muted: BTreeSet::new(),
                 });
             }
             Ok(Episode {
@@ -178,6 +209,6 @@ fn name_of(path: &Path) -> String {
 /// Every file that tracks of some kind play.
 pub fn sources(episode: &Episode, of: impl Fn(TrackKind) -> bool) -> Vec<PathBuf> {
     let reels = episode.reels.iter().filter(|r| of(r.kind));
-    let files: BTreeSet<&PathBuf> = reels.flat_map(|r| r.clips.iter().map(|c| &c.1)).collect();
+    let files: BTreeSet<&PathBuf> = reels.flat_map(|r| r.heard().map(|c| &c.1)).collect();
     files.into_iter().cloned().collect()
 }

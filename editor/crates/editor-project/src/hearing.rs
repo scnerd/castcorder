@@ -248,7 +248,7 @@ impl Talk {
     ) -> Self {
         let mut loud = Vec::new();
         for (reel, levels) in episode.reels.iter().zip(levels) {
-            let clips = reel.clips.iter().filter(|(_, played)| played == file);
+            let clips = reel.heard().filter(|(_, played)| played == file);
             let clips: Vec<_> = clips.map(|(clip, _)| clip).collect();
             let Some(levels) = levels.as_ref().filter(|_| !clips.is_empty()) else {
                 continue;
@@ -296,7 +296,7 @@ fn short(path: &Path) -> String {
 /// The words that a reel's clips play, where they play them.
 fn on_the_timeline(reel: &Reel, words: &HashMap<PathBuf, Vec<Word>>) -> Vec<Word> {
     let mut placed: Vec<Word> = Vec::new();
-    for (clip, file) in &reel.clips {
+    for (clip, file) in reel.heard() {
         let shift = clip.at.start - clip.source_start;
         for word in words.get(file).into_iter().flatten() {
             let at = Span::new(word.at.start + shift, word.at.end + shift);
@@ -320,7 +320,7 @@ fn read(
     mono.clear();
     mono.resize(span.len().max(0) as usize, 0.0);
     let mut samples = Vec::new();
-    for (clip, file) in reel.clips.iter().filter(|(c, _)| c.at.overlaps(span)) {
+    for (clip, file) in reel.heard().filter(|(c, _)| c.at.overlaps(span)) {
         let source = sources.get_mut(file).ok_or("a recording is not open")?;
         let part = Span::new(span.start.max(clip.at.start), span.end.min(clip.at.end));
         let shift = clip.source_start - clip.at.start;

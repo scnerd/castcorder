@@ -47,6 +47,10 @@ Rules carry an id so tests can name them. Never reuse an id.
   frequencies on top. How dark a frequency is goes by how loud it seems to an ear, and compares all
   through a track.
 
+- **V3** What a session leaves out of a track, or has muted, is not heard, not listened to and not
+  proposed for a cut, and shows as empty on the track. A track that is muted as a whole is not shown.
+  All of it stays in the cut copy, and in step.
+
 ### Cuts and time
 
 - **T1** A cut is a cut-out, a cut-in and a fade length, in samples. The fade is centred on both

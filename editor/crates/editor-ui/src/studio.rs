@@ -420,6 +420,7 @@ impl Studio {
             "undo" => self.undo(),
             "around" => self.around(read(input)?),
             "overview" => self.overview(read(input)?),
+            "gaps" => self.gaps(),
             "preferences" => {
                 let preferences: Preferences = read(input)?;
                 let before = self.library().preferences();
@@ -690,6 +691,10 @@ impl Studio {
             let show = self.library().show(&now.show)?;
             now.propose_parts(heard.find_parts(&now.style, &show.phrases));
             self.library().keep_project(now)?;
+        } else if of_silent_tracks(now, &heard) {
+            // It was found when a muted track still counted (V3).
+            now.propose(heard.find(&now.style), heard.episode().length())?;
+            self.library().keep_project(now)?;
         }
         *lock(&self.0.audio) = Some(heard);
         let now = now.clone();
@@ -934,6 +939,20 @@ impl Studio {
         }))
     }
 
+    /// Where each track has nothing to be heard.
+    fn gaps(&self) -> Result<Value> {
+        let audio = lock(&self.0.audio);
+        let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
+        let episode = audio.episode();
+        let seconds = |samples: i64| samples as f64 / f64::from(episode.rate);
+        let gaps = episode.reels.iter().map(|reel| {
+            let gaps = reel.gaps(episode.length()).into_iter();
+            gaps.map(|gap| (seconds(gap.start), seconds(gap.end)))
+                .collect::<Vec<_>>()
+        });
+        Ok(json!(gaps.collect::<Vec<_>>()))
+    }
+
     fn overview(&self, wanted: Overview) -> Result<Value> {
         let audio = lock(&self.0.audio);
         let audio = audio.as_ref().ok_or("the recordings are not open yet")?;
@@ -1175,6 +1194,17 @@ fn find_again(project: &mut Project, audio: &Audio, show: &Show) -> Result<()> {
     project.propose(audio.find(&project.style), audio.episode().length())?;
     project.propose_parts(audio.find_parts(&project.style, &show.phrases));
     Ok(())
+}
+
+/// Whether some cuts are about somebody who is not heard at all.
+fn of_silent_tracks(project: &Project, audio: &Audio) -> bool {
+    let reels = audio.episode().reels.iter();
+    let silent: Vec<&String> = (reels.filter(|r| r.heard().next().is_none()))
+        .map(|r| &r.name)
+        .collect();
+    let all = project.review.iter().flat_map(|r| r.suggestions());
+    let mut open = all.filter(|s| s.decision() == Decision::Open);
+    open.any(|s| s.proposal().speakers().any(|who| silent.contains(&who)))
 }
 
 fn name_of_step(step: Step) -> &'static str {

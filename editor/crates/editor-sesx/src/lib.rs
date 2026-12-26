@@ -45,6 +45,8 @@ pub struct SessionClip {
     pub id: i64,
     /// The clip's audio file, as the session's absolute path.
     pub file: String,
+    /// Whether it or its track is muted.
+    pub muted: bool,
     /// Where it is and which part of the file it plays.
     pub clip: Clip,
 }
@@ -133,6 +135,9 @@ impl Session {
                     return Err(refuse("audio at another sample rate"));
                 }
                 clips.push(read_clip(clip, *file, kind, &refuse)?);
+            }
+            if named(track, "trackAudioParameters").any(is_muted) {
+                clips.iter_mut().for_each(|c| c.muted = true);
             }
             clips.sort_by_key(|c| c.clip.at.start);
             tracks.push(SessionTrack {
@@ -287,6 +292,7 @@ fn read_clip(
     }
     Ok(SessionClip {
         id: number(clip, "id")?,
+        muted: is_muted(clip),
         file: file
             .attribute("absolutePath")
             .unwrap_or_default()
@@ -301,6 +307,15 @@ fn read_clip(
             },
         },
     })
+}
+
+/// Whether the mute button of a track or a clip is on.
+fn is_muted(node: Node) -> bool {
+    (node.children())
+        .filter(|n| n.attribute("componentID") == Some("Audition.Mute"))
+        .flat_map(|mute| mute.children())
+        .filter(|n| n.attribute("name") == Some("mute"))
+        .any(|n| n.attribute("parameterValue").is_some_and(|v| v != "0"))
 }
 
 /// Fade points count from the clip's start. Audition sometimes leaves stale ones behind that lie

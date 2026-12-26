@@ -10,6 +10,7 @@ const TIPS = {
   auto: ["Auto-accepted cuts are played too", "They count as unheard until you have heard them cut."],
   changed: ["A changed cut is unheard again", "J finds it."],
   away: ["The tracks stay where you put them", "F goes back to the playhead."],
+  gaps: ["Hatched parts are silent", "Your session has nothing there, or it is muted."],
   spot: ["Markers go where you click", "M puts one at this moment, on this speaker."],
 };
 
