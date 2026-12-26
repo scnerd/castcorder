@@ -671,7 +671,8 @@ fn LeftPage(
         }
         let mid_take = summary().is_some_and(|s| s.mid_take);
         let moving = progress().0 > 0 || ui.progress.with(|p| !p.is_empty());
-        crate::leftcall::waiting_line(mid_take, moving, &ui.sync.get()).to_string()
+        crate::leftcall::waiting_line(mid_take, moving, ui.sync_info.get(), &ui.sync.get())
+            .to_string()
     };
     let your_calls = move |_| {
         if let Some(el) = window()
@@ -688,6 +689,16 @@ fn LeftPage(
     // In the app's call window the home is the app's own window: the way
     // back hides this window and brings the home forward.
     let in_app = !local && super::contact_offer::bridge().is_some();
+    // A guest in a plain browser: this page is all that sends their
+    // recordings, so it says first, and large, whether they can go.
+    let guest = super::background::page_must_stay();
+    let goodbye = move || {
+        crate::leftcall::Goodbye::of(
+            ui.sync_info.get(),
+            ui.sync_left.get(),
+            ui.sync_recordings.get(),
+        )
+    };
     let staying = RwSignal::new(false);
     // The call's files are on this machine: where to find them, right after
     // the call. Not before anything was recorded.
@@ -755,9 +766,13 @@ fn LeftPage(
                 <h1>{move || summary().map(|s| if s.room.is_empty() { "the call".to_string() } else { s.room }).unwrap_or_default()}</h1>
                 {move || summary().and_then(|s| s.ended).map(|line| view! { <span id="left-ended">{line}</span> })}
                 <span class="muted" id="left-summary">{move || summary().map(|s| crate::leftcall::line(&s)).unwrap_or_default()}</span>
-                <div class="left-sync" hidden=move || sync_text().is_empty()>
-                    <div class="left-sync-head">
-                        <strong>{move || if sending() { "Sending your recordings to the host" } else { "Your recordings" }}</strong>
+                <div class="left-sync" class:guest=guest data-state=move || goodbye().key()
+                    hidden=move || !guest && sync_text().is_empty()>
+                    {guest.then(|| view! {
+                        <strong id="left-goodbye" role="status">{move || goodbye().headline()}</strong>
+                    })}
+                    <div class="left-sync-head" hidden=move || guest && !sending()>
+                        <strong hidden=guest>{move || if sending() { "Sending your recordings to the host" } else { "Your recordings" }}</strong>
                         <span hidden=move || !sending()>{move || format!("{}%", progress().2)}</span>
                     </div>
                     <div class="disk-bar" hidden=move || !sending() role="progressbar" aria-label="Recordings sent"
@@ -776,7 +791,7 @@ fn LeftPage(
                     <span class="small warn-text">{move || folder_note.get()}</span>
                 </div>
                 <div class="row">
-                    <button id="join" class="btn primary" on:click=on_join>"Rejoin"</button>
+                    <button id="join" class="btn" class:primary=!guest class:outline=guest on:click=on_join>"Rejoin"</button>
                     <button id="your-calls" class="btn outline" on:click=your_calls hidden=move || rejoin::load().is_empty()>"Your calls"</button>
                     <button id="left-settings" class="btn ghost" on:click=move |_| gone.summary.set(None)>"Change name or devices"</button>
                 </div>
@@ -1409,6 +1424,7 @@ pub(super) fn App() -> impl IntoView {
         sync: RwSignal::new(String::new()),
         sync_left: RwSignal::new(0),
         sync_recordings: RwSignal::new(0),
+        sync_info: RwSignal::new(Default::default()),
         sync_done: RwSignal::new(String::new()),
         muted: RwSignal::new(false),
         mute_tip: RwSignal::new(false),
@@ -1474,7 +1490,8 @@ pub(super) fn App() -> impl IntoView {
     // The tab title and icon say "recording" too, for a guest in another tab.
     Effect::new(move |_| {
         let take = ui.take.get();
-        let rec = take.starts_with("recording");
+        // Not after Leave, though the others' take may go on.
+        let rec = ui.joined.get() && take.starts_with("recording");
         if let Some(doc) = window().document() {
             doc.set_title(&if rec {
                 format!("REC {} - Castcorder", take_label(&take).to_lowercase())

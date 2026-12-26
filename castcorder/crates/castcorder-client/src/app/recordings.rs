@@ -278,7 +278,7 @@ pub(super) fn TakeToast(ui: Ui) -> impl IntoView {
 /// This device's tracks and where each stands: the track list (audio), and
 /// the video that waits for the host to pull it. Without the video a guest
 /// read "delivered" on every line while their camera's file was still here.
-fn my_rows(ui: Ui) -> Vec<(String, Delivery)> {
+pub(super) fn my_rows(ui: Ui) -> Vec<(String, Delivery)> {
     let mut listed: Vec<(String, bool)> = ui
         .tracks
         .get()

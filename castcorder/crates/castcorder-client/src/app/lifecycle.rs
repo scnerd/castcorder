@@ -370,7 +370,9 @@ pub(super) fn acquire_wake_lock(epoch: u32) {
             Err(e) => Err(e),
         };
         match r {
-            Ok(sentinel) if stale(epoch) => {
+            Ok(sentinel)
+                if stale(epoch) || (with_engine(|e| e.sync_only) && !background::awake()) =>
+            {
                 quiet(call(&sentinel, "release", &[]), "wake lock release")
             }
             Ok(sentinel) => {
@@ -382,12 +384,23 @@ pub(super) fn acquire_wake_lock(epoch: u32) {
     });
 }
 
+/// Let the screen sleep again.
+pub(super) fn release_wake_lock() {
+    if let Some(s) = with_engine(|e| e.wake.take()) {
+        info!("screen wake lock released");
+        quiet(call(&s, "release", &[]), "wake lock release");
+    }
+}
+
 /// The page became visible or the network came back: take the wake lock
 /// again, check the connection, and retry at once if one is waiting.
 pub(super) fn on_wake(ui: Ui) {
     if with_engine(|e| e.sync_only) {
         // A background sync waiting to reconnect tries at once.
         let epoch = join_epoch();
+        if background::awake() && visible() {
+            acquire_wake_lock(epoch);
+        }
         check_connection(ui, epoch);
         retry_now(ui, epoch);
         return;
@@ -396,11 +409,15 @@ pub(super) fn on_wake(ui: Ui) {
         return;
     }
     let epoch = join_epoch();
-    if string(&window().document().expect("document"), "visibilityState") == "visible" {
+    if visible() {
         acquire_wake_lock(epoch);
     }
     check_connection(ui, epoch);
     retry_now(ui, epoch);
+}
+
+fn visible() -> bool {
+    string(&window().document().expect("document"), "visibilityState") == "visible"
 }
 
 /// A click resumes a capture context that the autoplay policy suspended.
@@ -451,6 +468,7 @@ pub(super) fn leave(ui: Ui) {
     ui.camera_state.set(String::new());
     close_audio(engine.audio, engine.worklet);
     if let Some(s) = engine.wake {
+        // Taken again while recordings are on their way.
         quiet(call(&s, "release", &[]), "wake lock release");
     }
     // Backup microphones stop too (their last segment is closed first).
