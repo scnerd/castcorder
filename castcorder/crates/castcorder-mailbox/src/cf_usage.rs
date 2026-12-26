@@ -155,14 +155,17 @@ pub fn query(account: &str, host: &HostId, now_ms: u64) -> String {
     .to_string()
 }
 
+/// The text of [`total_query`], in a file of its own so that
+/// `deploy/relay-usage.mjs` sends Cloudflare the very same one after a deploy.
+const TOTAL_QUERY: &str = include_str!("cf_total_usage.graphql");
+
 /// As [`query`], for every host together: what Cloudflare bills the account
 /// for. (Sampling can skew it, so its budget needs a margin.)
 pub fn total_query(account: &str, now_ms: u64) -> String {
     let from = utc_date(now_ms.saturating_sub((WINDOW_DAYS - 1) * 86_400_000));
     let to = utc_date(now_ms);
-    let q = "query($account: String!, $from: Date!, $to: Date!) { viewer { accounts(filter: { accountTag: $account }) { callsTurnUsageAdaptiveGroups(filter: { date_geq: $from, date_leq: $to }, limit: 1) { sum { egressBytes } } } } }";
     serde_json::json!({
-        "query": q,
+        "query": TOTAL_QUERY,
         "variables": { "account": account, "from": from, "to": to },
     })
     .to_string()

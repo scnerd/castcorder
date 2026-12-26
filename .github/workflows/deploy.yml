@@ -264,3 +264,12 @@ jobs:
         run: |
           read -ra versions <<< "$VERSIONS"
           node deploy/smoke.mjs "$URL" "${versions[@]}"
+
+      # The limit on every host's relay use lets everyone through when its analytics query
+      # fails, so a query that stopped working would show nowhere else.
+      - name: Check the relay usage query
+        if: steps.gate.outputs.ready == 'true'
+        env:
+          CF_ANALYTICS_TOKEN: ${{ secrets.CF_ANALYTICS_TOKEN }}
+          RELAY_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node deploy/relay-usage.mjs
