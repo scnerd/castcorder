@@ -3,6 +3,7 @@ import { ask, attempt, button, change, el, say, state } from "/app.js";
 import { drawAfter, drawBefore, grab, layout, readColours } from "/draw.js";
 import * as editor from "/editor.js";
 import { FIT, go as open, key, once, shows, tracks, tuner, update } from "/editor.js";
+import { name, paragraphs, set } from "/lines.js";
 import { panel, stateOf } from "/scores.js";
 
 let root = null; // the tab's part of the page while it is open
@@ -470,19 +471,19 @@ function said() {
   const ums = new Map();
   for (const c of unit()) if (c.kind === "um") for (const word of goes(c, piece.words)) ums.set(word, c);
   const pauses = unit().filter((c) => c.kind !== "um");
-  const pause = (before) => {
-    while (pauses.length && pauses[0].gap[1] < before) box.append(mark(pauses[0], `${seconds(pauses.shift())} s pause`), " ");
+  const pause = (to, before) => {
+    while (pauses.length && pauses[0].gap[1] < before) to.append(mark(pauses[0], `${seconds(pauses.shift())} s pause`), " ");
   };
-  let last = null;
-  for (const word of piece.words) {
-    const [track, text, a, b] = word;
-    const um = ums.get(word);
-    pause((a + b) / 2);
-    if (track !== last) box.append(el("b", {}, `${project().tracks[track].name}: `));
-    last = track;
-    box.append(um ? mark(um, text) : text, " ");
-  }
-  pause(Infinity);
+  const show = (i) => {
+    const [, text, a, b] = piece.words[i];
+    const word = el("span", {});
+    pause(word, (a + b) / 2);
+    const um = ums.get(piece.words[i]);
+    word.append(um ? mark(um, text) : text);
+    return word;
+  };
+  for (const turn of paragraphs(piece.words)) box.append(name(turn.track), " ", ...set(piece.words, turn, show));
+  pause(box, Infinity);
 }
 
 // The cuts that are heard together, each to be left out by itself.

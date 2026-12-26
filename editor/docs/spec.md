@@ -153,6 +153,9 @@ Rules carry an id so tests can name them. Never reuse an id.
   what is only suggested is tinted. A cut takes the words that were picked and no others: without a
   pause beside them, its edge is where it is quietest between two words. Words right beside a cut
   join it, and putting some back can leave a cut on either side.
+- **L8** What is said is laid out by turns, not word by word. Where people talk at the same time, each
+  has a line, lined up in time under the one whose turn it is, for as long as it lasts. As a cut
+  takes that time from everyone, what others say meanwhile is selected along with it.
 
 ### The fast pass
 

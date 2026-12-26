@@ -29,6 +29,7 @@ tasks:
       - node crates/editor-ui/page-test/pass.mjs
       - node crates/editor-ui/page-test/parts.mjs
       - node crates/editor-ui/page-test/words.mjs
+      - node crates/editor-ui/page-test/lines.mjs
       - node crates/editor-ui/page-test/wait.mjs
       - node crates/editor-ui/page-test/tabs.mjs
       - node crates/editor-ui/page-test/line.mjs

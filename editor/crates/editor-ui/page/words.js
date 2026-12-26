@@ -2,6 +2,7 @@
 // out where it was said (L7).
 import { button, el, state } from "/app.js";
 import { clock } from "/draw.js";
+import { name, paragraphs, set } from "/lines.js";
 import { goes } from "/pass.js";
 import { stateOf } from "/scores.js";
 
@@ -50,26 +51,18 @@ export function stop() {
   sel = null;
 }
 
-// Lays out everything that is said, a line for each time someone starts.
+// Lays out everything that is said, a paragraph for each turn (L8).
 export function fill(words) {
   all = words.sort((x, y) => x[2] - y[2]);
-  const lines = [];
-  let line = null;
-  let who = null;
-  let last = 0;
-  nodes = all.map(([track, text, a, b], i) => {
-    if (track !== who || a - last > 4) {
-      line = el("p", {}, el("span", { class: "soft" }, `${clock(a)} ${project().tracks[track].name}`), " ");
-      lines.push(line);
-      who = track;
-    }
-    last = b;
+  nodes = all.map(([, text], i) => {
     const node = el("span", { class: "word" }, text);
     node.dataset.i = i;
-    line.append(node, " ");
     return node;
   });
   marks = all.map(() => "");
+  const lines = paragraphs(all).map((turn) =>
+    el("p", {}, el("span", { class: "soft" }, clock(turn.start)), " ", name(turn.track), " ", ...set(all, turn, (i) => nodes[i])),
+  );
   if (!lines.length) lines.push(el("p", { class: "soft" }, "Nothing is said in this episode."));
   box.replaceChildren(...lines, pop);
 }
@@ -115,7 +108,7 @@ function strike() {
 // The edges of the part on screen, and the words in the middle of a long one folded away.
 function handles() {
   box.querySelectorAll(".edge,.folded").forEach((n) => n.remove());
-  box.querySelectorAll(".word[hidden],p[hidden]").forEach((n) => (n.hidden = false));
+  box.querySelectorAll(".word[hidden],.lanes[hidden],p[hidden]").forEach((n) => (n.hidden = false));
   fold = null;
   if (!part) return;
   const going = [];
@@ -126,6 +119,7 @@ function handles() {
   if (!going.length) return;
   const edge = (name) => el("span", { class: "edge", "data-edge": name, title: "Drag this through the words" });
   nodes[going[0]].before(edge("cut_out"));
+  // Words of several people may end the part together. The last to start is not always the last line.
   nodes[going.at(-1)].after(edge("cut_in"));
   if (whole || going.length <= WORDS) return;
   const inner = going.slice(ENDS, -ENDS);
@@ -134,8 +128,8 @@ function handles() {
   const text = long < 60 ? `${long.toFixed(0)} s` : `${Math.floor(long / 60)} min ${Math.floor(long % 60)} s`;
   nodes[inner[0]].before(button(`... ${text} more`, unfold, { class: "link folded" }), " ");
   for (const i of inner) nodes[i].hidden = true;
-  for (const line of new Set(inner.map((i) => nodes[i].parentNode)))
-    line.hidden = !line.querySelector(".word:not([hidden]),.folded");
+  for (const line of new Set(inner.flatMap((i) => [nodes[i].closest(".lanes"), nodes[i].closest("p")])))
+    if (line) line.hidden = !line.querySelector(".word:not([hidden]),.folded");
 }
 
 function unfold() {
@@ -173,31 +167,46 @@ export function now(t) {
 
 // ---- what is selected
 
-const range = () => sel && [Math.min(sel.anchor, sel.focus), Math.max(sel.anchor, sel.focus)];
+// From when to when the words are that were picked, and the places of all words in between. A cut
+// takes that time from everyone, so what others say meanwhile is selected with it.
+const span = () => {
+  const [a, b] = [all[sel.anchor], all[sel.focus]];
+  return [Math.min(a[2], b[2]), Math.max(a[3], b[3])];
+};
+function chosen() {
+  if (!sel) return [];
+  const [from, to] = span();
+  const some = [];
+  for (let i = since(from - 15); i < all.length && all[i][2] < to; i++) {
+    const t = middle(all[i]);
+    if (i === sel.anchor || i === sel.focus || (t > from && t < to)) some.push(i);
+  }
+  return some;
+}
 
 // What is selected: from when to when, how many words, whether some of them stay or go as it is
 // now, and the small cuts they are in.
 export function selection() {
   if (!sel) return null;
-  const [a, b] = range();
-  const words = all.slice(a, b + 1);
-  const has = (...wanted) => marks.slice(a, b + 1).some((mark) => wanted.includes(mark));
+  const places = chosen();
+  const has = (...wanted) => places.some((i) => wanted.includes(marks[i]));
+  const [from, to] = span();
   return {
-    from: words[0][2],
-    to: Math.max(...words.map((w) => w[3])),
-    count: words.length,
+    from,
+    to,
+    count: places.length,
     stays: has("", "maybe", "small"),
     goes: has("gone", "maybe", "small"),
-    cuts: [...new Set(words.map((w) => small.get(w)).filter((id) => id !== undefined))],
+    cuts: [...new Set(places.map((i) => small.get(all[i])).filter((id) => id !== undefined))],
   };
 }
 
 export function select(anchor, focus) {
-  const before = range();
+  const before = chosen();
   sel = anchor === null ? null : { anchor, focus };
-  const after = range();
-  if (before) for (let i = before[0]; i <= before[1]; i++) nodes[i]?.classList.remove("sel");
-  if (after) for (let i = after[0]; i <= after[1]; i++) nodes[i].classList.add("sel");
+  const after = new Set(chosen());
+  for (const i of before) if (!after.has(i)) nodes[i].classList.remove("sel");
+  for (const i of after) nodes[i].classList.add("sel");
   offer();
   act.chosen();
 }
@@ -217,10 +226,13 @@ function offer() {
   };
   pop.replaceChildren(
     ...(now.stays ? [tool("Cut", "Delete", () => act.cut("cut"), { class: "b small go" })] : []),
-    ...(now.goes ? [tool(marks[range()[0]] === "maybe" ? "Keep" : "Put back", "R", act.keep)] : []),
+    ...(now.goes ? [tool(marks[chosen()[0]] === "maybe" ? "Keep" : "Put back", "R", act.keep)] : []),
     tool(now.count > 1 ? "Play these" : "Play from here", "Space", act.play),
   );
-  const [first, last] = range().map((i) => nodes[i]);
+  const places = chosen().filter((i) => !nodes[i].hidden);
+  const height = (i) => nodes[i].offsetTop;
+  const first = nodes[places.reduce((a, b) => (height(b) < height(a) ? b : a), places[0])];
+  const last = nodes[places.reduce((a, b) => (height(b) >= height(a) ? b : a), places[0])];
   const below = last.offsetTop + last.offsetHeight + 4;
   const fits = below + pop.offsetHeight < box.scrollTop + box.clientHeight || first.offsetTop < pop.offsetHeight + 4;
   pop.style.top = `${fits ? below : Math.max(first.offsetTop, box.scrollTop + pop.offsetHeight + 4) - pop.offsetHeight - 4}px`;
@@ -321,16 +333,16 @@ function listen() {
 function beside(i, by) {
   const at = nodes[i];
   const x = at.offsetLeft + at.offsetWidth / 2;
-  let line = null;
   let best = i;
+  let line = Infinity; // how far away the line is that `best` is on
   let away = Infinity;
-  for (let j = i + by; nodes[j]; j += by) {
+  // Lines that belong together are not in the order of their words, so some more are looked at.
+  for (let j = i - 150; j < i + 150; j++) {
     const node = nodes[j];
-    if (node.hidden || Math.abs(node.offsetTop - at.offsetTop) < 4) continue;
-    line ??= node.offsetTop;
-    if (Math.abs(node.offsetTop - line) > 4) break;
+    const down = node && !node.hidden ? (node.offsetTop - at.offsetTop) * by : 0;
+    if (down < 4 || down > line + 4) continue;
     const far = Math.abs(node.offsetLeft + node.offsetWidth / 2 - x);
-    if (far < away) [best, away] = [j, far];
+    if (down < line - 4 || far < away) [best, away, line] = [j, far, Math.min(line, down)];
   }
   return best;
 }
