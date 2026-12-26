@@ -62,6 +62,7 @@ await run(async () => {
   await word("yeast").click({ modifiers: ["Shift"] });
   await page.keyboard.press("Backspace");
   await until(async () => (await project()).parts.length === 1, "the cut");
+  await plays();
   await until(async () => (await again()).startsWith("Play"), "the cut to be heard once", 12);
   await word("Salt").click();
   await lit();
