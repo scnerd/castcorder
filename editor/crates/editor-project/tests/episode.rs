@@ -756,6 +756,17 @@ fn l9_what_was_heard_is_remembered_beside_the_project() {
     assert_eq!(hear(2.5, 5.5, true), [(1.0, 6.0)]);
     assert_eq!(hear(2.0, 4.0, false), [(1.0, 2.0), (4.0, 6.0)]);
     assert_eq!(hear(0.0, 9.0, false), []);
+
+    // At first a cut counted as heard once it had played as recorded. Those are taken back, once.
+    let file = desk.path(&format!("app/heard/{id}.json"));
+    std::fs::write(file, "[[1.0, 9.0]]").unwrap();
+    let doubt = || {
+        desk.library.doubt_heard(&id, &[(3.0, 4.0)]).unwrap();
+        desk.library.heard(&id).unwrap()
+    };
+    assert_eq!(doubt(), [(1.0, 3.0), (4.0, 9.0)]);
+    assert_eq!(hear(3.0, 4.0, true), [(1.0, 9.0)]);
+    assert_eq!(doubt(), [(1.0, 9.0)]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 // The transcript: the whole episode is listened to and edited here like a document. The longer parts
-// that may not belong in it come up one at a time (L1 to L10).
+// that may not belong in it come up one at a time (L1 to L11).
 import { ask, attempt, button, change, el, show, state } from "/app.js";
+import { clock } from "/draw.js";
 import * as editor from "/editor.js";
 import { key, once, update } from "/editor.js";
 import * as listen from "/listen.js";
@@ -14,6 +15,7 @@ const LONG = 25; // a part longer than this is played as its start and its end
 const START = 10; // seconds of each
 const END = 6;
 const SPEEDS = [1, 1.25, 1.5, 1.75, 2];
+const [SLOWEST, FASTEST] = [0.5, 5];
 const LAST = 3; // seconds that are heard again
 
 let root = null; // the tab's part of the page while it is open
@@ -21,7 +23,8 @@ let foot = null; // and what stays at the bottom of the window
 let at = null; // the id of the part on screen, if any
 let aside = false; // whether the person went elsewhere, so that no part comes up by itself
 let spot = 0; // where in the episode the last one was
-let noted = null; // the marker that a note can be written for
+let held = null; // the marker whose note is being written, whatever plays meanwhile
+let ahead = ""; // the note for the marker that is put down next
 let shown = null; // the part and edges that were last brought on screen
 
 const $ = (id) => root?.querySelector(`#${id}`) || foot?.querySelector(`#${id}`);
@@ -47,6 +50,7 @@ const joined = (all) => {
 const without = (all, from, to) =>
   all.flatMap(([a, b]) => [[a, Math.min(b, from)], [Math.max(a, to), b]].filter(([x, y]) => y - x > 0.001));
 const within = (all, from, to) => all.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, to) - Math.max(a, from)), 0);
+const unknown = (cuts) => cuts.some((c) => !knows(c));
 const knows = (cut) => within(heard, cut.cut_out, cut.cut_in) > (cut.cut_in - cut.cut_out) * 0.9;
 
 // How much of a stretch was heard, leaving out what is cut from it.
@@ -93,8 +97,9 @@ function tell() {
   const gone = parts().filter(isOut).reduce((sum, p) => sum + p.cut_in - p.cut_out, 0);
   const have = heard.reduce((sum, [a, b]) => sum + b - a, 0) - parts().filter(isOut).reduce((sum, p) => sum + within(heard, p.cut_out, p.cut_in), 0);
   const left = Math.max(0, all - gone - have);
-  $("left").textContent = left < 1 ? "All heard" : `${length(left)} unheard`;
-  $("unheard").disabled = left < 1;
+  const cuts = twice().length;
+  $("left").textContent = left >= 1 ? `${length(left)} unheard` : cuts ? `${cuts} cut${cuts === 1 ? "" : "s"} unheard` : "All heard";
+  $("unheard").disabled = left < 1 && !cuts;
   editor.redrawOver();
 }
 export const listened = () => (root ? heard : []);
@@ -104,7 +109,10 @@ export const listened = () => (root ? heard : []);
 let pos = 0; // the moment where it goes on from
 let through = false; // whether it goes on through the episode, or only a stretch is played
 let going = null; // the cuts that it goes on with
-let doing = null; // what is heard now: the kind of a stretch
+let exact = null; // the very spot that was clicked on the tracks, and on whose: {t, on}
+let doing = null; // what is heard now: the kind of a stretch,
+let redo = null; // where a pair of before and after starts over, if it was left during the first
+let heardNow = null; // and the stretch itself
 let from = null; // the last moment that was shown: {seg, t}
 let placed = false; // whether the person put the cursor somewhere since
 
@@ -116,7 +124,8 @@ export function quiet() {
   listen.stop();
   [through, going, from] = [false, null, null];
   text.now(null);
-  strip.at(null);
+  strip.at(pos, false);
+  latest();
   sounds(null);
   keep();
   tell();
@@ -130,21 +139,25 @@ function toggle() {
   if (playing()) {
     const went = through;
     quiet();
-    strip.show(pos);
     if (went && !placed) text.follow(pos);
     return;
   }
   const chosen = text.selection();
   if (chosen) return again(chosen);
-  goOn(placed ? (text.cursor() ?? pos) : pos);
+  goOn(placed ? (text.cursor() ?? pos) : where());
 }
+
+// Where it goes on by itself. A before without its after was no use, so that starts over.
+const where = () => redo ?? pos;
 
 function goOn(t) {
   if (t >= project().length - 0.1) t = 0;
-  [through, placed, from] = [true, false, null];
+  [through, placed, from, exact, redo] = [true, false, null, null, null];
   pos = land(made(), Math.max(0, t));
   going = cutNow();
-  listen.play(route(pos, (cuts) => cuts.some((c) => !knows(c))), moment, quiet);
+  text.hold(false);
+  strip.show(pos);
+  listen.play(route(pos, unknown), moment, quiet);
   sounds("run");
 }
 
@@ -154,8 +167,10 @@ function aloud(all) {
   going = null;
   const before = through;
   const list = all.filter((s) => s.to > s.from);
-  sounds(list[0].kind);
-  listen.play(list[Symbol.iterator](), moment, () => (before ? goOn(pos) : quiet()));
+  sounds(list[0].kind, list[0]);
+  text.hold(false);
+  strip.cover(list[0].from, list.at(-1).to);
+  listen.play(list[Symbol.iterator](), moment, () => (before ? goOn(where()) : quiet()));
 }
 
 // Some words at normal speed.
@@ -168,20 +183,29 @@ function repeat() {
   aloud([stretch(back(made(), t, LAST), t, "again")]);
 }
 
+const heardOf = (seg, a, b) => seg.kind !== "before" && hear(a, b);
+
 // Shows where the sound is, at `t` in the recording.
 function moment(t, seg) {
-  // Up to here it was heard, and what was left out on the way is known to be gone.
-  if (from?.seg === seg) hear(from.t, t);
+  // Up to here it was heard, and what was left out on the way is known to be gone. As recorded is
+  // only half of it: a cut counts once it was heard as it will be.
+  if (from?.seg === seg) heardOf(seg, from.t, t);
   else {
-    if (from) hear(from.t, from.seg.to);
-    hear(seg.from, t);
+    if (from) heardOf(from.seg, from.t, from.seg.to);
+    heardOf(seg, seg.from, t);
   }
   from = { seg, t };
-  if (going !== null) pos = t;
-  if (doing !== seg.kind) sounds(seg.kind);
+  if (going !== null) {
+    pos = t;
+    redo = seg.kind === "before" ? seg.from : null;
+  }
+  if (doing !== seg.kind || heardNow?.about !== seg.about) sounds(seg.kind, seg);
   text.now(t);
   if (going !== null && !placed) text.follow(t);
-  strip.at(t);
+  strip.at(t, true);
+  near();
+  latest();
+  announce();
   editor.at(t);
   const part = cur();
   // Half a minute of a long one is enough to know what it is.
@@ -243,60 +267,153 @@ function play() {
 
 // Only one of the two. Doing it again stops it.
 function only(which) {
+  // One that comes up on the way as recorded: straight on to how it is cut.
+  if (which === "after" && going !== null && doing === "before") {
+    [pos, redo] = [heardNow.to, null];
+    return aloud([{ ...heardNow, kind: "after", cuts: heardNow.about, pause: 0 }]);
+  }
   const cut = meant();
   if (!cut) return;
-  if (playing() && doing === which && going === null) return through ? goOn(pos) : quiet();
+  if (playing() && doing === which && going === null) return through ? goOn(where()) : quiet();
   aloud(which === "before" ? before(cut) : [alone(cut, "after")]);
 }
 
 // After something was changed, what that comes to is heard once.
 const result = () => state.preferences.play_after_drag && meant() && only("after");
 
-// On from the next moment that was not heard, leaving out what is only silence.
+// The stretches that were not heard, leaving out what is cut and what is too short to matter.
 function unheard() {
-  const all = made();
-  const gone = all.filter((c) => !c.quiet).reduce((left, c) => without(left, c.cut_out, c.cut_in), [[0, project().length]]);
-  const left = heard.reduce((some, [a, b]) => without(some, a, b), gone).filter(([a, b]) => b - a > 1);
-  const next = left.find(([, b]) => b > pos + 1) || left[0];
-  if (!next) return;
-  const t = pos > next[0] && pos < next[1] ? pos : next[0];
-  text.visit(t);
-  leave();
-  goOn(t);
+  const gone = made().filter((c) => !c.quiet).reduce((left, c) => without(left, c.cut_out, c.cut_in), [[0, project().length]]);
+  const stays = heard.reduce((some, [a, b]) => without(some, a, b), gone).filter(([a, b]) => b - a > 1);
+  // Also what leads up to a cut that nobody approved or heard.
+  const cuts = twice().map(({ starts, to }) => [starts, to + 0.5]);
+  return joined([...stays, ...cuts]);
 }
 
+// Plays on from the first moment that was not heard, or from the next one if it is there already.
+function resume() {
+  const all = unheard();
+  const now = all.findIndex(([a, b]) => pos >= a - 0.1 && pos < b);
+  const to = now === 0 && playing() ? (all[1] ?? all[0]) : all[0];
+  if (!to) return;
+  text.visit(to[0]);
+  aim(to[0], to[0]);
+  goOn(to[0]);
+}
+
+const named = (track) => project().tracks[track]?.name ?? null;
+
 // Goes to a moment, and plays on from there if it was playing.
-export function seek(t) {
+export function seek(t, track) {
   if (!root) return;
   text.visit(t);
   aim(t, t);
   if (playing()) return goOn(t);
-  [pos, placed] = [t, false];
+  exact = { t, on: named(track) };
+  [pos, placed, redo] = [t, false, null];
+  strip.at(t, false);
   strip.show(t);
   editor.at(t);
   tell();
 }
 
-function faster(speed) {
-  listen.setSpeed(speed);
-  for (const node of $("speeds").children) node.setAttribute("aria-pressed", String(+node.dataset.speed === speed));
-  if (going !== null) goOn(pos);
+// ---- the tracks and the text go together: what the tracks show is shaded in the text, and is
+// always in view there. Either one follows the other only when that would not be so.
+
+const near = () => ($("back").hidden = !strip.away());
+
+// The tracks show another stretch.
+function turned(from, to, hand) {
+  if (hand) text.hold(strip.away());
+  text.stretch(from, to, hand);
+  near();
+  editor.redrawOver();
 }
-const shiftSpeed = (by) => faster(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, SPEEDS.indexOf(listen.speed) + by))]);
+
+// The person scrolled the text.
+function scrolled() {
+  const t = text.elsewhere();
+  if (t !== null) strip.look(t);
+}
+
+// Back to where it plays, or where it would go on.
+function home() {
+  text.hold(false);
+  strip.show(playing() ? from.t : pos);
+  const { from: a, to: b } = strip.view();
+  text.stretch(a, b, true);
+  near();
+}
+export const seen = () => (root ? strip.view() : null);
+
+function faster(speed) {
+  if (!Number.isFinite(speed)) speed = listen.speed;
+  speed = Math.round(Math.max(SLOWEST, Math.min(FASTEST, speed)) * 100) / 100;
+  const other = speed !== listen.speed;
+  listen.setSpeed(speed);
+  for (const node of $("speeds").querySelectorAll("button")) node.setAttribute("aria-pressed", String(+node.dataset.speed === speed));
+  $("speed").value = speed;
+  if (other && going !== null) goOn(where());
+}
 
 // Says on the buttons what is heard.
-function sounds(kind) {
+function sounds(kind, seg) {
   doing = kind;
+  heardNow = seg;
   if (!root) return;
+  // Which of the two is heard is on the tracks, and what is heard is not struck out.
+  text.recorded(kind === "before" ? seg.about : []);
+  announce();
+  strip.draw();
   for (const which of ["before", "after"]) $(which).setAttribute("aria-pressed", String(kind === which));
   $("again").firstChild.textContent = kind ? "Pause" : text.selection() ? "Play these" : "Play";
 }
 
+// Says which of the two is heard, and a little ahead that a cut will be heard both ways.
+const SOON = 3; // seconds ahead
+function announce() {
+  const fast = listen.speed > 1;
+  let [kind, says] = ["", ""];
+  if (doing === "before") [kind, says] = [doing, "Before: as recorded"];
+  else if (doing === "after") [kind, says] = [doing, "After: with it cut"];
+  else if (doing === "edit" && fast) [kind, says] = ["soon", "At 1x around a cut"];
+  else if (doing === "run" && going !== null) {
+    const next = nextCuts().find(({ starts, from }) => pos < from && starts - pos < SOON * Math.max(1, listen.speed));
+    if (next?.twice) [kind, says] = ["soon", "Next: a new cut, before and after"];
+    else if (next && fast) [kind, says] = ["soon", "Next: a cut, at 1x"];
+  }
+  // The speed that was picked waits meanwhile.
+  $("speeds").classList.toggle("slow", fast && ["before", "after", "edit", "words", "again"].includes(doing));
+  if ($("which").textContent === says) return;
+  $("which").dataset.kind = kind;
+  $("which").textContent = says;
+}
+
+// The cuts that it comes to, and the ones of them that will be heard both ways. They are looked up
+// again when the cuts or what was heard are others.
+let looked = { of: null, by: null, all: [] };
+function nextCuts() {
+  if (looked.of !== project() || looked.by !== heard) looked = { of: project(), by: heard, all: listen.ahead(unknown) };
+  return looked.all;
+}
+const twice = () => nextCuts().filter((c) => c.twice);
+
 // ---- what is on the tracks
+
+// What stands over the cuts.
+function tags() {
+  const now = heardNow?.about?.[0];
+  const all = twice().map((c) => ({ ...c, text: "Before + after" }));
+  if (!now || (doing !== "before" && doing !== "after")) return all;
+  const [from, to] = [now.cut_out, Math.max(...heardNow.about.map((c) => c.cut_in))];
+  return [...all.filter((c) => c.to < from || c.from > to), { from, to, kind: doing, text: doing === "before" ? "Before" : "After" }];
+}
 
 // Everything that is cut or may be, for the tracks.
 function cuts() {
-  const all = made().map((c) => ({ ...c, on: true, now: c.part !== undefined && c.part === at }));
+  const same = (c) => (one) => one.id === c.id && one.part === c.part;
+  const back = doing === "before" ? heardNow.about : [];
+  const all = made().map((c) => ({ ...c, on: !back.some(same(c)), now: c.part !== undefined && c.part === at }));
   const open = opened().map(({ id, cut_out, cut_in, fade }) => ({ cut_out, cut_in, fade, part: id, on: false, now: id === at }));
   return [...all, ...open];
 }
@@ -364,22 +481,30 @@ function drop(edge, a, b) {
 function aim(a, b) {
   const part = parts().find((p) => p.choice !== "keep" && p.cut_out <= b && p.cut_in >= a);
   if (part && part.id === at) return;
-  [at, aside, noted] = [part?.id ?? null, !part, null];
+  [at, aside] = [part?.id ?? null, !part];
   shown = part ? key_(part) : null;
   render();
 }
-const leave = () => aim(pos, pos);
 
 function moved() {
-  placed = true;
+  [placed, exact] = [true, null];
   const word = text.selection() || text.word();
   if (!word) return;
   aim(word.from + 0.01, word.to - 0.01);
   if (!playing()) {
+    strip.at(text.cursor(), false);
     strip.show(text.cursor());
     editor.at(text.cursor());
-  }
+  } else strip.draw();
   offers();
+  latest();
+}
+
+// The mouse selects on the tracks.
+function select(a, b, done) {
+  text.choose(a, b);
+  if (done) moved();
+  else strip.draw();
 }
 
 // What a right click offers.
@@ -387,20 +512,21 @@ function menu() {
   const some = text.selection();
   const word = some || text.word();
   const cut = meant();
-  const flag = project().notes.find(([t]) => t > word.from - 0.05 && t < word.to + 0.05);
+  const near = (t) => (exact ? Math.abs(t - exact.t) < 0.1 : t > word.from - 0.05 && t < word.to + 0.05);
+  const flag = project().notes.find(([t]) => near(t));
   const known = share(word.from, word.to) === 1;
   return [
     { text: "Cut", hint: "Del", off: !word.stays, does: () => onWords("cut", word) },
     { text: "Cut and save as outtake", off: !word.stays, does: () => onWords("outtake", word) },
     { text: "Put back", off: !word.goes, does: () => onWords("keep", word) },
     null,
-    { text: "Play from here", does: () => goOn(some ? some.from : text.cursor()) },
+    { text: "Play from here", does: () => goOn(some ? some.from : spotted()) },
     { text: "Play this at 1x", does: () => again(word) },
     ...(cut ? [{ text: "Play as recorded", hint: "1", does: () => only("before") }, { text: "Play with it cut", hint: "2", does: () => only("after") }] : []),
     null,
     flag
       ? { text: "Remove the marker", does: () => unflag(flag[0]) }
-      : { text: "Add a marker", does: () => plant(some ? some.from : text.cursor()) },
+      : { text: "Add a marker", does: () => plant(some ? some.from : spotted()) },
     { text: known ? "Mark as not heard" : "Mark as heard", does: () => claim(word.from, word.to, !known) },
     null,
     { text: "Copy text", hint: "Ctrl+C", does: () => navigator.clipboard?.writeText(word.text).catch(() => {}) },
@@ -424,38 +550,77 @@ function offers() {
 
 // ---- markers
 
-const plant = (t, words = "") =>
+const plant = (t) =>
   once(async () => {
-    if (!root || !(await change("flag", { at: t, text: words }))) return;
-    noted = t;
+    if (!root || !(await change("flag", { at: t, text: ahead.trim(), on: exact?.on }))) return;
+    used();
     await changed();
   });
 const unflag = (t) =>
   once(async () => {
-    if (!root || !(await change("flag", { at: t, text: null }))) return;
-    noted = null;
-    await changed();
+    if (root && (await change("flag", { at: t, text: null }))) await changed();
   });
-const near = (t) => project().notes.find(([at]) => Math.abs(at - t) < 0.02);
+const noteAt = (t) => project().notes.find(([at]) => Math.abs(at - t) < 0.02);
+
+// The note that was written ahead is on a marker now.
+function used() {
+  ahead = "";
+  if (root) $("ahead").value = "";
+}
+
+// Where a marker would go: where the tracks were clicked, or the cursor was put, or where it is.
+const spotted = () => exact?.t ?? (placed ? (text.cursor() ?? pos) : pos);
+
+// The part that a marker would go on, if it is about that one.
+function subject(t) {
+  const part = !exact && cur();
+  return part && !(going !== null && !placed && (t < part.cut_out - 1 || t > part.cut_in + 1)) ? part : null;
+}
 
 // A marker on the part on screen, or if there is none, where it plays or the cursor is.
 function mark() {
-  const part = cur();
-  const t = going !== null && !placed ? pos : (text.cursor() ?? pos);
-  if (part && !(going !== null && !placed && (t < part.cut_out - 1 || t > part.cut_in + 1)))
+  const t = spotted();
+  if (subject(t))
     return here(async (part) => {
-      if (await change("mark_part", [part.id, part.marker === null ? "" : null])) await changed();
+      const puts = part.marker === null;
+      if (!(await change("mark_part", [part.id, puts ? ahead.trim() : null]))) return;
+      if (puts) used();
+      await changed();
     });
-  const there = near(t);
+  const there = noteAt(t);
   return there ? unflag(there[0]) : plant(t);
 }
 
-function note(words) {
-  if (noted !== null) return plant(noted, words);
-  return here(async (part) => {
-    if (await change("mark_part", [part.id, words])) await changed();
-  });
+// The last marker up to where it plays, whichever tab it was put down in: {t, text, call, id}.
+function last() {
+  const t = spotted();
+  const part = subject(t);
+  const all = [
+    ...project().notes.map(([at, text, on]) => ({ t: at, text, on, call: "flag", id: at })),
+    ...parts().map((p) => ({ t: p === part ? Math.min(p.cut_out, t) : p.cut_out, at: p.cut_out, text: p.marker, call: "mark_part", id: p.id })),
+    ...project().cuts.map((c) => ({ t: c.cut.cut_out, text: c.marker, call: "mark", id: c.id })),
+  ];
+  return all.filter((m) => m.text !== null && m.t <= t + 0.02).reduce((best, m) => (best && best.t > m.t ? best : m), null);
 }
+
+// Shows the note on the last marker, unless one is being written.
+function latest() {
+  if (!root || held || document.activeElement === $("note")) return;
+  const marker = last();
+  $("when").textContent = marker ? [clock(marker.at ?? marker.t), marker.on].filter(Boolean).join(" ") : "";
+  $("note").disabled = !marker;
+  $("note").value = marker?.text ?? "";
+  const part = subject(spotted());
+  $("mark").setAttribute("aria-pressed", String(part ? part.marker !== null : Boolean(noteAt(spotted()))));
+}
+
+const note = (marker, words) =>
+  once(async () => {
+    if (!root || !marker) return;
+    const { call, id } = marker;
+    const input = call === "flag" ? { at: id, text: words } : call === "mark" ? { id, marker: words } : [id, words];
+    if (await change(call, input)) await changed();
+  });
 
 // ---- answering
 
@@ -499,6 +664,7 @@ function go(by) {
   const to = by > 0 ? parts().find((p) => p.cut_out > now) : parts().findLast((p) => p.cut_out < now);
   if (!to) return;
   pick(to.id);
+  [exact, redo] = [null, null];
   quiet();
   update(true);
 }
@@ -528,15 +694,11 @@ export async function render(autoplay) {
   const tally = parts().length ? `${count("cut", "outtake")} cut, ${count("keep")} kept, ${count("open")} to go` : "";
   $("about").hidden = !part;
   $("answered").hidden = Boolean(part);
-  $("mark").setAttribute("aria-pressed", String(part ? part.marker !== null : noted !== null));
-  const marker = noted !== null ? near(noted)?.[1] : part?.marker;
-  if (marker === undefined) noted = null;
-  $("note").hidden = marker === null || marker === undefined;
-  if (document.activeElement !== $("note")) $("note").value = marker || "";
+  latest();
   await filling;
   if (!root || cur() !== part) return;
   // What plays on goes by the cuts as they are now.
-  if (going !== null && going !== cutNow()) goOn(pos);
+  if (going !== null && going !== cutNow()) goOn(where());
   text.draw(part, staying || shown === (part && key_(part)));
   text.flag(project().notes);
   if (part) about(part, tally);
@@ -553,7 +715,10 @@ export async function render(autoplay) {
     spot = part.cut_out;
     text.show();
     strip.show(part.cut_out, part.cut_in);
-    if (!playing()) [pos, placed] = [Math.max(0, part.cut_out - 1), false];
+    if (!playing()) {
+      [pos, placed] = [Math.max(0, part.cut_out - 1), false];
+      strip.at(pos, false);
+    }
   } else strip.draw();
   if (!playing()) editor.at(pos);
   if (autoplay && part && !through) play();
@@ -600,21 +765,18 @@ function build() {
         { class: "row", id: "topic" },
         el("div", { class: "row", id: "about" }, el("p", { id: "reason" }), el("span", { id: "new", class: "badge" }, "Unheard")),
         el("section", { id: "answered", class: "row", hidden: true }),
-        el("input", {
-          id: "note",
-          type: "text",
-          hidden: true,
-          placeholder: "Note on the marker (optional)",
-          "aria-label": "Note on the marker",
-          onchange: (e) => note(e.target.value.trim()),
-          onkeydown: (e) => e.key === "Enter" && e.target.blur(),
-        }),
+        el("p", { id: "which", role: "status", "data-kind": "" }),
       ),
-      el("canvas", {
-        id: "strip",
-        role: "img",
-        "aria-label": "The tracks around where it plays, with every cut. Drag the edges of a cut, or click to go there.",
-      }),
+      el(
+        "div",
+        { id: "tracks" },
+        el("canvas", {
+          id: "strip",
+          role: "img",
+          "aria-label": "The tracks around where it plays, with every cut. Drag the edges of a cut, or click to go there.",
+        }),
+        small("back", "Back to playhead", "F", home, { hidden: true }),
+      ),
       el(
         "div",
         { class: "row", id: "tools" },
@@ -623,14 +785,52 @@ function build() {
         small("both", "Both", "3", play),
         el("span", { class: "gap" }),
         el("span", { class: "soft", id: "left" }),
-        small("unheard", "Next unheard", "J", unheard),
+        small("unheard", "First unheard", "J", resume, { title: "Goes to where you left off. Again: on to the next unheard part." }),
         el(
           "div",
           { id: "speeds", role: "group", "aria-label": "Speed", title: "Playback speed ([ and ]). Cuts always play at 1x." },
           ...SPEEDS.map((speed) =>
             button(`${speed}x`, () => faster(speed), { class: "b small", "data-speed": speed, "aria-pressed": String(speed === listen.speed) }),
           ),
+          el("input", {
+            id: "speed",
+            type: "number",
+            min: SLOWEST,
+            max: FASTEST,
+            step: 0.05,
+            title: `Any speed from ${SLOWEST}x to ${FASTEST}x`,
+            "aria-label": "Speed",
+            onchange: (e) => faster(e.target.valueAsNumber),
+            onkeydown: (e) => e.key === "Enter" && e.target.blur(),
+          }),
         ),
+      ),
+      el(
+        "div",
+        { class: "row", id: "notes" },
+        el("label", { for: "note" }, "Last marker ", el("span", { id: "when" }), el("small", {}, "E")),
+        el("input", {
+          id: "note",
+          type: "text",
+          placeholder: "Note",
+          onfocus: () => (held = last()),
+          onchange: (e) => note(held, e.target.value.trim()),
+          onblur: () =>
+            once(() => {
+              held = null;
+              latest();
+            }),
+          onkeydown: (e) => e.key === "Enter" && e.target.blur(),
+        }),
+        el("label", { for: "ahead" }, "Next marker"),
+        el("input", {
+          id: "ahead",
+          type: "text",
+          placeholder: "Note to put on it",
+          value: ahead,
+          oninput: (e) => (ahead = e.target.value),
+          onkeydown: (e) => e.key === "Enter" && e.target.blur(),
+        }),
       ),
       el("div", { id: "words", role: "group", tabindex: 0, "aria-label": "The transcript" }),
     ),
@@ -657,16 +857,18 @@ const KEYS = {
   r: () => reply("keep"),
   o: () => reply("outtake"),
   m: mark,
+  e: () => $("note").focus(),
   " ": toggle,
   l: repeat,
-  j: unheard,
+  j: resume,
+  f: home,
   p: () => go(-1),
   n: () => go(1),
   1: () => only("before"),
   2: () => only("after"),
   3: play,
-  "[": () => shiftSpeed(-1),
-  "]": () => shiftSpeed(1),
+  "[": () => faster(listen.speed - 0.25),
+  "]": () => faster(listen.speed + 0.25),
 };
 addEventListener("keydown", (e) => root && !text.press(e) && editor.press(e, KEYS));
 
@@ -758,13 +960,46 @@ export function start(bench, bottom) {
     moved,
     menu,
     ear: (a, b) => claim(a, b, share(a, b) < 1),
+    scrolled,
+    point: strip.shine,
   });
-  strip.start($("strip"), { cuts, notes: () => project().notes.map(([t]) => t), go: seek, drop: shaped });
+  strip.start($("strip"), {
+    cuts,
+    tags,
+    notes: () => project().notes,
+    carry: (from, to) => once(async () => root && (await change("move_flag", [from, to])) && changed()),
+    words: text.during,
+    chosen: text.selection,
+    go: seek,
+    select,
+    drop: shaped,
+    point: text.shine,
+    menu: (t, x, y, track) => {
+      const some = text.selection();
+      if (!some || t < some.from || t > some.to) {
+        text.visit(t);
+        moved();
+        exact = { t, on: named(track) };
+        if (!playing()) strip.at(t, false);
+      }
+      text.ask(t, x, y);
+    },
+    seen: turned,
+  });
   filling = attempt(() => Promise.all([ask("around", { from: 0, to: project().length }), ask("listened")])).then((both) => {
     if (!both || root !== mine) return;
     listen.spoken(both[0].words);
     text.fill(both[0].words);
     heard = joined(both[1]);
+    // It goes on where the person left off.
+    if (!pos && at === null && !opened().length && unheard().length) {
+      pos = unheard()[0][0];
+      strip.at(pos, false);
+      strip.show(pos);
+      text.visit(pos);
+    }
+    const { from, to } = strip.view();
+    text.stretch(from, to);
   });
   // A click leaves the keys to the text: Enter does not press this again.
   for (const node of [root, foot.firstElementChild]) node.addEventListener("click", (e) => e.detail && e.target.closest("button")?.blur());
@@ -782,8 +1017,8 @@ export const look = () => root && strip.draw();
 export const redraw = () => root && (strip.draw(), text.place());
 export const place = () => at;
 export function pick(id) {
-  [at, aside, noted, shown] = [id, false, null, null];
+  [at, aside, shown] = [id, false, null];
 }
 export function forget() {
-  [at, aside, spot, pos, noted, heard, fresh] = [null, false, 0, 0, null, [], []];
+  [at, aside, spot, pos, held, ahead, heard, fresh] = [null, false, 0, 0, null, "", [], []];
 }

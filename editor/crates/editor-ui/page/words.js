@@ -20,12 +20,16 @@ let turns = []; // the paragraphs: {from, to, ear}, with the button that shows w
 let flags = []; // the markers in the text
 let small = new Map(); // the small cut that a word goes with
 let lit = new Set(); // the words that are being said
+let plain = new Set(); // the words that a cut takes, while it plays as recorded
 let sel = null; // from where to where is selected: {anchor, focus, side}. A place is before the word
 // with that number, and the cursor is shown beside the word after it, or before it if side is -1.
 let part = null; // the part on screen, with its edges as they are shown
 let fold = null; // the words of it that are folded, as first and last place
 let whole = false; // whether they were asked for
-let looked = 0; // when the person last scrolled by hand
+let still = false; // whether the person looks around, so that it does not follow what is said
+let scrolled = 0; // where it was last scrolled to by itself
+let seen = [0, 0]; // the words that the tracks show, as first place and the one after the last
+let shining = null; // the word that is pointed at on the tracks
 
 const project = () => state.project;
 const middle = ([, , a, b]) => (a + b) / 2;
@@ -48,6 +52,7 @@ export function start(node, doing) {
   box = node;
   act = doing;
   [all, nodes, marks, turns, flags, lit, sel, part, fold, whole] = [[], [], [], [], [], new Set(), null, null, null, false];
+  [still, scrolled, seen, shining] = [false, 0, [0, 0], null];
   caret = el("i", { id: "caret", hidden: true });
   menu = el("div", { id: "menu", role: "menu", hidden: true });
   listen();
@@ -98,10 +103,10 @@ export function heard(share) {
 export function flag(notes) {
   flags.forEach((n) => n.remove());
   flags = [];
-  for (const [t, text] of notes) {
+  for (const [t, text, on] of notes) {
     const word = nodes[Math.min(since(t - 0.01), nodes.length - 1)];
     if (!word) return;
-    flags.push(el("span", { class: "flag", title: text || "Marker" }, "\u2691"));
+    flags.push(el("span", { class: "flag", title: [on, text || "Marker"].filter(Boolean).join(": ") }, "\u2691"));
     word.before(flags.at(-1));
   }
 }
@@ -177,6 +182,93 @@ function unfold() {
   handles();
 }
 
+const scroll = (to) => {
+  box.scrollTop = to;
+  scrolled = box.scrollTop;
+};
+
+// Whether it follows what is said, or stays where the person went.
+export const hold = (on) => (still = on);
+
+// ---- in step with the tracks
+
+// Shades the words that the tracks show from `from` to `to`. With `follow` they come into view if
+// none of them is.
+export function stretch(from, to, follow) {
+  if (!box || !nodes.length) return;
+  const now = [since(from), since(to)];
+  for (let i = seen[0]; i < seen[1]; i++) if (i < now[0] || i >= now[1]) nodes[i]?.classList.remove("seen");
+  for (let i = now[0]; i < now[1]; i++) nodes[i].classList.add("seen");
+  seen = now;
+  if (!follow) return;
+  const near = Math.min(now[0], nodes.length - 1);
+  const [a, b] = [spot(nodes[near]), spot(nodes[Math.max(near, now[1] - 1)])];
+  if (a.top < box.scrollTop || b.top + b.height > box.scrollTop + box.clientHeight) scroll(Math.min(a.top - box.clientHeight * 0.2, a.top));
+}
+
+// The moment that is read at the top third if none of the shaded words is in view, or else null.
+export function elsewhere() {
+  if (!box || !nodes.length) return null;
+  const inside = (i) => {
+    const { top, height } = spot(nodes[i]);
+    return top + height > box.scrollTop && top < box.scrollTop + box.clientHeight;
+  };
+  for (let i = seen[0]; i < seen[1]; i++) if (!nodes[i].hidden && inside(i)) return null;
+  const area = box.getBoundingClientRect();
+  const i = wordAt(area.left + 60, area.top + area.height / 3);
+  return i === null ? null : all[i][2];
+}
+
+// What is said between two moments, for the tracks.
+export function during(from, to) {
+  const some = [];
+  for (let i = since(from - 5); i < all.length && all[i][2] < to; i++) {
+    const [track, text, a, b] = all[i];
+    if (b > from) some.push({ track, text, from: a, to: b, mark: plain.has(i) ? "" : marks[i], now: lit.has(i) });
+  }
+  return some;
+}
+
+// While cuts play as recorded, what they take is not struck out.
+export function recorded(cuts) {
+  if (!box) return;
+  for (const i of plain) nodes[i].classList.remove("plain");
+  plain = new Set();
+  for (const { cut_out, cut_in } of cuts)
+    for (let i = since(cut_out - 5); i < all.length && all[i][2] < cut_in; i++) if (middle(all[i]) > cut_out && all[i][3] > cut_out) plain.add(i);
+  for (const i of plain) nodes[i].classList.add("plain");
+}
+
+// The word at a moment on one track lights up.
+export function shine(at) {
+  shining?.classList.remove("lit");
+  shining = null;
+  if (!at || !box) return;
+  for (let i = since(at.t - 5); i < all.length && all[i][2] <= at.t; i++) {
+    if (all[i][0] === at.track && all[i][3] > at.t) shining = nodes[i];
+  }
+  shining?.classList.add("lit");
+}
+
+// Selects what is said between two moments.
+export function choose(from, to) {
+  if (!all.length) return;
+  const [a, b] = [Math.min(from, to), Math.max(from, to)];
+  const first = all.findIndex((word) => middle(word) > a);
+  const last = all.findLastIndex((word) => middle(word) < b);
+  if (first < 0 || last < first) return void put(Math.min(since(from), all.length - 1), 1);
+  if (to >= from) select(first, last + 1, -1);
+  else select(last + 1, first, 1);
+}
+
+// Offers what a right click does for what is said at `t`.
+export function ask(t, x, y) {
+  if (!all.length) return;
+  const now = selection();
+  if (!now || t < now.from || t > now.to) visit(t);
+  offer(x, y);
+}
+
 // Where something is in the document, however far that is scrolled.
 function spot(node) {
   const [r, area] = [node.getBoundingClientRect(), box.getBoundingClientRect()];
@@ -186,7 +278,7 @@ function spot(node) {
 // Brings the part on screen into view.
 export function show() {
   const first = box?.querySelector(".edge");
-  if (first) box.scrollTop = spot(first).top - box.clientHeight / 3;
+  if (first) scroll(spot(first).top - box.clientHeight / 3);
 }
 
 // Brings what is said at `t` into view, with the cursor there.
@@ -196,10 +288,10 @@ export function visit(t) {
   reveal(nodes[sel.focus]);
 }
 
-function reveal(node) {
+function reveal(node, share = 1 / 3) {
   const { top, height } = spot(node);
-  const seen = top - box.scrollTop;
-  if (seen < 0 || seen + height * 2 > box.clientHeight) box.scrollTop = top - box.clientHeight / 3;
+  const away = top - box.scrollTop;
+  if (away < 0 || away + height * 1.5 > box.clientHeight) scroll(top - box.clientHeight * share);
 }
 
 // Lights up what is said at `t`, or nothing.
@@ -213,8 +305,7 @@ export function now(t) {
   for (const i of lit) if (!said.has(i)) nodes[i].classList.remove("now");
   for (const i of said) {
     if (lit.has(i)) continue;
-    // Someone who looks around while it plays is left alone.
-    if (performance.now() - looked > 5000) reveal(nodes[i]);
+    if (!still) reveal(nodes[i], 0.1);
     nodes[i].classList.add("now");
   }
   lit = said;
@@ -441,7 +532,7 @@ function listen() {
       const area = box.getBoundingClientRect();
       const past = Math.min(0, mouse.y - area.top) + Math.max(0, mouse.y - area.bottom);
       if (!past) return;
-      box.scrollTop += past / 2;
+      scroll(box.scrollTop + past / 2);
       follow();
     }, 30);
   });
@@ -486,7 +577,18 @@ function listen() {
     const r = nodes[beside()].getBoundingClientRect();
     offer(r.left, r.bottom + 2);
   });
-  box.addEventListener("wheel", () => (looked = performance.now()), { passive: true });
+  // Scrolled by hand, the tracks show what is read then.
+  box.addEventListener("scroll", () => {
+    if (Math.abs(box.scrollTop - scrolled) < 2) return;
+    scrolled = box.scrollTop;
+    act.scrolled();
+  });
+  // What the mouse is over is shown on the tracks.
+  box.addEventListener("pointerover", (e) => {
+    const i = !mouse && !edge ? e.target.closest(".word")?.dataset.i : undefined;
+    act.point(i === undefined ? null : { track: all[i][0], from: all[i][2], to: all[i][3] });
+  });
+  box.addEventListener("pointerleave", () => act.point(null));
 }
 
 // ---- the keys

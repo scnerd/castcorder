@@ -26,7 +26,7 @@ pub use helper::{Helper, Transcript};
 pub use library::{Library, Recent};
 pub use parts::{Choice, Part};
 pub use progress::{Progress, Step};
-pub use project::{Answer, Project, ProjectTrack};
+pub use project::{Answer, Flag, Project, ProjectTrack};
 pub use show::{Preferences, Show, ShowStyle};
 
 pub use editor_find::{FoundPart, PartKind, Phrases};

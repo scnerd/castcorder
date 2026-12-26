@@ -898,10 +898,58 @@ label.tick {
   font-size: 17px;
   text-wrap: pretty;
 }
-#one #note {
-  flex: 1 1 200px;
+#notes input {
+  flex: 1 1 120px;
   width: auto;
+  min-width: 0;
   min-height: 32px;
+}
+#notes label {
+  white-space: nowrap;
+}
+#notes label small {
+  margin-left: 4px;
+  color: var(--soft);
+}
+#notes #when {
+  display: inline-block;
+  min-width: 3.2em;
+  color: var(--go);
+  font-variant-numeric: tabular-nums;
+}
+#tracks {
+  position: relative;
+}
+#one #back {
+  position: absolute;
+  top: 26px;
+  right: 8px;
+}
+#one #back[hidden] {
+  display: none;
+}
+/* Says which of the two is heard, or will be. */
+#topic {
+  min-height: 34px;
+}
+#which {
+  margin: 0 0 0 auto;
+  padding: 4px 14px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  font-weight: 600;
+}
+#which[data-kind="before"] {
+  background: var(--ink);
+  color: var(--panel);
+}
+#which[data-kind="after"] {
+  border-color: var(--go);
+  background: var(--go);
+  color: var(--on);
+}
+#which[data-kind=""] {
+  display: none;
 }
 #strip {
   display: block;
@@ -1010,6 +1058,15 @@ label.tick {
 .word:hover {
   background: var(--well);
 }
+/* What the tracks show. */
+.word.seen {
+  background: var(--panel);
+  box-shadow: 0.3em 0 0 var(--panel);
+}
+.word.lit {
+  outline: 2px solid var(--go);
+  border-radius: 3px;
+}
 /* What may go is only tinted, and what goes is struck out. */
 .word.maybe {
   --mark: color-mix(in srgb, var(--cut) 16%, var(--bg));
@@ -1023,6 +1080,10 @@ label.tick {
 .word.small {
   text-decoration: line-through 2px var(--cut);
   opacity: 0.65;
+}
+.word.plain {
+  text-decoration: none;
+  opacity: 1;
 }
 .word.sel {
   --mark: color-mix(in srgb, var(--go) 35%, var(--bg));
@@ -1148,19 +1209,34 @@ label.tick {
   display: flex;
 }
 #speeds .b {
+  padding: 3px 9px;
   border-radius: 0;
   margin-left: -1px;
 }
 #speeds .b:first-child {
   border-radius: 6px 0 0 6px;
 }
-#speeds .b:last-child {
+#speeds input {
+  width: 56px;
+  min-height: 30px;
+  padding: 3px 4px 3px 8px;
+  margin-left: -1px;
   border-radius: 0 6px 6px 0;
 }
 #one #speeds .b[aria-pressed="true"] {
   background: var(--go);
   color: var(--on);
   outline: none;
+}
+
+/* Around a cut it plays at 1x, whatever was picked. */
+#one #speeds.slow .b[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--go) 35%, var(--panel));
+  color: inherit;
+}
+#one #speeds.slow .b[data-speed="1"] {
+  outline: 2px solid var(--go);
+  outline-offset: -2px;
 }
 
 /* Everything fits the window: the tracks take the room that is left, and only lists scroll. */

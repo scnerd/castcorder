@@ -93,8 +93,10 @@ await run(async () => {
   await until(() => page.evaluate(() => self.heard.length === 1), "it to play", 12);
   const [played] = await page.evaluate(() => self.heard);
   const start = await page.evaluate(async () => (await import("/pass.js")).seen().start);
+  const before = await at();
   await page.keyboard.press("Enter");
   await until(async () => (await first()).decision === "accepted", "it to be accepted");
+  await until(async () => (await at()) !== before, "the next one to come up");
 
   await goTo(/while someone else talks/);
   assert.ok((await second()).quiet);

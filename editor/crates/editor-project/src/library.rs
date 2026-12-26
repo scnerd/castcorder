@@ -38,6 +38,17 @@ struct Words {
     words: Vec<(String, i64, i64, f32)>,
 }
 
+/// What was listened to, as it is saved.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Listened {
+    Now {
+        heard: Vec<(f64, f64)>,
+    },
+    /// From before a cut had to be heard as it will be.
+    Early(Vec<(f64, f64)>),
+}
+
 impl Library {
     /// Uses `folder`, making it if needed.
     pub fn open(folder: &Path) -> Result<Self> {
@@ -137,7 +148,25 @@ impl Library {
     /// Which stretches of a project's recording the person has listened to, in seconds, in order. It
     /// is no part of the project either: undoing an answer does not undo having heard something.
     pub fn heard(&self, id: &str) -> Result<Vec<(f64, f64)>> {
-        Ok(read(&self.heard_file(id)?)?.unwrap_or_default())
+        Ok(match read(&self.heard_file(id)?)? {
+            Some(Listened::Now { heard }) => heard,
+            Some(Listened::Early(heard)) => heard,
+            None => Vec::new(),
+        })
+    }
+
+    /// Takes back that these stretches were heard, if that was written down when hearing a cut as
+    /// recorded still counted as having heard it. Each is asked for once.
+    pub fn doubt_heard(&self, id: &str, cuts: &[(f64, f64)]) -> Result<()> {
+        if !matches!(read(&self.heard_file(id)?)?, Some(Listened::Early(_))) {
+            return Ok(());
+        }
+        let heard = self.heard(id)?;
+        write(&self.heard_file(id)?, &Listened::Now { heard })?;
+        for &(from, to) in cuts {
+            self.keep_heard(id, from, to, false)?;
+        }
+        Ok(())
     }
 
     /// Remembers that a stretch was listened to, or that it is to be heard again.
@@ -158,7 +187,7 @@ impl Library {
             all.push(now);
         }
         all.sort_by(|a, b| a.0.total_cmp(&b.0));
-        write(&self.heard_file(id)?, &all)
+        write(&self.heard_file(id)?, &Listened::Now { heard: all })
     }
 
     fn heard_file(&self, id: &str) -> Result<PathBuf> {

@@ -142,12 +142,17 @@ pub fn marks(project: &Project, edit: &Edit) -> Result<Vec<Mark>> {
             });
         }
     }
-    for (at, text) in &project.notes {
+    for (at, flag) in &project.notes {
         marks.push(Mark {
             at: cuts_free(*at, cuts),
             or: Vec::new(),
-            track: None,
-            name: if text.is_empty() { "Marker" } else { text }.into(),
+            track: flag.on.clone(),
+            name: if flag.text.is_empty() {
+                "Marker"
+            } else {
+                &flag.text
+            }
+            .into(),
         });
     }
     if project.style.mark_left {

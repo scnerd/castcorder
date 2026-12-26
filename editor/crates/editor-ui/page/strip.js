@@ -1,29 +1,36 @@
-// The tracks around where it plays: they move along under it, with every cut where it falls. Any
-// edge can be dragged (L10).
+// The tracks around where it plays. They hold still while the playhead moves over them, and turn to
+// the next page when it gets to the edge. Any edge of a cut can be dragged (L10).
 import { ask, attempt, state } from "/app.js";
 import { drawStrip, stripAt } from "/draw.js";
 import * as editor from "/editor.js";
 
 const NEAR = 10; // seconds that are shown
-const HEAD = 0.35; // where in them it plays
+const EDGE = 0.97; // how far across the page it turns,
+const START = 0.05; // and where the playhead is on the next one
 
 let node = null;
-let act = {}; // {cuts, notes, go, drop}
-let middle = 0; // the moment that is at the playhead
+// {cuts, notes, words, chosen, go, select, drop, point, menu, seen}
+let act = {};
+let first = 0; // the moment at the left edge
 let wide = NEAR;
 let fitted = false; // whether that was made to fit something
-let head = null; // where it plays
-let drag = null; // {cut, edge, moved} while one is dragged
+let head = 0; // where it plays, or would go on
+let going = false; // whether it plays
+let loose = false; // whether the person went elsewhere, so that the pages are not turned
+let light = null; // what is pointed at in the words: {track, from, to}
+let drag = null; // {cut, edge, moved} while an edge is dragged
+let down = null; // what else the mouse does: {x, t, first, pans, moved}
 let loading = null; // until what is shown has stayed the same for a moment
 let tiles = new Map(); // what was loaded: {from, to, peaks, sounds}
 
 const end = () => state.project.length;
-const from = () => middle - wide * HEAD;
+const last = () => first + wide;
+const inView = (t) => t >= first && t <= last();
 
 export function start(canvas, doing) {
   node = canvas;
   act = doing;
-  [head, drag, wide] = [null, null, NEAR];
+  [first, wide, fitted, head, going, loose, light, drag, down] = [0, NEAR, false, 0, false, false, null, null, null];
   tiles = new Map();
   listen();
 }
@@ -32,18 +39,16 @@ export function stop() {
   tiles = new Map();
 }
 
-// Loads what is on screen and what comes next, in stretches that are the same however far the
-// tracks have moved.
+// Loads what is on screen and what comes next, in stretches that are the same wherever the tracks
+// are.
 function load() {
   const long = [20, 80, 320, 1280, 5120].find((l) => l >= wide * 1.5) || 5120;
   const steps = 2000;
-  const first = Math.max(0, Math.floor(from() / long));
-  const last = Math.floor(Math.min(end() - 0.01, from() + wide * 1.5) / long);
   const some = [];
-  for (let i = first; i <= last; i++) {
+  for (let i = Math.floor(first / long); i <= Math.floor(Math.min(end() - 0.01, first + wide * 2) / long); i++) {
     const key = `${long} ${i} ${state.preferences.sound === "wave"}`;
     // Places that are only passed are not worth loading.
-    if (!tiles.has(key) && !drag && !loading) {
+    if (!tiles.has(key) && !loading) {
       const [a, b] = [i * long, Math.min(end(), (i + 1) * long)];
       const tile = { from: a, to: b, peaks: null, sounds: new Map() };
       tiles.set(key, tile);
@@ -65,59 +70,105 @@ function load() {
 export function draw() {
   if (!node) return;
   const cuts = act.cuts().map((c) => (drag && same(c, drag.cut) ? drag.cut : c));
-  const room = matchMedia(editor.FIT).matches ? node.parentElement.clientHeight * 0.36 : 0;
+  const room = matchMedia(editor.FIT).matches ? node.closest("main").clientHeight * 0.36 : 0;
   drawStrip(node, {
     tiles: load(),
     tracks: editor.tracks(),
     mode: state.preferences.sound,
-    from: from(),
-    to: from() + wide,
-    head: head ?? middle,
-    playing: head !== null,
+    from: first,
+    to: last(),
+    head,
+    playing: going,
     cuts,
-    notes: act.notes(),
+    notes: act.notes().map((n) => (carried && n[0] === carried.from ? [carried.to, ...n.slice(1)] : n)),
+    words: act.words(first, last()),
+    chosen: act.chosen(),
+    light,
+    tags: act.tags(),
     room,
   });
 }
 
-// Shows where it plays, or with `null` that it does not.
-export function at(t) {
-  if (drag) return;
-  head = t;
-  if (t !== null) middle = t;
+// Shows another page. `hand` says whether the person asked for just that.
+function turn(to, hand = false) {
+  first = Math.max(0, Math.min(end() - wide * 0.3, to));
+  if (hand) {
+    clearTimeout(loading);
+    loading = setTimeout(() => {
+      loading = null;
+      draw();
+    }, 80);
+    loose = !inView(head);
+  }
+  act.seen(first, last(), hand);
   draw();
 }
 
-// Shows this moment, and all until `to` if that is given.
+let carried = null; // a marker that is dragged: {from, to}
+
+// It plays at this moment, or would go on from there.
+export function at(t, plays) {
+  [head, going] = [t, plays];
+  if (inView(t)) loose = false;
+  // Nothing moves under the mouse while it is held down.
+  const turns = plays && !loose && !drag && !down && !carried && !(t >= first && t <= first + wide * EDGE) && last() < end();
+  if (turns) turn(t - wide * START);
+  else draw();
+}
+export const away = () => !inView(head);
+
+// Shows this moment, and all until `to` if that is given. What is in view already stays put.
 export function show(t, to = t) {
-  middle = t;
-  clearTimeout(loading);
-  loading = setTimeout(() => {
-    loading = null;
-    draw();
-  }, 80);
-  if (to > t || fitted) wide = Math.max(NEAR, Math.min(end(), (to - t) * 1.7));
-  fitted = to > t;
+  loose = false;
+  if (to > t) {
+    wide = Math.max(NEAR, Math.min(end(), (to - t) * 1.4));
+    fitted = true;
+    return turn((t + to - wide) / 2);
+  }
+  if (fitted) [wide, fitted] = [NEAR, false];
+  else if (inView(t)) return draw();
+  turn(t - wide * 0.3);
+}
+
+// Shows a stretch whole if there is room, without going closer.
+export function cover(from, to) {
+  loose = false;
+  if ((inView(from) && inView(to)) || to - from > wide) return;
+  turn((from + to - wide) / 2);
+}
+
+// The text shows other words: so does this.
+export function look(t) {
+  turn(t, true);
+}
+
+export function shine(span) {
+  light = span;
   draw();
 }
 
 const same = (a, b) => a.id === b.id && a.part === b.part;
 
 // What is shown, for finding what is at a place in it.
-export const view = () => ({ from: from(), to: from() + wide, cuts: act.cuts(), tracks: editor.tracks() });
+export const view = () => ({ from: first, to: last(), cuts: act.cuts(), tracks: editor.tracks(), notes: act.notes() });
 
 function listen() {
-  let down = null;
+  const time = (e) => Math.max(0, Math.min(end(), stripAt(node, view(), e).t));
   node.addEventListener("pointerdown", (e) => {
-    if (e.button) return;
-    const on = stripAt(node, view(), e.clientX);
-    down = { x: e.clientX, middle };
-    if (on.edge) drag = { ...on, cut: { ...on.cut }, moved: false };
-    e.preventDefault();
+    if (e.button > 1) return;
+    e.preventDefault(); // the middle button would scroll by itself
+    const on = stripAt(node, view(), e);
+    if (!e.button && on.note) carried = { from: on.note[0], to: on.note[0] };
+    else if (!e.button && on.edge) drag = { ...on, cut: { ...on.cut }, moved: false };
+    else down = { x: e.clientX, t: time(e), first, pans: e.button === 1, moved: false };
     node.setPointerCapture(e.pointerId);
   });
   node.addEventListener("pointermove", (e) => {
-    const on = stripAt(node, view(), e.clientX);
+    const on = stripAt(node, view(), e);
+    if (carried) {
+      carried.to = time(e);
+      return draw();
+    }
     if (drag) {
       const { cut, edge } = drag;
       const least = cut.fade + 0.02;
@@ -126,32 +177,51 @@ function listen() {
       drag.moved = true;
       return draw();
     }
-    if (down && head === null && (down.pulled || Math.abs(e.clientX - down.x) > 4)) {
-      down.pulled = true;
-      middle = Math.max(0, Math.min(end(), down.middle - ((e.clientX - down.x) / node.clientWidth) * wide));
-      return draw();
+    if (down) {
+      if (!down.moved && Math.abs(e.clientX - down.x) < 5) return;
+      down.moved = true;
+      if (!down.pans) return act.select(down.t, time(e));
+      node.style.cursor = "grabbing";
+      return turn(down.first - ((e.clientX - down.x) / node.clientWidth) * wide, true);
     }
-    node.style.cursor = on.edge ? "ew-resize" : "pointer";
+    node.style.cursor = on.edge || on.note ? "ew-resize" : "text";
+    act.point(on);
   });
   node.addEventListener("pointerup", (e) => {
-    const [was, pulled] = [drag, down?.pulled];
+    const [was, how] = [drag, down];
     [drag, down] = [null, null];
+    if (carried) {
+      const { from, to } = carried;
+      carried = null;
+      return Math.abs(to - from) * (node.clientWidth / wide) > 3 ? act.carry(from, to) : act.go(from);
+    }
     if (was) return was.moved ? act.drop(was.cut) : draw();
-    if (!pulled) act.go(Math.max(0, Math.min(end(), stripAt(node, view(), e.clientX).t)));
+    if (!how) return;
+    if (how.pans) node.style.cursor = "text";
+    else if (how.moved) act.select(how.t, time(e), true);
+    else act.go(time(e), stripAt(node, view(), e).track);
   });
   node.addEventListener("pointercancel", () => {
-    [drag, down] = [null, null];
+    [drag, down, carried] = [null, null, null];
     draw();
   });
-  // The wheel moves along the tracks, and with Ctrl it shows more or less of them.
+  node.addEventListener("pointerleave", () => act.point(null));
+  node.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    act.menu(time(e), e.clientX, e.clientY, stripAt(node, view(), e).track);
+  });
+  // The wheel moves along the tracks, and with Ctrl it shows more or less around the mouse.
   node.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
       const by = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      if (e.ctrlKey || e.metaKey) wide = Math.max(3, Math.min(end(), wide * 1.0015 ** by));
-      else if (head === null) middle = Math.max(0, Math.min(end(), middle + (by / 800) * wide));
-      draw();
+      if (!e.ctrlKey && !e.metaKey) return turn(first + (by / 800) * wide, true);
+      const t = time(e);
+      const share = (t - first) / wide;
+      wide = Math.max(3, Math.min(end(), wide * 1.0015 ** by));
+      fitted = false;
+      turn(t - share * wide, true);
     },
     { passive: false },
   );

@@ -10,7 +10,7 @@ probe.hidden = true;
 document.documentElement.append(probe);
 let colours = {};
 export function readColours() {
-  const names = ["cut", "ink", "soft", "line", "well", "on", "go"];
+  const names = ["cut", "ink", "soft", "line", "well", "panel", "on", "go"];
   for (let i = 0; i < 6; i++) names.push(`t${i}`, `t${i}body`, `t${i}wave`);
   for (const name of names) {
     probe.style.color = `var(--${name})`;
@@ -408,22 +408,30 @@ export function drawAfter(cv, view) {
   if (view.playing === "after") needle(g, x(view.head), L.all);
 }
 
-// Where a click on the tracks is, and the edge of a cut that is there, if any.
-export function stripAt(cv, { from, to, cuts, tracks }, clientX) {
+// Where the mouse is on the tracks, and the edge of a cut that is there, if any.
+export function stripAt(cv, { from, to, cuts, tracks, notes = [] }, { clientX, clientY }) {
   const box = cv.getBoundingClientRect();
   const x = across({ from, to }, box.width);
   const px = clientX - box.left;
   const edges = cuts.flatMap((cut) => ["cut_out", "cut_in"].map((edge) => ({ cut, edge, far: Math.abs(x(cut[edge]) - px) })));
   const [near] = edges.sort((a, b) => b.cut.now - a.cut.now || a.far - b.far).filter(({ far }) => far <= (tracks.length ? 8 : 0));
-  return { t: from + (px / box.width) * (to - from), cut: near?.cut, edge: near?.edge };
+  // A marker is taken by its flag at the top.
+  const note = clientY - box.top < RULER && notes.find(([t]) => px > x(t) - 5 && px < x(t) + 14);
+  const row = Math.floor(((clientY - box.top - RULER) / (box.height - RULER)) * tracks.length);
+  return { t: from + (px / box.width) * (to - from), track: tracks[row]?.index, ...(note ? { note } : { cut: near?.cut, edge: near?.edge }) };
 }
 
 // The tracks around the playhead. `tiles` has the pictures: {from, to, peaks, sounds}. `cuts` is all
-// that goes or may go, `on` if it goes, and `now` for the one that is worked on.
-export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cuts, notes, room }) {
+// that goes or may go, `on` if it goes, and `now` for the one that is worked on. `words` is what is
+// said: {track, text, from, to, mark, now}. `tags` stand over a cut: {text, from, to, kind}.
+// `notes` are the markers: [when, what it says, whose track]. `chosen` is what is selected, and `light` what is pointed
+// at.
+export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cuts, notes, words, chosen, light, tags, room }) {
   const fair = room ? Math.min(100, (room - RULER) / tracks.length - 4) : tracks.length > 3 ? 34 : 48;
-  const each = Math.max(22, Math.floor(fair));
-  const h = RULER + tracks.length * (each + 4);
+  // The words are left out where there is no room to read them.
+  const line = cv.clientWidth / (to - from) > 45 && (!room || fair > 38) ? 17 : 0;
+  const each = Math.max(22, Math.floor(room ? fair - line : fair));
+  const h = RULER + tracks.length * (each + line + 4);
   const [g, w] = canvas(cv, h);
   const x = across({ from, to }, w);
   const step = [0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600].find((s) => (w / (to - from)) * s > 74) || 1200;
@@ -435,11 +443,32 @@ export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cu
   }
   const shown = cuts.filter((c) => reach(c)[1] > from && reach(c)[0] < to);
   tracks.forEach((track, i) => {
-    const y = RULER + i * (each + 4);
+    const y = RULER + i * (each + line + 4);
     g.save();
     g.beginPath();
-    g.roundRect(0, y, w, each, 4);
+    g.roundRect(0, y, w, each + line, 4);
     g.clip();
+    if (line) {
+      g.fillStyle = colours.panel;
+      g.fillRect(0, y + each, w, line);
+      const own = words.filter((word) => word.track === track.index);
+      font(g, 12);
+      own.forEach((word, k) => {
+        const [a, b] = [x(word.from), x(word.to)];
+        const wide = Math.max(8, (own[k + 1] ? x(own[k + 1].from) : a + 999) - a - 3);
+        const long = Math.min(wide, g.measureText(word.text).width);
+        if (word.now) {
+          g.fillStyle = colours.go;
+          g.fillRect(a - 1, y + each, Math.max(long, b - a) + 2, line);
+        }
+        const gone = word.mark === "gone" || word.mark === "small";
+        g.fillStyle = word.now ? colours.on : gone ? colours.soft : colours.ink;
+        g.fillText(word.text, a, y + each + 12.5, wide);
+        if (!gone) return;
+        g.fillStyle = colours.cut;
+        g.fillRect(a, y + each + 8, long, 1.5);
+      });
+    }
     g.fillStyle = colours[`t${track.colour}body`];
     g.fillRect(0, y, w, each);
     const show = split(mode, y, each);
@@ -473,6 +502,14 @@ export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cu
       curve(g, x(there.cut_out - half), x(there.cut_out + half), y + 2, each - 4, true);
       curve(g, x(there.cut_in - half), x(there.cut_in + half), y + 2, each - 4, false);
     }
+    const cover = (span, colour, alpha) => {
+      g.globalAlpha = alpha;
+      g.fillStyle = colour;
+      g.fillRect(x(span.from), y, Math.max(2, x(span.to) - x(span.from)), each + line);
+      g.globalAlpha = 1;
+    };
+    if (chosen) cover(chosen, colours.go, 0.25);
+    if (light?.track === track.index) cover(light, colours.ink, 0.18);
     g.restore();
     font(g, 12);
     g.fillStyle = colours.ink;
@@ -488,14 +525,31 @@ export function drawStrip(cv, { tiles, tracks, mode, from, to, head, playing, cu
     }
   }
   g.fillStyle = colours.cut;
-  for (const t of notes) {
+  for (const [t, , who] of notes) {
     if (t < from || t > to) continue;
+    // One that is about a track stands out there.
+    const row = tracks.findIndex((track) => track.name === who);
+    g.globalAlpha = row < 0 ? 1 : 0.35;
     g.fillRect(x(t) - 1, 0, 2, h);
+    g.globalAlpha = 1;
+    if (row >= 0) g.fillRect(x(t) - 1.5, RULER + row * (each + line + 4), 3, each + line);
     g.beginPath();
     g.moveTo(x(t), 0);
     g.lineTo(x(t) + 12, 5);
     g.lineTo(x(t), 10);
     g.fill();
+  }
+  font(g, 12);
+  for (const { text, from: a, to: b, kind } of tags) {
+    if (b < from || a > to) continue;
+    const wide = g.measureText(text).width + 14;
+    const left = Math.max(0, Math.min(w - wide, x((a + b) / 2) - wide / 2));
+    g.fillStyle = { before: colours.ink, after: colours.go }[kind] ?? colours.panel;
+    g.beginPath();
+    g.roundRect(left, 1, wide, RULER - 3, 5);
+    g.fill();
+    g.fillStyle = { before: colours.panel, after: colours.on }[kind] ?? colours.ink;
+    g.fillText(text, left + 7, RULER - 6);
   }
   g.globalAlpha = playing ? 1 : 0.55;
   if (head >= from && head <= to) needle(g, x(head), h);
@@ -518,8 +572,8 @@ export function overAt(cv, e, length) {
 
 // The whole episode, with its longer parts as blocks and a mark for each cut. `cut` and `part` are
 // the ones on screen. `heard` has from when to when the person has listened, and `head` is where it
-// plays.
-export function drawOver(cv, { peaks, tracks, length, cuts, parts, notes, heard, head, cut, part }) {
+// plays. `seen` is what the tracks below show.
+export function drawOver(cv, { peaks, tracks, length, cuts, parts, notes, heard, head, seen, cut, part }) {
   const shown = tracks.filter((t) => peaks[t.index]);
   const each = short() ? 9 : shown.length > 3 ? 14 : 20;
   const h = shown.length * (each + 3) + 3 + FOOT;
@@ -591,6 +645,11 @@ export function drawOver(cv, { peaks, tracks, length, cuts, parts, notes, heard,
   // What was listened to, along the very bottom.
   g.fillStyle = colours.go;
   for (const [a, b] of heard) g.fillRect(x(a), h - 3, Math.max(1, x(b) - x(a)), 3);
+  if (seen) {
+    g.strokeStyle = colours.ink;
+    g.lineWidth = 1;
+    g.strokeRect(x(seen.from) + 0.5, 0.5, Math.max(5, x(seen.to) - x(seen.from)), h - 1);
+  }
   if (head !== null) {
     g.fillStyle = colours.ink;
     g.fillRect(x(head) - 1, 0, 2, h);

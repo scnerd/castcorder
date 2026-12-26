@@ -192,7 +192,8 @@ function whole() {
   const now = { cut: tab === "cuts" ? pass.place() : null, part: tab === "parts" ? parts.place() : null };
   const heard = tab === "parts" ? parts.listened() : [];
   const head = tab === "parts" ? parts.head() : null;
-  drawOver($("over"), { peaks, tracks: tracks(), length, cuts, parts: longer, notes: notes.map(([t]) => t), heard, head, ...now });
+  const seen = tab === "parts" ? parts.seen() : null;
+  drawOver($("over"), { peaks, tracks: tracks(), length, cuts, parts: longer, notes: notes.map(([t]) => t), heard, head, seen, ...now });
 }
 export const redrawOver = whole;
 

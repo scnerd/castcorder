@@ -29,6 +29,33 @@ pub struct Answer {
     pub unheard: bool,
 }
 
+/// A marker by itself, not on a cut.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Saved")]
+pub struct Flag {
+    /// What it says, or nothing.
+    pub text: String,
+    /// The track that it is about, by name, if it is about one.
+    pub on: Option<String>,
+}
+
+/// A marker as it may have been saved: at first it was only its text.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    Text(String),
+    Flag { text: String, on: Option<String> },
+}
+
+impl From<Saved> for Flag {
+    fn from(saved: Saved) -> Self {
+        match saved {
+            Saved::Text(text) => Self { text, on: None },
+            Saved::Flag { text, on } => Self { text, on },
+        }
+    }
+}
+
 /// Everything known about one episode, as it is saved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -65,7 +92,7 @@ pub struct Project {
     pub(crate) next_part: u64,
     /// Markers the person put anywhere, by when they are, with what they say.
     #[serde(default)]
-    pub notes: BTreeMap<i64, String>,
+    pub notes: BTreeMap<i64, Flag>,
     /// Habits that became settings during this episode.
     #[serde(default)]
     pub adopted: Vec<Setting>,
@@ -317,5 +344,25 @@ impl Project {
         for track in &self.tracks {
             show.tracks.insert(track.name.clone(), track.kind);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_marker_saved_as_text_is_still_read() {
+        let old: BTreeMap<i64, Flag> = serde_json::from_str(r#"{"5": "too long?"}"#).unwrap();
+        assert_eq!(old[&5].text, "too long?");
+        assert_eq!(old[&5].on, None);
+        let cough = Flag {
+            text: "cough".into(),
+            on: Some("Ann".into()),
+        };
+        let new = BTreeMap::from([(7, cough)]);
+        let again: BTreeMap<i64, Flag> =
+            serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(new, again);
     }
 }

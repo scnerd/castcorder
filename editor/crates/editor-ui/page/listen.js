@@ -7,6 +7,7 @@ import { stateOf } from "/scores.js";
 
 const BEFORE = 1.4; // seconds at normal speed before a cut,
 const AFTER = 1.1; // and after it
+const MOST = 4; // cuts that are heard as one
 const PIECE = 12; // seconds that are fetched and played at a time
 const AHEAD = 4; // seconds that are always ready to be heard
 
@@ -43,17 +44,29 @@ export function back(all, t, seconds) {
   return Math.max(0, t - seconds);
 }
 
-// Cuts that are heard as one, and from when to when it plays at normal speed for them.
+// Cuts so close that one is heard while another is played are heard as one, as on the Cuts tab. A
+// long row of them is parted where they are furthest apart.
+function part(row) {
+  if (row.length <= MOST) return [row];
+  const apart = row.slice(1).map((cut, i) => reach(cut)[0] - reach(row[i])[1]);
+  const at = apart.indexOf(Math.max(...apart)) + 1;
+  return [...part(row.slice(0, at)), ...part(row.slice(at))];
+}
+
+// All of those, and from when to when it plays at normal speed for each.
 function groups(all) {
-  const some = [];
+  const rows = [];
+  let end = -Infinity;
   for (const cut of all) {
     const [a, b] = reach(cut);
-    const now = some.at(-1);
-    if (now && a - now.b < 1) {
-      now.b = Math.max(now.b, b);
-      now.cuts.push(cut);
-    } else some.push({ a, b, cuts: [cut] });
+    if (a - end < around()) rows.at(-1).push(cut);
+    else rows.push([cut]);
+    end = Math.max(end, b);
   }
+  const some = rows.flatMap(part).map((cuts) => {
+    const all = cuts.map(reach);
+    return { a: Math.min(...all.map(([a]) => a)), b: Math.max(...all.map(([, b]) => b)), cuts };
+  });
   some.forEach((now, i) => {
     const [before, after] = [some[i - 1], some[i + 1]];
     now.from = Math.max(0, now.a - BEFORE, before ? before.to : 0);
@@ -93,7 +106,9 @@ export let speed = 1;
 export const setSpeed = (to) => (speed = to);
 
 function* run(from, to) {
-  for (let long = PIECE / 2; from < to; long = PIECE) {
+  // The first one is short, so that it is heard at once.
+  const much = PIECE * Math.max(1, speed);
+  for (let long = PIECE / 2; from < to; long = Math.min(much, long * 2)) {
     const end = to - from < long + 2 ? to : Math.max(from + 1, quiet(from + long));
     yield { kind: "run", from, to: end, cuts: [], rate: speed };
     from = end;
@@ -104,8 +119,9 @@ function* run(from, to) {
 // recorded first.
 export function* route(t, fresh) {
   const all = made();
+  const rate = Math.min(1, speed);
   t = land(all, t);
-  for (const { a, from, to, cuts } of groups(all)) {
+  for (const { from, to, cuts } of groups(all)) {
     // Nobody is silenced again who was silenced before this.
     const left = cuts.filter((c) => (c.quiet ? c.cut_out >= t : reach(c)[0] >= t));
     if (!left.length) continue;
@@ -113,14 +129,18 @@ export function* route(t, fresh) {
       yield* run(t, from);
       t = from;
     }
-    if (left.some((c) => c.auto) && t < a && fresh(left)) {
-      yield { kind: "before", from: t, to, cuts: left.filter((c) => !c.auto), rate: 1, about: left };
-      yield { kind: "after", from: t, to, cuts: left, rate: 1, pause: 0.25, about: left };
-    } else yield { kind: "edit", from: t, to, cuts: left, rate: 1, about: left };
+    if (left.some((c) => c.auto) && fresh(left)) {
+      yield { kind: "before", from: t, to, cuts: left.filter((c) => !c.auto), rate, about: left };
+      yield { kind: "after", from: t, to, cuts: left, rate, pause: 0.25, about: left };
+    } else yield { kind: "edit", from: t, to, cuts: left, rate, about: left };
     t = to;
   }
   if (t < project().length - 0.05) yield* run(t, project().length);
 }
+
+// What it comes to: where each starts, what it takes, and whether it plays before and after.
+export const ahead = (fresh) =>
+  groups(made()).map(({ from, a, b, cuts }) => ({ starts: from, from: a, to: b, twice: cuts.some((c) => c.auto) && fresh(cuts) }));
 
 const around = () => Math.max(BEFORE, state.preferences.around);
 
@@ -173,7 +193,7 @@ async function sound({ from, to, cuts, rate }) {
 
 // Faster at the same pitch: short frames laid closer together, each from where it goes on best
 // from the one before (WSOLA).
-export function faster(from, rate, each) {
+export async function faster(from, rate, each) {
   const hop = Math.round(0.014 * each);
   const slack = Math.round(0.009 * each);
   const frames = Math.floor(from.length / rate / hop);
@@ -183,6 +203,8 @@ export function faster(from, rate, each) {
   const [coarse, skip] = [Math.max(1, Math.round(each / 9600)), Math.max(1, Math.round(each / 8000))];
   let place = 0;
   for (let k = 0; k < frames; k++) {
+    // The page goes on meanwhile.
+    if (k % 60 === 59) await wait(0);
     let best = Math.round(k * hop * rate);
     if (k) {
       const on = place + hop; // what would have come next

@@ -1,9 +1,9 @@
 use crate::read;
 use editor_core::{Cut, Decision, Kind, Own, Recording, Review, Span, SuggestionId};
 use editor_project::{
-    Audio, Choice, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences, Progress,
-    Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, TrackKind, episode, follow,
-    guess_kind, handoff, listen, samples,
+    Audio, Choice, Flag, FoundPart, Input, Library, LooseFile, Part, PartKind, Preferences,
+    Progress, Project, ProjectTrack, Result, Setting, Show, ShowStyle, Step, TrackKind, episode,
+    follow, guess_kind, handoff, listen, samples,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -142,11 +142,14 @@ struct Note {
     marker: Option<String>,
 }
 
-/// A marker by itself: put there, or taken away without a text.
+/// A marker by itself: put there on one track or none, or taken away without a text. One that is
+/// there keeps its track.
 #[derive(Deserialize)]
-struct Flag {
+struct Planted {
     at: f64,
     text: Option<String>,
+    #[serde(default)]
+    on: Option<String>,
 }
 
 /// What the person has listened to, or wants to hear again.
@@ -340,23 +343,37 @@ impl Studio {
                 })
             }
             "flag" => {
-                let flag: Flag = read(input)?;
+                let planted: Planted = read(input)?;
                 self.change(|p| {
-                    let at = samples(flag.at, p.rate);
-                    match flag.text {
-                        Some(text) => _ = p.notes.insert(at, text),
-                        None => _ = p.notes.remove(&at),
+                    let at = samples(planted.at, p.rate);
+                    let was = p.notes.remove(&at);
+                    if let Some(text) = planted.text {
+                        let on = planted.on.or(was.and_then(|f| f.on));
+                        p.notes.insert(at, Flag { text, on });
+                    }
+                    Ok(())
+                })
+            }
+            "move_flag" => {
+                let (from, to): (f64, f64) = read(input)?;
+                self.change(|p| {
+                    if let Some(flag) = p.notes.remove(&samples(from, p.rate)) {
+                        p.notes.insert(samples(to, p.rate), flag);
                     }
                     Ok(())
                 })
             }
             "listened" => {
-                let id = self.desk().project.as_ref().map(|p| p.id.clone());
-                Ok(json!(self.library().heard(&id.ok_or("nothing is open")?)?))
+                let desk = self.desk();
+                let project = desk.project.as_ref().ok_or("nothing is open")?;
+                self.library().doubt_heard(&project.id, &unheard(project))?;
+                Ok(json!(self.library().heard(&project.id)?))
             }
             "listen" => {
                 let desk = self.desk();
-                let id = &desk.project.as_ref().ok_or("nothing is open")?.id;
+                let project = desk.project.as_ref().ok_or("nothing is open")?;
+                let id = &project.id;
+                self.library().doubt_heard(id, &unheard(project))?;
                 for Listened { from, to, heard } in read::<Vec<Listened>>(input)? {
                     self.library().keep_heard(id, from, to, heard)?;
                 }
@@ -1191,7 +1208,7 @@ fn describe(project: &Project, wrong: f64) -> Result<Value> {
         "cuts": cuts,
         "parts": project.parts().iter().map(|p| describe_part(p, project.rate)).collect::<Vec<_>>(),
         "notes": (project.notes.iter())
-            .map(|(at, text)| json!([*at as f64 / f64::from(project.rate), text]))
+            .map(|(at, f)| json!([*at as f64 / f64::from(project.rate), f.text, f.on]))
             .collect::<Vec<_>>(),
         "auto": {
             "um": auto(project, Kind::Um, wrong),
@@ -1236,6 +1253,17 @@ fn auto(project: &Project, kind: Kind, wrong: f64) -> Value {
             "wrong": t.wrong,
         })),
     })
+}
+
+/// Where the cuts are that nobody has approved, in seconds.
+fn unheard(project: &Project) -> Vec<(f64, f64)> {
+    let auto = project.auto();
+    let seconds = |samples: i64| samples as f64 / f64::from(project.rate);
+    let all = project.review.as_ref().map_or(&[][..], Review::suggestions);
+    all.iter()
+        .filter(|s| auto.contains(&s.id()))
+        .map(|s| (seconds(s.cut().cut_out), seconds(s.cut().cut_in)))
+        .collect()
 }
 
 fn cuts(project: &Project, review: &Review) -> Result<Vec<Value>> {

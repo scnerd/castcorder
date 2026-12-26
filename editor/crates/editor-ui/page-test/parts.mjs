@@ -121,7 +121,8 @@ await app.run(async () => {
   await until(async () => (await choices()) === "cut outtake open", "the outtake");
   await at(3, "After the show");
   await page.keyboard.press("m");
-  await page.getByLabel("Note on the marker").fill("come back here");
+  await until(async () => (await page.locator("#when").textContent()) !== "", "the marker");
+  await page.locator("#note").fill("come back here");
   await page.keyboard.press("Tab");
   await until(async () => (await project()).parts[2].marker === "come back here", "the marker");
   await shot("parts-marked");

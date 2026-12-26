@@ -187,11 +187,21 @@ Rules carry an id so tests can name them. Never reuse an id.
   takes that time from everyone, what others say meanwhile is selected along with it.
 - **L9** The transcript is listened to as it is cut, from where the cursor was put or else from where
   it stopped. Moving the cursor, selecting and cutting do not stop it. It plays at normal speed until
-  the person picks a faster one, which keeps the pitch, and always at normal speed around a cut. A cut
-  that nobody answered or heard plays as recorded first. What was heard is remembered beside the
-  project, not in it, so undo leaves it alone; it is shown, and can be marked by hand.
-- **L10** Under the playhead the tracks move along, with every cut where it falls on each of them. Any
-  edge can be dragged there. A marker can be left at any moment, not only at a cut.
+  the person picks another, from 0.5x to 5x, which keeps the pitch, and never faster than normal
+  around a cut. One key goes to the earliest part that was not heard, and then to the next. A cut
+  that nobody answered or heard plays as recorded first, then as cut; it is marked on the tracks,
+  announced a few seconds ahead, and named while it plays. Cuts within the listening distance of
+  each other, up to four, are one before and one after. It counts as heard only once it was heard as
+  cut: left before that, it starts over. What was heard is remembered beside the project, not in it,
+  so undo leaves it alone; it is shown, and can be marked by hand.
+- **L10** The tracks hold still while the playhead crosses them, and turn a page at the edge. Every cut
+  is where it falls on each track, and any edge can be dragged there. The tracks and the text go
+  together: the stretch on the tracks is shaded in the text and in view there, and what is pointed at
+  or selected in one shows in the other. Either can be moved away by hand until it is sent back.
+- **L11** A marker can be left at any moment, not only at a cut. A click on the tracks puts it on that
+  very spot and that person's track, also where nobody speaks, and it can be dragged from there. The
+  note of the last one before the playhead can be written while it plays on, and so can the note for
+  the next one. What is being written stays with its marker, whatever others are passed meanwhile.
 
 ### The fast pass
 
