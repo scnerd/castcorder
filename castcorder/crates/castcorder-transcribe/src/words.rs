@@ -103,12 +103,7 @@ impl Whisper {
     ) -> Result<(), String> {
         let mut said = prompt.to_string();
         let mut start = 0;
-        // One loud moment is enough: a short um hardly shows in the average.
-        while pcm.len() - start >= LEFTOVER
-            && pcm[start..]
-                .chunks(MOMENT)
-                .any(|m| mean_square(m) >= QUIET_RMS * QUIET_RMS)
-        {
+        while worth_hearing(&pcm[start..]) {
             let rest = &pcm[start..];
             if start > 0 && rest.len() < ALONE {
                 said.clear();
@@ -238,6 +233,16 @@ fn join(parts: Vec<Part>) -> Vec<Word> {
         .collect()
 }
 
+/// Whether the model is to listen to what is left of a piece: not if it is so
+/// little that whisper.cpp would stop the program, nor if it is silent.
+fn worth_hearing(rest: &[f32]) -> bool {
+    // One loud moment is enough: a short um hardly shows in the average.
+    rest.len() >= LEFTOVER
+        && rest
+            .chunks(MOMENT)
+            .any(|m| mean_square(m) >= QUIET_RMS * QUIET_RMS)
+}
+
 /// How much of `pcm` to give the model next: all of it if it fits, else up to
 /// the quietest moment near the end of what does.
 fn piece(pcm: &[f32]) -> usize {
@@ -289,6 +294,22 @@ fn preset(file: &str) -> Option<DtwModelPreset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// whisper.cpp stops the program when it times words in 7 or fewer steps of
+    /// 20 ms, so it must never be left with so little.
+    #[test]
+    fn a_leftover_too_short_to_time_is_not_listened_to() {
+        let loud = |ms: usize| vec![0.1; ms * SAMPLE_RATE as usize / 1000];
+        for ms in 0..160 {
+            assert!(!worth_hearing(&loud(ms)), "{ms} ms");
+        }
+        assert!(worth_hearing(&loud(160)));
+        assert!(!worth_hearing(&vec![0.0; 2 * SAMPLE_RATE as usize]));
+        let um = [vec![0.0; 9 * SAMPLE_RATE as usize], loud(200)].concat();
+        assert!(worth_hearing(&um), "a short um after a long pause");
+        // Nor can a phrase at the very start be that short.
+        assert!(LEAD >= LEFTOVER);
+    }
 
     fn part(bytes: &[u8], start_ms: u64, end_ms: u64, probability: f32) -> Part {
         Part {
