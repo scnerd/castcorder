@@ -301,6 +301,9 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     let mut audio_busy = false;
     // An audio track waits for its FLAC copy (at most `COPY_GRACE_MS`).
     let mut copying = false;
+    // Those tracks: owed, though not in the list yet. The page must not say
+    // that everything arrived meanwhile.
+    let held_back = Array::new();
     OUTBOX.with(|o| {
         o.borrow_mut()
             .get_or_insert_with(|| GuestOutbox::new(call, guest_config()));
@@ -326,6 +329,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
         }
         if COPYING.with(|c| c.borrow().contains(&track)) && copy_grace(&track) {
             copying = true;
+            held_back.push(&JsValue::from(track));
             prepare_later();
             continue;
         }
@@ -385,6 +389,7 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
                 h.close();
                 close_wav();
                 copying = true;
+                held_back.push(&JsValue::from(track));
                 prepare_later();
                 continue;
             }
@@ -529,6 +534,10 @@ async fn prepare_inner(call: &str) -> Result<(), JsValue> {
     // Where each was recorded: the page (which sends on the call it is in
     // now) works out which are another call's when it sends.
     set(&out, "scopes", scopes);
+    set(&out, "held", held_back);
+    // The scope this was listed for: after Leave the page waits for a list
+    // of the whole host, not one still on its way from the call.
+    set(&out, "call", CALL.with(|c| c.borrow().clone()));
     post(&out);
     Ok(())
 }

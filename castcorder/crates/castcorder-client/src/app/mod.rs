@@ -577,6 +577,9 @@ struct Ui {
     /// Of those, how many recordings: a track with its copy, sidecar and
     /// timing is one, a log none.
     sync_recordings: RwSignal<usize>,
+    /// Background sync: what else the page after Leave must know before it
+    /// says the person can go.
+    sync_info: RwSignal<crate::leftcall::SyncInfo>,
     /// Background sync: how it ended (empty while it runs or never did).
     sync_done: RwSignal<String>,
     /// Muted in the call: the live stream's microphone is off. The raw
@@ -873,7 +876,7 @@ fn start_worker(ui: Ui) -> Result<(), JsValue> {
                 }
                 let ctx = with_engine(|e| e.ctx.clone());
                 info!(call = %ctx.call, device = %ctx.device, track = %string(&d, "name"), "track synced to the host; local copy deleted");
-                background::synced(ui);
+                background::synced();
                 handoff::delivered(ui, &d);
                 if !with_engine(|e| e.sync_only) {
                     // The pending video count follows what the outbox still

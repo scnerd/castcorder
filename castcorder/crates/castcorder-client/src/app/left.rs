@@ -51,6 +51,11 @@ pub(super) fn recorded(take: u32) {
     TAKES.with(|t| t.borrow_mut().insert(take));
 }
 
+/// Whether this device recorded anything in the call last joined.
+pub(super) fn recorded_any() -> bool {
+    TAKES.with(|t| !t.borrow().is_empty())
+}
+
 /// Everyone else whose recordings the host still waits for, as a producer
 /// last heard.
 fn others(ui: Ui) -> Vec<String> {
