@@ -168,10 +168,15 @@ Automatic updates are on by default; Settings, Updates turns them off (saved as
 | `task protocol:golden`          | Rewrite `wire.golden` from the protocol test samples                 |
 | `task release:test`             | The release tooling's tests (the beta track)                         |
 
-| Workflow      | When                       | What                                                      |
-| ------------- | -------------------------- | --------------------------------------------------------- |
-| `ci.yml`      | pull requests, `main`      | `release:check` and `release:protocol` in the hygiene job |
-| `release.yml` | a `v*` tag (or by hand)    | verify, installers, client archive, draft release         |
-| `beta.yml`    | nightly, or by hand        | a beta: build (release.yml), pre-release, deploy          |
-| `publish.yml` | a release is published     | starts `deploy.yml` on `main`                             |
-| `deploy.yml`  | `main`, or started by hand | serves every published client and `main`'s, deploys       |
+| Workflow            | When                       | What                                                      |
+| ------------------- | -------------------------- | --------------------------------------------------------- |
+| `ci.yml`            | pull requests, `main`      | `release:check` and `release:protocol` in the hygiene job |
+| `release.yml`       | a `v*` tag (or by hand)    | verify, installers, client archive, draft release         |
+| `beta.yml`          | nightly, or by hand        | a beta: build (release.yml), pre-release, deploy          |
+| `publish.yml`       | a release is published     | starts `deploy.yml` on `main`                             |
+| `deploy.yml`        | `main`, or started by hand | serves every published client and `main`'s, deploys       |
+| `speech-models.yml` | by hand, once per set      | publishes the speech models the app downloads             |
+
+The release `speech-models-1` holds the speech models that installed apps download. Never delete
+it or change its files. New files get a new tag (speech-models.yml) and a new address in
+`castcorder-host`'s `speech.rs`.

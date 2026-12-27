@@ -1,0 +1,65 @@
+name: Speech models
+
+# Publishes the speech models the app downloads (castcorder-host speech.rs) as a release of
+# this repository, so the app needs no other server. Started by hand, once for each set of
+# files: a published set never changes, since installed apps keep asking for it, and new
+# files get the next tag.
+#
+# The tag has no `v`, so nothing that reads versions of the app (release.py, beta.yml,
+# deploy/stage-releases.sh) takes it for one, and the release is a pre-release, which
+# GitHub's releases/latest (the stable update manifest) never points at.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speech-models
+
+env:
+  TAG: speech-models-1
+  # whisper.cpp's models at one commit.
+  SOURCE: https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1
+
+jobs:
+  publish:
+    name: publish the speech models
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Fetch and check the files
+        run: |
+          set -euo pipefail
+          mkdir models
+          cat > models/SHA256SUMS <<'EOF'
+          bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30  ggml-small.en-q5_1.bin
+          a4d4a0768075e13cfd7e19df3ae2dbc4a68d37d36a7dad45e8410c9a34f8c87e  ggml-base.en-q8_0.bin
+          EOF
+          cd models
+          while read -r _ name; do
+            curl -fsSL --retry 3 -o "$name" "$SOURCE/$name"
+          done < SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cp ../castcorder/crates/castcorder-app/licenses/third-party/openai-whisper-models-LICENSE.txt .
+          ls -l
+
+      # Fails if the release exists: what is published stays as it is.
+      - name: Publish the release
+        run: |
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          The speech models Castcorder downloads for its live transcript. This is not a version
+          of the app: get that from the [latest release](https://github.com/$GH_REPO/releases/latest).
+
+          Unchanged copies of OpenAI's Whisper models as converted by
+          [whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) (MIT, see the licence file).
+          EOF
+          gh release create "$TAG" models/* --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Speech models 1" --notes-file "$RUNNER_TEMP/notes.md"

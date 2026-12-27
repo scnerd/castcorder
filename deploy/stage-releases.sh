@@ -7,7 +7,8 @@
 # release.yml attaches castcorder-client-<version>.tar.gz (the trunk build, files at the
 # archive root) to each release; this unpacks it at <assets dir>/v/<version>/. Drafts are
 # skipped (nothing links to them yet). A published release without that asset is an error:
-# its hosts hand out links to /v/<version>/, which must keep working.
+# its hosts hand out links to /v/<version>/, which must keep working. Only v* tags are
+# versions of the app: speech-models-<n> (speech-models.yml) has no client.
 #
 # Beta track (docs/release.md): betas are published pre-releases, so their clients are
 # staged too, and the newest beta's latest.json becomes <assets dir>/updates/beta.json, the
@@ -18,7 +19,8 @@ assets="${1:-castcorder/worker/assets}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-mapfile -t tags < <(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName')
+mapfile -t tags < <(gh release list --exclude-drafts --limit 1000 --json tagName \
+  --jq '.[].tagName | select(startswith("v"))')
 if [ "${#tags[@]}" -eq 0 ]; then
   echo "no published releases yet: only this build's client is deployed"
   exit 0
