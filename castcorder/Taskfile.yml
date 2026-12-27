@@ -256,8 +256,9 @@ tasks:
     desc: Download the speech models into crates/castcorder-app/models, for a run with CASTCORDER_MODELS set to it
     summary: |
       The app downloads them by itself on its first start (castcorder-host's
-      speech.rs says which, from where, with their size and SHA-256); no
-      installer carries them. This fetches them with the same code.
+      speech.rs says which, from where, with their size and SHA-256). This
+      fetches them with the same code. Add EXTRA_CONFIG="--config
+      tauri.models.conf.json" to task app:bundle for an installer that has them.
     cmds:
       - cargo run --locked -p castcorder-host --example fetch_models -- crates/castcorder-app/models
 

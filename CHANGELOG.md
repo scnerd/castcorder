@@ -14,7 +14,8 @@ moves them under the new version (docs/release.md).
   the live transcript. Castcorder downloads it once, in the background, after installing or after
   this update, and keeps it from then on (on Windows it keeps the one already installed). Calls and
   recordings never wait for it; a call that is on when it arrives is transcribed from then on.
-  Settings, Transcript shows how far it is.
+  Settings, Transcript shows how far it is. For computers that cannot download it, each release has
+  an installer with `-full` in its name that has the model inside.
 
 ### Added
 

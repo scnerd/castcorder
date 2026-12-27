@@ -13,6 +13,10 @@ name: Release
 # exist (docs/release.md, "One-time setup"), the builds also sign updater artifacts and the
 # release gets a latest.json for Tauri's updater. Until then those steps are skipped.
 #
+# Beside the installers there is a full one per system (`-full` in its name), with the
+# speech models inside, for computers that cannot download them. Updates always bring the
+# small installers. Betas have no full ones.
+#
 # workflow_dispatch verifies and builds the same files as workflow artifacts only, for
 # testing; it never creates a release.
 #
@@ -138,6 +142,7 @@ jobs:
           - name: windows
             os: windows-latest
             bundles: nsis,msi
+            full: nsis
             features: desktop,native-capture,project-rendezvous,vulkan
             extra_config: --config tauri.gst.conf.json --config tauri.vulkan-win.conf.json
             target_args: ""
@@ -145,6 +150,7 @@ jobs:
           - name: macos
             os: macos-latest
             bundles: app,dmg
+            full: dmg
             features: desktop,native-capture,project-rendezvous,metal
             extra_config: --config tauri.gst-macos.conf.json
             target_args: --target universal-apple-darwin
@@ -152,6 +158,7 @@ jobs:
           - name: linux
             os: ubuntu-24.04
             bundles: deb,appimage
+            full: deb
             features: desktop,native-capture,project-rendezvous,vulkan
             extra_config: --config tauri.gst-deb.conf.json
             target_args: ""
@@ -528,6 +535,74 @@ jobs:
             cp "$f" dist/
           done
           ls -l dist
+
+      # The app as built above, bundled again with the models its smoke test downloaded.
+      # Without the updater configuration: no .sig, so no update can point here. The names
+      # must not end as the small ones do (release.py UPDATER_ARTIFACTS, the website).
+      - name: Build the full installer
+        if: env.BETA_VERSION == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -R "$RUNNER_TEMP/speech-models" castcorder/crates/castcorder-app/models
+          ls -l castcorder/crates/castcorder-app/models
+          (cd castcorder/crates/castcorder-app && cargo tauri bundle --bundles ${{ matrix.full }} \
+            --config tauri.bundle.conf.json ${{ matrix.extra_config }} --config tauri.models.conf.json \
+            --features ${{ matrix.features }} ${{ matrix.target_args }})
+          shopt -s nullglob
+          for f in ${{ matrix.bundle_dir }}/${{ matrix.full }}/*.{exe,dmg,deb}; do
+            name=$(basename "$f")
+            cp "$f" "dist/${name%.*}-full.${name##*.}"
+          done
+          ls -l dist
+          test "$(find dist -name '*-full.*' | wc -l)" -eq 1
+
+      # The proxy answers nobody, so the models can only come from the installer.
+      - name: Smoke test the full installer (Windows)
+        if: matrix.name == 'windows' && env.BETA_VERSION == ''
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'castcorder-install'
+          $small = (Get-FileHash "$dir/castcorder-app.exe").Hash
+          $full = Get-ChildItem dist/*-full.exe | Select-Object -First 1
+          Start-Process -Wait $full.FullName -ArgumentList '/S', "/D=$dir"
+          if ((Get-FileHash "$dir/castcorder-app.exe").Hash -ne $small) { throw 'the full installer has another app' }
+          # An update that comes before the app took the models: the small installer, run
+          # as the updater does, leaves them (as it does those of versions up to v0.1.5).
+          $update = Get-ChildItem dist/*-setup.exe | Select-Object -First 1
+          Start-Process -Wait $update.FullName -ArgumentList '/S', '/UPDATE', "/D=$dir"
+          foreach ($m in 'ggml-small.en-q5_1.bin', 'ggml-base.en-q8_0.bin') {
+            if (-not (Test-Path "$dir/models/$m")) { throw "speech model $m is gone after an update" }
+          }
+          $env:HTTPS_PROXY = 'http://127.0.0.1:1'
+          $taken = & "$dir/castcorder-app.exe" --fetch-models (Join-Path $env:RUNNER_TEMP 'taken') 2>&1 | Out-String
+          Write-Host $taken
+          if ($taken -notmatch 'MODELS_OK') { throw 'the app did not take the models from its installer' }
+
+      - name: Smoke test the full installer (macOS)
+        if: matrix.name == 'macos' && env.BETA_VERSION == ''
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          mnt="$RUNNER_TEMP/castcorder-dmg-full"
+          dir="$RUNNER_TEMP/castcorder-install-full"
+          mkdir -p "$mnt" "$dir"
+          (yes || true) | PAGER="cat" hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dist/*-full.dmg > /dev/null
+          cp -R "$mnt"/*.app "$dir/"
+          hdiutil detach "$mnt"
+          exe=$(ls "$dir"/*.app/Contents/MacOS/*)
+          HTTPS_PROXY=http://127.0.0.1:1 "$exe" --fetch-models "$RUNNER_TEMP/taken" | tee full.log
+          grep -q MODELS_OK full.log
+          # Copied: the app itself stays as it was installed.
+          ls "$dir"/*.app/Contents/Resources/models/ggml-base.en-q8_0.bin
+
+      - name: Smoke test the full installer (Linux)
+        if: matrix.name == 'linux' && env.BETA_VERSION == ''
+        run: |
+          set -euo pipefail
+          sudo dpkg -i dist/*-full.deb
+          HTTPS_PROXY=http://127.0.0.1:1 castcorder-app --fetch-models "$RUNNER_TEMP/taken" | tee full.log
+          grep -q MODELS_OK full.log
 
       - name: Upload installers
         uses: actions/upload-artifact@v7

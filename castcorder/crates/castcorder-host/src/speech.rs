@@ -13,8 +13,9 @@
 //!
 //! Each file is fetched in pieces into `<name>.part`, which a later run goes
 //! on from, and gets its name only once its SHA-256 is right, so a file with
-//! its name and length is whole. Models an earlier version's installer put
-//! beside the app are moved here instead of downloaded again.
+//! its name and length is whole. Models an installer put beside the app (the
+//! full one, or any up to v0.1.5) are taken from there instead, so they
+//! outlast the small installers that updates bring.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
+use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::transcript::Engine;
 
@@ -41,9 +43,10 @@ pub struct ModelFile {
     pub sha256: String,
 }
 
-/// whisper.cpp's models on Hugging Face, at one commit, so what an address
-/// names never changes.
-const SOURCE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/";
+/// A release of Castcorder's own repository that holds only these files and
+/// never changes (speech-models.yml). Updates come from the same server, so a
+/// network that lets the app update lets it have these.
+const SOURCE: &str = "https://github.com/scnerd/castcorder/releases/download/speech-models-1/";
 
 /// The models the transcript picks from: `small.en` for a machine with a
 /// usable GPU, `base.en` for the CPU.
@@ -191,7 +194,7 @@ impl SpeechModels {
     }
 
     /// Have them in `folder`: at once if they are there, else on a thread of
-    /// its own, from the first of `beside` (where installers used to put
+    /// its own, from the first of `beside` (where an installer may have put
     /// them) that has a file, or by download. `in_call` says whether a call
     /// is on. Call it once.
     pub fn start(
@@ -260,10 +263,10 @@ impl SpeechModels {
     }
 }
 
-/// Download the models into `folder`, with no call to spare (`--fetch-models`
-/// and CI): what is there already is kept.
-pub fn fetch_now(folder: &Path) -> Result<(), String> {
-    SpeechModels::new(files()).fetch(folder, &[], &mut Pace::new(|| false))
+/// Have the models in `folder` as [`SpeechModels::start`] does, with no call
+/// to spare and before returning (`--fetch-models` and CI).
+pub fn fetch_now(folder: &Path, beside: &[PathBuf]) -> Result<(), String> {
+    SpeechModels::new(files()).fetch(folder, beside, &mut Pace::new(|| false))
 }
 
 /// Whether `file` is whole in `folder`: it only gets its name once checked.
@@ -275,6 +278,10 @@ fn part(folder: &Path, file: &ModelFile) -> PathBuf {
     folder.join(format!("{}.part", file.name))
 }
 
+/// Whether a model beside the app may be moved away. Not out of a macOS app,
+/// which is one signed whole; a copy on the same disk takes no space there.
+const MOVES: bool = !cfg!(target_os = "macos");
+
 /// Take `file` from the first folder of `beside` that has it whole: moved, or
 /// copied where the app may not move it.
 fn adopt(folder: &Path, beside: &[PathBuf], file: &ModelFile) -> bool {
@@ -285,18 +292,21 @@ fn adopt(folder: &Path, beside: &[PathBuf], file: &ModelFile) -> bool {
         }
         let new = folder.join(&file.name);
         let part = part(folder, file);
-        let taken = fs::rename(&old, &new).or_else(|_| {
-            fs::copy(&old, &part)?;
-            File::options().write(true).open(&part)?.sync_all()?;
-            fs::rename(&part, &new)
-        });
+        let moved = MOVES && fs::rename(&old, &new).is_ok();
+        let taken = if moved {
+            Ok(())
+        } else {
+            copy(&old, &part, &new)
+        };
         match taken {
             Ok(()) => {
                 info!(from = %old.display(), "kept the speech model already installed");
-                // Fails if it was moved, or may not be deleted.
-                let _ = fs::remove_file(&old);
-                // Only an empty folder goes.
-                let _ = fs::remove_dir(dir);
+                if MOVES {
+                    // Fails if it was moved, or may not be deleted.
+                    let _ = fs::remove_file(&old);
+                    // Only an empty folder goes.
+                    let _ = fs::remove_dir(dir);
+                }
                 return true;
             }
             Err(e) => {
@@ -306,6 +316,13 @@ fn adopt(folder: &Path, beside: &[PathBuf], file: &ModelFile) -> bool {
         }
     }
     false
+}
+
+/// Copy `old` to `new` by way of `part`, so `new` is never half a file.
+fn copy(old: &Path, part: &Path, new: &Path) -> io::Result<()> {
+    fs::copy(old, part)?;
+    File::options().write(true).open(part)?.sync_all()?;
+    fs::rename(part, new)
 }
 
 /// Holds the download to [`CALL_RATE`] while a call is on.
@@ -367,6 +384,13 @@ fn download(
     }
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(PATIENCE))
+        // The certificates the computer trusts, as the app's updates do: some
+        // networks and virus scanners put their own in.
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .new_agent();
     let mut empty = 0;

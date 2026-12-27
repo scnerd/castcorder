@@ -7,7 +7,7 @@ fn main() {
         eprintln!("usage: fetch_models DIR");
         std::process::exit(2);
     };
-    if let Err(e) = castcorder_host::speech::fetch_now(dir.as_ref()) {
+    if let Err(e) = castcorder_host::speech::fetch_now(dir.as_ref(), &[]) {
         eprintln!("fetch_models: {e}");
         std::process::exit(1);
     }

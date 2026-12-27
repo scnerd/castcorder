@@ -20,7 +20,7 @@
 //! the host and exits (exit code 1 if that takes over a minute).
 //! `castcorder-app --smoke-gst` only checks GStreamer (see `smoke_gst`); an
 //! installer's bundled GStreamer is found beside the executable.
-//! `castcorder-app --fetch-models DIR` downloads the speech models into DIR
+//! `castcorder-app --fetch-models DIR` puts the speech models into DIR
 //! and `--smoke-whisper` loads one (see `smoke_whisper`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -210,14 +210,16 @@ fn main() {
     });
 }
 
-/// `castcorder-app --fetch-models DIR`: download the speech models into DIR as
-/// the app does by itself, and print `MODELS_OK`.
+/// `castcorder-app --fetch-models DIR`: have the speech models in DIR as the
+/// app does by itself (from beside it, else by download), and print
+/// `MODELS_OK`.
 fn fetch_models() -> i32 {
     let Some(dir) = std::env::args_os().nth(2) else {
         eprintln!("castcorder-app: --fetch-models needs a folder");
         return 2;
     };
-    match castcorder_host::speech::fetch_now(dir.as_ref()) {
+    let beside = castcorder_app::installed_models();
+    match castcorder_host::speech::fetch_now(dir.as_ref(), &beside) {
         Ok(()) => {
             println!("MODELS_OK");
             0

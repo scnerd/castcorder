@@ -50,7 +50,8 @@ exists, a signed updater manifest. The decisions behind this are in
    commit is not on `main`, or a wire encoding of the previous release changed without a
    `PROTOCOL_VERSION` bump. Then it builds and smoke-tests the installers on Windows, macOS
    and Linux, builds `castcorder-client-X.Y.Z.tar.gz`, and creates a **draft** release
-   whose notes are the changelog entry. Check the draft: every installer is attached, the
+   whose notes are the changelog entry. Check the draft: every installer is attached (and a
+   `-full` one per system, with the speech models inside), the
    client archive is there, and (with the updater on) `latest.json` and the `.sig` files.
    Install one if in doubt. For a first release, run the
    [v1 manual test checklist](v1-manual-test.md) against the draft's installers.
