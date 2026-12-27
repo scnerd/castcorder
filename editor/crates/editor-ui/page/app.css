@@ -835,6 +835,12 @@ dialog::backdrop {
   grid-template-columns: repeat(4, auto) 1fr repeat(2, minmax(130px, 0.6fr));
   gap: 6px;
 }
+@media (min-width: 701px) {
+  #bar:has(#others:not([hidden])) {
+    white-space: nowrap;
+    grid-template-columns: repeat(5, auto) 1fr repeat(2, minmax(max-content, 0.6fr));
+  }
+}
 #likes {
   padding: 8px 14px;
 }

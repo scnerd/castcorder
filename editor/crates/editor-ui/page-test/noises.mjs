@@ -29,6 +29,12 @@ await run(async () => {
   assert.equal(await box("others").getAttribute("aria-pressed"), "false");
   await new Promise((done) => setTimeout(done, 400));
   await shot("sounds");
+  for (const [width, height] of [[1000, 680], [1400, 875], [1280, 860]]) {
+    await page.setViewportSize({ width, height });
+    const tops = await page.locator("#bar button").evaluateAll((all) => all.map((b) => Math.round(b.getBoundingClientRect().top)));
+    assert.equal(tops.length, 7);
+    assert.equal(new Set(tops).size, 1, `the buttons on one row at ${width} x ${height}: ${tops}`);
+  }
   await page.keyboard.press("o");
   assert.equal(await box("others").getAttribute("aria-pressed"), "true");
   assert.equal(await box("l2").isVisible(), true);
