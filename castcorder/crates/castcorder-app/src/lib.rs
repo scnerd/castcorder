@@ -83,8 +83,8 @@ pub fn given_models() -> Option<PathBuf> {
     std::env::var_os("CASTCORDER_MODELS").map(PathBuf::from)
 }
 
-/// Where installers up to v0.1.5 put the speech models, beside the client
-/// (their layouts, as for [`default_dist`]).
+/// Where the full installers, and all up to v0.1.5, put the speech models:
+/// beside the client (their layouts, as for [`default_dist`]).
 pub fn installed_models() -> Vec<PathBuf> {
     std::env::current_exe()
         .ok()

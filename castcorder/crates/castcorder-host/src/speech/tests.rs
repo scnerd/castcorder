@@ -179,7 +179,7 @@ fn a_server_that_is_briefly_away_is_asked_again() {
 }
 
 #[test]
-fn a_model_the_old_installer_left_is_moved_not_downloaded() {
+fn a_model_an_installer_put_beside_the_app_is_taken_not_downloaded() {
     let data = bytes(5000);
     let dir = scratch("adopt");
     let (old, new) = (dir.join("app/models"), dir.join("data/models"));
@@ -190,7 +190,11 @@ fn a_model_the_old_installer_left_is_moved_not_downloaded() {
     m.start(new.clone(), vec![dir.join("none"), old.clone()], || false);
     until(&m, ready);
     assert_eq!(fs::read(new.join("model.bin")).unwrap(), data);
-    assert!(!old.exists(), "nothing is left beside the app");
+    assert_eq!(
+        old.exists(),
+        cfg!(target_os = "macos"),
+        "moved, or copied out of a macOS app"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

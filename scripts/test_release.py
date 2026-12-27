@@ -35,6 +35,14 @@ def signed(tmp_path: Path, names: list[str]) -> Path:
     return tmp_path
 
 
+def test_an_update_never_brings_the_full_installer(tmp_path):
+    d = signed(tmp_path, ["C_1_x64-setup.exe", "C_1.msi", "C_1.app.tar.gz", "C_1.AppImage"])
+    # Even one that was signed by mistake.
+    signed(tmp_path, ["C_1_x64-setup-full.exe", "C_1_universal-full.dmg", "C_1_amd64-full.deb"])
+    m = release.updater_manifest(d, "0.1.4", "https://example.org/dl", "notes")
+    assert not [p["url"] for p in m["platforms"].values() if "-full" in p["url"]]
+
+
 def test_a_beta_manifest_has_every_platform_but_the_msi(tmp_path):
     d = signed(
         tmp_path,

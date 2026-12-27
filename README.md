@@ -73,6 +73,9 @@ Installers for Windows, macOS and Linux are attached to each release on the
 | macOS    | `Castcorder_<version>_universal.dmg`             |
 | Linux    | `Castcorder_<version>_amd64.AppImage` or `.deb`  |
 
+Castcorder downloads its speech models (272 MB, for the live transcript) from GitHub on its first
+start. For a computer that cannot, take the installer with `-full` in its name, which has them inside.
+
 The app checks for updates by itself and offers "Restart to update" (never during a call).
 
 On Linux the app opens calls in your web browser, because the system's own web component (WebKitGTK)
