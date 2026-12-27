@@ -220,7 +220,8 @@ moves them under the new version (docs/release.md).
 - In the app, a blocked microphone or camera no longer points you to an address bar the app lacks.
 
 - On a busy computer, the note that somebody's microphone picks up the others (no headphones) could
-  take minutes or never come: every short hang of the page started the listening over.
+  take minutes or never come: every short hang of the page started the listening over. It could also
+  stay away for a whole call on any computer, by an unlucky timing of the microphone's readings.
 
 - A take could be saved in another room's folder: when a call in one room followed a call in another
   on the same day while somebody's recording from the first was still arriving.

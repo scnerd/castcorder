@@ -12,6 +12,11 @@
 //! taking turns do the opposite, and a microphone cannot run ahead of the
 //! speakers: a likeness that holds as well at such a wrong shift (a beep
 //! every second, two laptops in one room) is not spill.
+//!
+//! A step in which one side gave no reading is unknown, not silent. The page
+//! hears of its microphone about once a step, so readings a few ms early or
+//! late leave steps empty; taken for silence, those hid the likeness for as
+//! long as the readings fell near the edge of a step.
 
 use std::collections::VecDeque;
 
@@ -27,6 +32,8 @@ const WRONG: std::ops::RangeInclusive<isize> = -12..=-3;
 const ALIKE: f64 = 0.7;
 /// And how much less alike at every wrong one.
 const CLEARLY: f64 = 0.25;
+/// With fewer steps than this where both sides are known, nothing is judged.
+const KNOWN: usize = WINDOW / 2;
 /// Steps between two looks, and how many in a row must agree.
 const LOOK_EVERY: usize = 25;
 const LOOKS: u32 = 3;
@@ -44,13 +51,16 @@ const HOLE: u64 = 10;
 /// Everything quieter than this is the same silence (dBFS).
 const FLOOR_DB: f64 = -65.0;
 
+/// (played, recorded), dBFS; `None` without a reading.
+type Step = (Option<f64>, Option<f64>);
+
 /// One microphone against what the page plays.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spill {
-    /// (played, recorded), dBFS, oldest first.
-    steps: VecDeque<(f64, f64)>,
+    /// Oldest first.
+    steps: VecDeque<Step>,
     /// The step being filled: its number and the loudest of each so far.
-    now: Option<(u64, f64, f64)>,
+    now: Option<(u64, Step)>,
     since_look: usize,
     /// Looks in a row that speak for changing `told`.
     agreed: u32,
@@ -68,14 +78,14 @@ fn db(level: f64) -> f64 {
 impl Spill {
     /// The peak (0 to 1) the page plays of everyone else, at `now_ms`.
     pub fn played(&mut self, peak: f64, now_ms: f64) -> Option<bool> {
-        self.step(db(peak), FLOOR_DB, now_ms)
+        self.step((Some(db(peak)), None), now_ms)
     }
 
     /// The microphone's own peak. Both say whether it picks up the others, if
     /// that changed: it stops once they talked for a while without a trace of
     /// them (headphones on).
     pub fn recorded(&mut self, peak: f64, now_ms: f64) -> Option<bool> {
-        self.step(FLOOR_DB, db(peak), now_ms)
+        self.step((None, Some(db(peak))), now_ms)
     }
 
     /// Whether it was found to.
@@ -83,21 +93,23 @@ impl Spill {
         self.told
     }
 
-    fn step(&mut self, played: f64, recorded: f64, now_ms: f64) -> Option<bool> {
+    fn step(&mut self, new: Step, now_ms: f64) -> Option<bool> {
         let n = (now_ms / STEP_MS) as u64;
         match &mut self.now {
-            Some((at, p, r)) if *at == n => {
-                *p = p.max(played);
-                *r = r.max(recorded);
+            Some((at, (p, r))) if *at == n => {
+                // `None` is less than any level.
+                *p = if new.0 > *p { new.0 } else { *p };
+                *r = if new.1 > *r { new.1 } else { *r };
                 None
             }
-            Some((at, p, r)) if n > *at && n - *at <= HOLE => {
-                let (done, missed) = ((*p, *r), n - *at);
-                self.now = Some((n, played, recorded));
+            Some((at, done)) if n > *at && n - *at <= HOLE => {
+                let (done, missed) = (*done, n - *at);
+                self.now = Some((n, new));
                 let mut told = None;
-                // The last levels stand for what the hole took.
-                for _ in 0..missed {
-                    self.steps.push_back(done);
+                // Nothing is known of what the hole took.
+                for i in 0..missed {
+                    self.steps
+                        .push_back(if i == 0 { done } else { (None, None) });
                     if self.steps.len() > WINDOW {
                         self.steps.pop_front();
                     }
@@ -110,7 +122,7 @@ impl Spill {
             _ => {
                 self.steps.clear();
                 self.agreed = 0;
-                self.now = Some((n, played, recorded));
+                self.now = Some((n, new));
                 None
             }
         }
@@ -121,8 +133,16 @@ impl Spill {
             return None;
         }
         self.since_look = 0;
-        let talking = self.steps.iter().filter(|(p, _)| *p >= TALKING_DB).count();
-        if talking < ENOUGH || WINDOW - talking < ENOUGH / 2 {
+        let known = self
+            .steps
+            .iter()
+            .filter(|(p, r)| p.is_some() && r.is_some());
+        if known.count() < KNOWN {
+            return None;
+        }
+        let played = || self.steps.iter().filter_map(|(p, _)| *p);
+        let talking = played().filter(|p| *p >= TALKING_DB).count();
+        if talking < ENOUGH || played().count() - talking < ENOUGH / 2 {
             // Nobody else talks, or without a pause: nothing to go by.
             return None;
         }
@@ -150,9 +170,10 @@ impl Spill {
         let n = self.steps.len() as isize;
         let pairs = (0..n).filter_map(|i| {
             let j = i + shift;
-            (0..n)
-                .contains(&j)
-                .then(|| (self.steps[i as usize].0, self.steps[j as usize].1))
+            if !(0..n).contains(&j) {
+                return None;
+            }
+            self.steps[i as usize].0.zip(self.steps[j as usize].1)
         });
         let (mut k, mut sx, mut sy, mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         for (x, y) in pairs {
@@ -164,8 +185,8 @@ impl Spill {
             sxy += x * y;
         }
         let (vx, vy) = (k * sxx - sx * sx, k * syy - sy * sy);
-        // A curve that hardly moves (under 3 dB) says nothing.
-        if vx < 9.0 * k * k || vy < 9.0 * k * k {
+        // A few steps, or a curve that hardly moves (under 3 dB), say nothing.
+        if k < ENOUGH as f64 || vx < 9.0 * k * k || vy < 9.0 * k * k {
             return 0.0;
         }
         (k * sxy - sx * sy) / (vx * vy).sqrt()
@@ -347,6 +368,35 @@ mod tests {
             };
             assert!(told(&mic), "seed {seed}");
             assert!(!told(&me), "seed {seed}, with headphones");
+        }
+    }
+
+    /// CI, 2026-12: the page hears of its microphone once a step, so readings
+    /// near the edge of a step left many steps without one. Taken for
+    /// silence, they hid the likeness and nobody was told.
+    #[test]
+    fn readings_that_miss_a_step_are_not_silence() {
+        for seed in 1..=40 {
+            let them = talk(seed * 7919, 2 * MINUTE);
+            let me = talk(seed * 1_299_709 + 5, 2 * MINUTE);
+            let speakers = through_the_air(&them, 3, 0.15, 0.002);
+            let told = |mic: &[f64]| {
+                let (mut s, mut late) = (Spill::default(), Rng(seed));
+                (0..them.len() / 2).find_map(|step| {
+                    let (i, t) = (step * 2, 1e9 + step as f64 * STEP_MS);
+                    // Every other reading or so comes in the next step.
+                    let at = t + late.between(80.0, 120.0);
+                    let said = [
+                        s.played(them[i], t + 25.0),
+                        s.played(them[i + 1], t + 75.0),
+                        s.recorded(mic[i].max(mic[i + 1]), at),
+                    ];
+                    said.contains(&Some(true)).then_some(step / 10)
+                })
+            };
+            let at = told(&speakers);
+            assert!(at.is_some_and(|s| s < 60), "seed {seed}: {at:?}");
+            assert_eq!(told(&me), None, "seed {seed}, with headphones");
         }
     }
 
