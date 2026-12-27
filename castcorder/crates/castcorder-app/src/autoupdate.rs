@@ -99,6 +99,18 @@ pub struct Activity {
     pub owed: usize,
 }
 
+impl Activity {
+    /// Whether the person here is in a call, or a call is on here (assumed
+    /// while the host does not answer).
+    pub fn in_call(&self) -> bool {
+        !self.host_answered
+            || self.guests > 0
+            || self.recording
+            || self.native_joined
+            || self.call_window_busy
+    }
+}
+
 /// Why an update may not install by itself now, if it may not.
 pub fn blocker(a: &Activity) -> Option<&'static str> {
     if !a.host_answered {
@@ -229,6 +241,26 @@ mod tests {
         // Items owed to a host that is offline do not hold an update off
         // for ever: only a delivery under way does (T14).
         assert_eq!(blocker(&Activity { owed: 4, ..idle() }), None);
+    }
+
+    #[test]
+    fn being_in_a_call_is_told_from_an_open_window() {
+        assert!(!idle().in_call());
+        let shown = Activity {
+            window_shown: true,
+            syncing: 1,
+            ..idle()
+        };
+        assert!(!shown.in_call());
+        let joined = Activity {
+            call_window_busy: true,
+            ..idle()
+        };
+        let hosting = Activity {
+            guests: 1,
+            ..idle()
+        };
+        assert!(joined.in_call() && hosting.in_call());
     }
 
     #[test]

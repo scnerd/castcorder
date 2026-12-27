@@ -528,6 +528,9 @@ struct Ui {
     /// The host transcribes the call, between takes too
     /// (`Event::TranscriptOn`): the top bar says so.
     transcript_on: RwSignal<bool>,
+    /// The transcript waits for the host's speech model to download
+    /// (`Event::TranscriptAwaited`).
+    transcript_awaited: RwSignal<bool>,
     /// The marks in the call's takes, by take (producers).
     marks: RwSignal<std::collections::BTreeMap<u32, Vec<castcorder_protocol::TakeMark>>>,
     /// The mark (take, id) this page just dropped, while it asks its name.

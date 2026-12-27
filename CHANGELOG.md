@@ -8,6 +8,14 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Installers and updates are about 270 MB smaller: they no longer carry the speech model that makes
+  the live transcript. Castcorder downloads it once, in the background, after installing or after
+  this update, and keeps it from then on (on Windows it keeps the one already installed). Calls and
+  recordings never wait for it; a call that is on when it arrives is transcribed from then on.
+  Settings, Transcript shows how far it is.
+
 ### Added
 
 - Rooms you joined on other people's computers now look like your own rooms on the home page: a Join

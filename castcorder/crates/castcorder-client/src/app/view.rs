@@ -1401,6 +1401,7 @@ pub(super) fn App() -> impl IntoView {
         transcript_drafts: RwSignal::new(Vec::new()),
         transcript_query: RwSignal::new(String::new()),
         transcript_on: RwSignal::new(false),
+        transcript_awaited: RwSignal::new(false),
         chat: RwSignal::new(Vec::new()),
         chat_pending: RwSignal::new(Vec::new()),
         marks: RwSignal::new(Default::default()),

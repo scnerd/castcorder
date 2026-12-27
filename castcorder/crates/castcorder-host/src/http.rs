@@ -120,6 +120,8 @@ pub struct App {
     pub update: Option<crate::appupdate::AppUpdate>,
     /// The embedding app's start at login (Settings, App).
     pub start_at_login: Option<crate::loginitem::StartAtLogin>,
+    /// The speech models the app downloads (Settings, Transcript).
+    pub speech: Option<crate::speech::SpeechModels>,
     /// The host's default for keeping WAVs after a verified FLAC (cast-yztg).
     pub keep_wav: crate::wavpolicy::KeepWav,
     /// Asks the hosts of the rooms joined elsewhere (`/joined-rooms/status`).
@@ -149,6 +151,7 @@ fn settings_json(app: &App) -> String {
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "start_at_login": app.start_at_login.as_ref().map(|s| (s.on)()),
+        "speech_model": app.speech.as_ref().map(|m| m.view()),
         "update_ready": app.update.as_ref().and_then(|u| (u.ready)()),
         "beta_updates": app.update.as_ref().and_then(|u| u.beta.as_ref()).map(|b| (b.on)()),
         "auto_updates": app.update.as_ref().and_then(|u| u.auto.as_ref()).map(|a| (a.on)()),
@@ -1189,7 +1192,8 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
         | (
             "POST",
             "/settings/library" | "/settings/update" | "/settings/update-check" | "/settings/beta"
-            | "/settings/auto-updates" | "/settings/start-at-login" | "/settings/storage",
+            | "/settings/auto-updates" | "/settings/start-at-login" | "/settings/storage"
+            | "/settings/speech-model",
         )
         | (
             "POST",
@@ -1280,6 +1284,14 @@ fn handle(app: &App, req: &Request, producer: bool) -> Response {
                 },
             }
         }
+        // Try the speech model's download again now.
+        ("POST", "/settings/speech-model") => match &app.speech {
+            None => text(409, "this host does not download a speech model".to_string()),
+            Some(m) => {
+                m.retry();
+                json(200, serde_json::json!({ "speech_model": m.view() }).to_string())
+            }
+        },
         // Start the app at login, as the tray menu's item does.
         ("POST", "/settings/start-at-login") => {
             #[derive(serde::Deserialize)]
@@ -1734,6 +1746,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });
@@ -1820,6 +1833,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });
@@ -1903,6 +1917,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });
@@ -2004,6 +2019,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });
@@ -2064,6 +2080,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });
@@ -2101,6 +2118,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });
@@ -2148,6 +2166,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });
@@ -2247,6 +2266,7 @@ mod tests {
             relocate: None,
             update: None,
             start_at_login: None,
+            speech: None,
             keep_wav: crate::wavpolicy::KeepWav::fixed(true),
             joined: Default::default(),
         });

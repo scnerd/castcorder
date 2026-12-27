@@ -1,8 +1,8 @@
 //! Local speech to text for the host (cast-7hm): whisper.cpp through
 //! whisper-rs, behind [`castcorder_port_transcribe::Transcriber`].
 //!
-//! [`Whisper::load`] reads a ggml model file (bundled with the installer;
-//! nothing is downloaded). With the `vulkan` feature it uses the GPU when one
+//! [`Whisper::load`] reads a ggml model file (which the app
+//! downloads: castcorder-host's `speech`). With the `vulkan` feature it uses the GPU when one
 //! is usable and the CPU otherwise. Each utterance is transcribed on its own
 //! (no context carried over), greedy, English, at temperature 0, so the same
 //! audio gives the same text, except that a decode that loops is retried
@@ -29,14 +29,14 @@ pub enum Device {
     Cpu,
 }
 
-/// The model installers bundle for machines with a usable GPU (cast-7hm.4):
+/// The model for machines with a usable GPU (cast-7hm.4):
 /// about 190 MB, word error rate 5.0 in the spike at 0.11 s per 5 s.
 pub const GPU_MODEL: &str = "ggml-small.en-q5_1.bin";
-/// The model installers bundle for the CPU: about 80 MB, word error rate
+/// The model for the CPU: about 80 MB, word error rate
 /// 7.9 in the spike at 0.39 s per 5 s on a desktop CPU.
 pub const CPU_MODEL: &str = "ggml-base.en-q8_0.bin";
 
-/// The bundled model (in `dir`) to load first: the GPU model if it is
+/// The model (in `dir`) to load first: the GPU model if it is
 /// there, else the CPU model.
 fn first_choice(dir: &Path) -> Option<std::path::PathBuf> {
     [GPU_MODEL, CPU_MODEL]
@@ -49,7 +49,7 @@ fn first_choice(dir: &Path) -> Option<std::path::PathBuf> {
 /// (the spike: 0.11 s on a GPU, over a second on a desktop CPU).
 const GPU_SECONDS: f64 = 0.6;
 
-/// Load the model that suits this machine from the folder of bundled models
+/// Load the model that suits this machine from the folder of models
 /// `dir` (cast-7hm.4), warmed up: the GPU model, unless it turns out to run
 /// on the CPU (no usable GPU, or no GPU in this build) and the CPU model is
 /// there, which is then loaded instead. Trying is the safe way to find out:

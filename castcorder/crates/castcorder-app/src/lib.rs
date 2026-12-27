@@ -73,21 +73,23 @@ pub fn default_dist() -> PathBuf {
         .unwrap_or_else(|| dir.join("client"))
 }
 
-/// Where the app finds its bundled transcription models (cast-7hm.4):
-/// `CASTCORDER_MODELS`, else the first `models` resource beside the client
-/// (the installers' layouts, as for [`default_dist`]) holding a `.bin`.
-pub fn default_models() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("CASTCORDER_MODELS") {
-        return Some(PathBuf::from(d));
-    }
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    models_candidates(&dir).into_iter().find(|c| has_model(c))
+/// The folder in the app's local data folder that keeps the speech models
+/// ([`castcorder_host::speech`]).
+pub const MODELS_DIR: &str = "models";
+
+/// A folder of speech models to use instead of downloading them:
+/// `CASTCORDER_MODELS`.
+pub fn given_models() -> Option<PathBuf> {
+    std::env::var_os("CASTCORDER_MODELS").map(PathBuf::from)
 }
 
-fn has_model(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|mut d| {
-        d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "bin")))
-    })
+/// Where installers up to v0.1.5 put the speech models, beside the client
+/// (their layouts, as for [`default_dist`]).
+pub fn installed_models() -> Vec<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(models_candidates))
+        .unwrap_or_default()
 }
 
 /// The model locations to try for an executable in `exe_dir`.
@@ -112,10 +114,15 @@ impl AppArgs {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut config = Config::new(default_dist());
         config.log = true;
-        // The live transcript is on wherever this build can run it and the
-        // installer bundled its models; `--transcribe off` turns it off.
+        // The live transcript is on wherever this build can run it, once the
+        // speech models are downloaded; `--transcribe off` turns it off.
         if cfg!(feature = "transcribe") {
-            config.transcribe = default_models().map(castcorder_host::transcript::Engine::Whisper);
+            use castcorder_host::speech::{SpeechModels, files};
+            use castcorder_host::transcript::Engine;
+            config.transcribe = Some(match given_models() {
+                Some(dir) => Engine::Whisper(dir),
+                None => Engine::Downloaded(SpeechModels::new(files())),
+            });
         }
         config.rendezvous = castcorder_host::DEFAULT_RENDEZVOUS.map(String::from);
         let rest = config.apply_args(args)?;
@@ -194,17 +201,10 @@ mod tests {
     }
 
     #[test]
-    fn models_sit_beside_the_client_in_each_installer_layout() {
+    fn installed_models_are_looked_for_in_each_installer_layout() {
         let c = models_candidates(Path::new("bin"));
         assert_eq!(c[0], Path::new("bin/models"));
         assert!(c.iter().any(|p| p.ends_with("lib/Castcorder/models")));
         assert!(c.iter().any(|p| p.ends_with("Resources/models")));
-        let dir = std::env::temp_dir().join(format!("castcorder-models-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!has_model(&dir));
-        std::fs::write(dir.join("ggml-base.en-q8_0.bin"), b"x").unwrap();
-        assert!(has_model(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

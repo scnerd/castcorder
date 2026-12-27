@@ -8,6 +8,8 @@
 //!   "hello there" and Cy is sent the line, with Bea's name and the take.
 //! - Everyone is told the transcript is on.
 //! - Said between takes, it is transcribed too, as take 0.
+//! - A host still downloading its speech model says so, answers Settings with
+//!   how far it is, and transcribes the call from when the model is there.
 //! - Dan joins after and is sent the transcript so far, which is also in
 //!   the call's folder.
 
@@ -43,6 +45,10 @@ fn now_ms() -> u64 {
 }
 
 fn start(root: &Path, name: &str) -> Running {
+    start_with(root, name, Engine::Simulated)
+}
+
+fn start_with(root: &Path, name: &str, engine: Engine) -> Running {
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<!doctype html>").unwrap();
@@ -54,7 +60,7 @@ fn start(root: &Path, name: &str) -> Running {
     c.http_port = 0;
     c.udp_port = 0;
     c.align = None;
-    c.transcribe = Some(Engine::Simulated);
+    c.transcribe = Some(engine);
     castcorder_host::start(c, |_| {}).unwrap()
 }
 
@@ -300,6 +306,87 @@ fn what_a_guest_says_during_a_take_reaches_everyone_as_text() {
     );
 
     drop((bea, cy, dan));
+    h.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_speech_model_that_arrives_during_a_call_starts_the_transcript_there() {
+    use castcorder_host::speech::{ModelFile, SpeechModels};
+    use std::io::Read;
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!("castcorder-app-awaited-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("h").join("show")).unwrap();
+    std::fs::write(
+        root.join("h").join("show").join("room.json"),
+        r#"{"open":true}"#,
+    )
+    .unwrap();
+
+    // The model's server answers only once it is let go.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let models = SpeechModels::simulated(vec![ModelFile {
+        name: "model.bin".into(),
+        url: format!("http://{}/model.bin", server.local_addr().unwrap()),
+        size: 5,
+        // Of "hello".
+        sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+    }]);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let (mut c, _) = server.accept().unwrap();
+        let _ = c.read(&mut [0; 4096]).unwrap();
+        wait.recv().unwrap();
+        c.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\n\r\nhello")
+            .unwrap();
+    });
+    let h = start_with(&root, "h", Engine::Downloaded(models.clone()));
+    models.start(root.join("models"), vec![], || false);
+
+    let settings = || {
+        let mut s = std::net::TcpStream::connect(h.http_addr()).unwrap();
+        write!(
+            s,
+            "GET /settings HTTP/1.1\r\nHost: localhost\r\nX-Castcorder-Native: 1\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let body = out.split_once("\r\n\r\n").unwrap().1;
+        serde_json::from_str::<serde_json::Value>(body).unwrap()["speech_model"].clone()
+    };
+    assert_eq!(settings()["state"], "downloading");
+    assert_eq!(settings()["total_bytes"], 5);
+
+    // The call, and a take, go on without it.
+    let mut bea = Part::join(&h, &[7; 32], None, "Bea");
+    let mut cy = Part::join(&h, &[8; 32], None, "Cy");
+    take(&h, "start");
+    say(&mut bea, &mut [&mut cy], "early");
+    cy.until(&mut [&mut bea], |events| {
+        events
+            .contains(&Event::TranscriptAwaited(true))
+            .then_some(())
+    });
+    assert!(cy.events.contains(&Event::TranscriptOn(false)));
+
+    go.send(()).unwrap();
+    cy.until(&mut [&mut bea], |events| {
+        events.contains(&Event::TranscriptOn(true)).then_some(())
+    });
+    assert!(cy.events.contains(&Event::TranscriptAwaited(false)));
+    assert_eq!(settings()["state"], "ready");
+    say(&mut bea, &mut [&mut cy], "hello there");
+    let got = cy.until(&mut [&mut bea], |events| {
+        let l = lines(events);
+        (!l.is_empty()).then_some(l)
+    });
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].text, "hello there");
+    take(&h, "stop");
+
+    drop((bea, cy));
     h.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
