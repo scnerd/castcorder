@@ -35,9 +35,13 @@ const CARRIED: f64 = 0.7;
 
 /// How many things about a noise count.
 const SIDES: usize = 6;
-/// How much each of them weighs before anything is learned: what lasts long or sounds like a voice
-/// may be a laugh or a "mm-hm", and what is far from any word is more likely a chair.
-const NOISE: [f64; SIDES] = [-0.3, 0.0, 0.3, 0.5, -1.5, 0.3];
+/// How much each of them weighs before anything is learned: what is loud or sounds like a voice may
+/// be a laugh or a "mm-hm", and what is far from any word is more likely a chair.
+const NOISE: [f64; SIDES] = [0.0, -0.8, 0.3, 1.3, -1.1, 0.6];
+/// What a noise starts from: most of them stay in a finished episode.
+const STAYS: f64 = -1.5;
+/// How fast those weights follow the answers. Faster than this, they chase single answers.
+const PACE: f64 = 0.1;
 
 /// What counts about a noise, each about -1 to 1: length, loudness, how sudden it is, how far from
 /// a word, how much like a voice, and how high.
@@ -81,7 +85,7 @@ impl Taste {
         if let Some(noise) = &proposal.traits {
             let weights = NOISE.iter().zip(&self.noise).map(|(a, b)| a + b);
             let x: f64 = sides(noise).iter().zip(weights).map(|(s, w)| s * w).sum();
-            return 1.0 / (1.0 + (-x - leaning).exp());
+            return 1.0 / (1.0 + (-x - leaning - STAYS).exp());
         }
         let mut x = SHARPNESS * (f64::from(proposal.cleanliness) - EVEN) + leaning;
         if proposal.takes_sound {
@@ -106,7 +110,7 @@ impl Taste {
         }
         if let Some(noise) = &proposal.traits {
             for (weight, side) in self.noise.iter_mut().zip(sides(noise)) {
-                *weight += surprise * side / 2.0;
+                *weight += PACE * surprise * side;
             }
         }
         if proposal.takes_sound {

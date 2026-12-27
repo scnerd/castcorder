@@ -1012,7 +1012,7 @@ fn n3_noises_are_learned_apart_from_cuts() {
     let place = cut(1000, 1400, 100);
     let (creak, laugh, um) = (noise(place, CREAK), noise(place, LAUGH), proposal(place));
     let mut taste = Taste::default();
-    assert!(taste.score(&creak) > 0.6, "{}", taste.score(&creak));
+    assert!(taste.score(&creak) > 0.5, "{}", taste.score(&creak));
     assert!(taste.score(&laugh) < 0.4, "{}", taste.score(&laugh));
     let before = taste.score(&um);
     for _ in 0..10 {

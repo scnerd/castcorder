@@ -17,7 +17,7 @@ pub struct ProjectTrack {
 }
 
 /// A noise that scores less is most likely meant to stay, and is not proposed.
-const WORTH_ASKING: f64 = 0.4;
+const WORTH_ASKING: f64 = 0.3;
 
 /// One answer, in the order they were given.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
