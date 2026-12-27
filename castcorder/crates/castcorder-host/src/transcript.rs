@@ -38,10 +38,13 @@ use tracing::{info, warn};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine {
     /// whisper.cpp with the ggml model at this path (a build with the
-    /// `whisper` feature), or, for a folder of bundled models, the one that
+    /// `whisper` feature), or, for a folder of models, the one that
     /// suits this machine (`castcorder_transcribe::load_best`: the GPU model
     /// when it runs on a GPU).
     Whisper(PathBuf),
+    /// whisper.cpp with the models the app downloads once ([`crate::speech`]):
+    /// a call is transcribed from the moment they are here.
+    Downloaded(crate::speech::SpeechModels),
     /// The behavioural simulation (`castcorder_port_transcribe::sim`): it
     /// hears only its tone code. For tests.
     Simulated,
@@ -53,6 +56,10 @@ impl Engine {
     fn open(&self) -> Result<Box<dyn Transcriber>, String> {
         match self {
             Engine::Simulated => Ok(Box::new(castcorder_port_transcribe::sim::Simulated::new())),
+            Engine::Downloaded(models) => match models.engine() {
+                Some(e) => e.open(),
+                None => Err("the speech model is not here yet".into()),
+            },
             #[cfg(feature = "whisper")]
             Engine::Whisper(path) if path.is_dir() => {
                 info!(models = %path.display(), "loading the transcription model");

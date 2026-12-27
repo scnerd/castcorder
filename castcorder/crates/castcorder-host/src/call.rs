@@ -535,6 +535,8 @@ pub struct Call<C: Clock = SystemClock> {
     links: BTreeMap<GuestId, link::Linked>,
     /// The live transcript's thread (`None`: transcription is off).
     transcripts: Option<crate::transcript::Transcripts>,
+    /// The speech models the transcript waits for while they download.
+    awaited: Option<crate::speech::SpeechModels>,
     /// The open call's transcript so far, for latecomers.
     transcript: Vec<castcorder_protocol::TranscriptLine>,
     /// The open call's chat.
@@ -771,6 +773,7 @@ impl<C: Clock + Clone> Call<C> {
             syncers: BTreeMap::new(),
             links: BTreeMap::new(),
             transcripts: None,
+            awaited: None,
             transcript: Vec::new(),
             chat: crate::chat::Chat::default(),
             marks: marks::CallMarks::default(),
@@ -1270,7 +1273,12 @@ impl<C: Clock + Clone> Call<C> {
             {
                 Response::Error {
                     kind: ErrorKind::InvalidState,
-                    message: "this host has no speech model, so it can't transcribe".into(),
+                    message: if self.awaited.is_some() {
+                        "the speech model is still downloading; the transcript starts once it is here"
+                            .into()
+                    } else {
+                        "this host has no speech model, so it can't transcribe".into()
+                    },
                 }
             }
             Ok(Effect::Changed) => Response::Done,
@@ -1347,11 +1355,42 @@ impl<C: Clock + Clone> Call<C> {
 
     /// Transcribe what participants say while takes record (cast-7hm).
     pub fn with_transcription(mut self, engine: crate::transcript::Engine) -> Self {
+        self.start_transcription(engine);
+        self
+    }
+
+    /// Start the transcript's thread, or wait for the models it needs
+    /// ([`Call::speech_arrived`]).
+    fn start_transcription(&mut self, engine: crate::transcript::Engine) {
+        if let crate::transcript::Engine::Downloaded(m) = &engine
+            && m.engine().is_none()
+        {
+            self.awaited = Some(m.clone());
+            return;
+        }
         match crate::transcript::Transcripts::spawn(engine) {
             Ok(t) => self.transcripts = Some(t),
             Err(e) => warn!(error = %e, "no live transcript"),
         }
-        self
+    }
+
+    /// The models came while the host runs: the call is transcribed from now
+    /// on (unless a producer paused it), and everyone is told.
+    fn speech_arrived(&mut self) {
+        let Some(engine) = self.awaited.as_ref().and_then(|m| m.engine()) else {
+            return;
+        };
+        self.awaited = None;
+        info!("the speech model is here; the transcript starts");
+        self.start_transcription(engine);
+        for (id, rpc) in &mut self.rpc {
+            if self.room.joined_person(id.0).is_some()
+                && rpc.emit(Event::TranscriptAwaited(false)).is_err()
+            {
+                warn!(guest = id.0, "transcript state not sent: channel closed");
+            }
+        }
+        self.transcript_changed();
     }
 
     /// Give the live transcript one Opus frame of participant `who`: what is
@@ -2398,8 +2437,10 @@ impl<C: Clock + Clone> Call<C> {
                     self.send_paths(id);
                     self.tell_path(id);
                     let on = self.transcript_on();
+                    let awaited = self.awaited.is_some();
                     if let Some(rpc) = self.rpc.get_mut(&id)
-                        && rpc.emit(Event::TranscriptOn(on)).is_err()
+                        && (rpc.emit(Event::TranscriptOn(on)).is_err()
+                            || (awaited && rpc.emit(Event::TranscriptAwaited(true)).is_err()))
                     {
                         warn!(guest = id.0, "transcript state not sent: channel closed");
                     }
@@ -2514,6 +2555,7 @@ impl<C: Clock + Clone> Call<C> {
         self.publish_recorders();
         self.publish_sources();
         self.publish_calls();
+        self.speech_arrived();
         self.publish_transcript();
         self.keep_active();
         deadline

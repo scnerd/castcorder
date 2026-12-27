@@ -1,4 +1,4 @@
-The transcription models bundled in models/ (ggml-small.en-q5_1.bin and
+The transcription models the app downloads (ggml-small.en-q5_1.bin and
 ggml-base.en-q8_0.bin) are OpenAI's Whisper model weights, converted to the
 ggml format and quantised by the whisper.cpp project
 (https://huggingface.co/ggerganov/whisper.cpp, MIT). OpenAI releases

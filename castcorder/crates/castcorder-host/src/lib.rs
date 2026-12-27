@@ -39,6 +39,7 @@ mod room;
 mod rooms;
 #[cfg(test)]
 mod sim;
+pub mod speech;
 mod tls;
 pub use tls::unverified_client;
 mod stillarriving;
@@ -270,7 +271,7 @@ pub struct GstElement {
     pub required: bool,
 }
 
-/// Load the bundled transcription model that suits this machine, warmed up,
+/// Load the transcription model that suits this machine, warmed up,
 /// and say which one it kept (installer smoke runs: the app launches and
 /// falls back to the CPU model where there is no usable GPU, or no Vulkan
 /// driver at all). Errors if the folder has no model or the build has no
@@ -1371,6 +1372,10 @@ pub fn start(
         relocate: args.relocate.clone(),
         update: args.update.clone(),
         start_at_login: args.start_at_login.clone(),
+        speech: match &args.transcribe {
+            Some(transcript::Engine::Downloaded(m)) => Some(m.clone()),
+            _ => None,
+        },
         keep_wav,
         joined: Arc::new(joined::Asks::new(
             args.rendezvous.clone(),

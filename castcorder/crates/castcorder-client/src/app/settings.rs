@@ -83,6 +83,20 @@ struct SettingsView {
     /// hides the choice.
     #[serde(default)]
     start_at_login: Option<bool>,
+    /// The speech model the app downloads; `None` where it does not.
+    #[serde(default)]
+    speech_model: Option<SpeechModel>,
+}
+
+/// How far the speech model is (`GET /settings` `speech_model`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+struct SpeechModel {
+    /// `downloading`, `failed` or `ready`.
+    state: String,
+    done_bytes: u64,
+    total_bytes: u64,
+    /// Why it failed.
+    why: Option<String>,
 }
 
 /// How a status row reads: fine, needs a look, or off.
@@ -326,6 +340,45 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
             ),
         }
     };
+    let speech = move || {
+        let m = data.get().speech_model.unwrap_or_default();
+        match m.state.as_str() {
+            "ready" => status_row(
+                "status-speech",
+                Tone::Ok,
+                "Speech model downloaded".into(),
+                "Calls you host are transcribed on this computer.".into(),
+            ),
+            "failed" => status_row(
+                "status-speech",
+                Tone::Warn,
+                "The speech model did not download".into(),
+                format!(
+                    "{} Calls you host have no transcript until it is here.",
+                    m.why.unwrap_or_default()
+                ),
+            ),
+            _ => status_row(
+                "status-speech",
+                Tone::Off,
+                format!(
+                    "Downloading the speech model: {}% of {} MB",
+                    m.done_bytes * 100 / m.total_bytes.max(1),
+                    m.total_bytes / 1_000_000
+                ),
+                "Calls you host are transcribed once it is here.".into(),
+            ),
+        }
+    };
+    let retry_speech = move |_| {
+        spawn_local(async move {
+            if let Err(e) = home_request("POST", "/settings/speech-model", Some("{}".into())).await
+            {
+                message.set(e);
+            }
+            refresh();
+        })
+    };
     let relay = move || {
         let v = data.get();
         v.rendezvous.as_ref()?;
@@ -468,6 +521,17 @@ pub(super) fn SettingsPage(ui: Ui) -> impl IntoView {
                     <span class="small muted">"Off: each WAV is deleted once its FLAC copy is verified."</span>
                 </Show>
             </section>
+            <Show when=move || data.get().speech_model.is_some()>
+                <section id="settings-transcript" class="settings-card" aria-labelledby="h-transcript">
+                    <h2 id="h-transcript">"Transcript"</h2>
+                    {speech}
+                    <Show when=move || data.get().speech_model.is_some_and(|m| m.state == "failed")>
+                        <div class="settings-line start">
+                            <button id="retry-speech" class="btn tiny outline" on:click=retry_speech>"Try again"</button>
+                        </div>
+                    </Show>
+                </section>
+            </Show>
             <Show when=move || !data.get().version.is_empty() || data.get().auto_updates.is_some() || data.get().beta_updates.is_some() || data.get().update_checks>
                 <section id="settings-updates" class="settings-card" aria-labelledby="h-updates">
                     <h2 id="h-updates">"Updates"</h2>

@@ -133,27 +133,27 @@ jobs:
         # .deb depends on them; 24.04 for GStreamer 1.24). macOS is one universal
         # (x86_64 and arm64) build. The live transcript (cast-7hm.4) runs
         # whisper.cpp on the GPU through Vulkan (Windows, Linux) or Metal (macOS),
-        # else the CPU, with both models bundled (task app:models).
+        # else the CPU, with models the app downloads (castcorder-host speech.rs).
         include:
           - name: windows
             os: windows-latest
             bundles: nsis,msi
             features: desktop,native-capture,project-rendezvous,vulkan
-            extra_config: --config tauri.gst.conf.json --config tauri.vulkan-win.conf.json --config tauri.models.conf.json
+            extra_config: --config tauri.gst.conf.json --config tauri.vulkan-win.conf.json
             target_args: ""
             bundle_dir: castcorder/target/release/bundle
           - name: macos
             os: macos-latest
             bundles: app,dmg
             features: desktop,native-capture,project-rendezvous,metal
-            extra_config: --config tauri.gst-macos.conf.json --config tauri.models.conf.json
+            extra_config: --config tauri.gst-macos.conf.json
             target_args: --target universal-apple-darwin
             bundle_dir: castcorder/target/universal-apple-darwin/release/bundle
           - name: linux
             os: ubuntu-24.04
             bundles: deb,appimage
             features: desktop,native-capture,project-rendezvous,vulkan
-            extra_config: --config tauri.gst-deb.conf.json --config tauri.models.conf.json
+            extra_config: --config tauri.gst-deb.conf.json
             target_args: ""
             bundle_dir: castcorder/target/release/bundle
     env:
@@ -300,15 +300,6 @@ jobs:
         shell: bash
         run: uv run scripts/release.py set-version "$BETA_VERSION"
 
-      - name: Cache the transcription models
-        uses: actions/cache@v6
-        with:
-          path: castcorder/crates/castcorder-app/models
-          key: whisper-models-small.en-q5_1-base.en-q8_0
-
-      - name: Fetch the transcription models
-        run: task app:models
-
       # whisper.cpp's Vulkan shader generator is a nested CMake build whose
       # MSBuild file-tracking paths pass Windows' 260-character limit under
       # D:\a\castcorder\castcorder\castcorder\target. Build in C:\t and keep the
@@ -399,9 +390,8 @@ jobs:
           foreach ($n in 'rust-crates.html', 'whisper.cpp-and-ggml-LICENSE.txt', 'libopus-COPYING.txt', 'openai-whisper-models-LICENSE.txt', 'vulkan-loader-LICENSE.txt') {
             if (-not (Test-Path "$dir/licenses/third-party/$n")) { throw "licence notice $n not installed" }
           }
-          foreach ($m in 'ggml-small.en-q5_1.bin', 'ggml-base.en-q8_0.bin') {
-            if (-not (Test-Path "$dir/models/$m")) { throw "transcription model $m not installed" }
-          }
+          # The app downloads the speech models itself; an update must not carry them.
+          if (Test-Path "$dir/models") { throw 'the installer carries the speech models' }
           # Every non-system DLL the exe, its DLLs and the plugins import (the MSVC
           # runtime included, which a clean machine lacks) is in the install.
           uv run scripts/check_install_dlls.py $dir
@@ -413,6 +403,11 @@ jobs:
           if ($gst -notmatch 'GST_OK') { throw 'GStreamer did not initialise with every element' }
           $outside = $gst -split "`n" | Where-Object { $_ -match '^GST_ELEMENT \S+ (.+)$' -and -not $Matches[1].Trim().StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }
           if ($outside) { throw "plugins loaded from outside the install: $outside" }
+          # The installed app fetches its speech models, as it does after an install.
+          $env:CASTCORDER_MODELS = Join-Path $env:RUNNER_TEMP 'speech-models'
+          $fetched = & "$dir/castcorder-app.exe" --fetch-models $env:CASTCORDER_MODELS 2>&1 | Out-String
+          Write-Host $fetched
+          if ($fetched -notmatch 'MODELS_OK') { throw 'the speech models did not download' }
           # The runner has no GPU: the installed exe starts with its own Vulkan
           # loader, finds no device and loads the CPU model.
           $took = Measure-Command { $script:whisper = & "$dir/castcorder-app.exe" --smoke-whisper 2>&1 | Out-String }
@@ -443,8 +438,8 @@ jobs:
           exe=$(ls "$app"/Contents/MacOS/*)
           echo "$exe"
           test -f "$app/Contents/Resources/client/index.html"
-          test -f "$app/Contents/Resources/models/ggml-small.en-q5_1.bin"
-          test -f "$app/Contents/Resources/models/ggml-base.en-q8_0.bin"
+          # The app downloads the speech models itself; an update must not carry them.
+          test ! -e "$app/Contents/Resources/models"
           test -f "$app/Contents/Frameworks/libgstreamer-1.0.0.dylib"
           test -f "$app/Contents/Resources/licenses/gstreamer/NOTICE.txt"
           plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
@@ -454,7 +449,10 @@ jobs:
           uv run scripts/check_app_dylibs.py "$app"
           sudo mv /Library/Frameworks/GStreamer.framework "$RUNNER_TEMP/GStreamer.framework.moved"
           for v in $(env | grep -E '^(GST|DYLD)_' | cut -d= -f1); do unset "$v"; done
-          # The bundled models load and run (Metal where the machine has it, else
+          # The app fetches its speech models, as it does after an install.
+          export CASTCORDER_MODELS="$RUNNER_TEMP/speech-models"
+          "$exe" --fetch-models "$CASTCORDER_MODELS"
+          # They load and run (Metal where the machine has it, else
           # the CPU); only system frameworks are linked (check_app_dylibs).
           "$exe" --smoke-whisper 2>&1 | tee smoke-whisper.log
           grep -q WHISPER_OK smoke-whisper.log
@@ -502,7 +500,9 @@ jobs:
           sudo apt-get install -y "./$deb"
           dpkg -L "$pkg" | grep -E 'bin/|client/index.html'
           dpkg -L "$pkg" | grep -q 'client/index.html'
-          dpkg -L "$pkg" | grep -q 'models/ggml-base.en-q8_0.bin'
+          # The app downloads the speech models itself; an update must not carry them.
+          if dpkg -L "$pkg" | grep 'models/ggml'; then exit 1; fi
+          castcorder-app --fetch-models "$RUNNER_TEMP/speech-models"
           castcorder-app --smoke-gst 2>&1 | tee smoke-gst.log
           grep -q GST_OK smoke-gst.log
           xvfb-run -a castcorder-app --smoke 2>&1 | tee smoke.log

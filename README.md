@@ -53,8 +53,8 @@ link in Chrome, Edge or Firefox: no account, no install, no sign-up.
 - **Nothing is lost.** A guest who leaves, closes the tab, or loses the host keeps their
   recordings and delivers them later, even days later, the next time the host is reachable.
 - **Yours, not a service's.** Free and open source, runs on your computer, files land in a plain
-  folder. The live transcript is made on your machine with bundled models: no cloud, no
-  downloads.
+  folder. The live transcript is made on your machine: no cloud. Castcorder
+  downloads the speech model once, after you install it.
 - **Works from anywhere.** Guests join over the internet; a relay carries calls that cannot
   connect directly. Rooms stay put: rejoin the same call and take numbers carry on.
 - **A backup for the mic.** Record a second microphone beside the main one, and a microphone that

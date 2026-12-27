@@ -89,6 +89,7 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
     };
     let producer = move || ui.role.get().producer;
     let on = move || ui.transcript_on.get();
+    let awaited = move || ui.transcript_awaited.get();
     view! {
       <div class="transcript-wrap">
         <div class="side-body" id="transcript-body" node_ref=body
@@ -96,8 +97,8 @@ pub(super) fn Transcript(ui: Ui) -> impl IntoView {
             // Producers can pause it (David, 2026-12-10): it records what people say.
             <div class="row transcript-state">
                 <span id="transcript-state" class="small muted">
-                    {move || if on() { "Transcribing everything said in the call." } else if ui.participant.get().is_empty() { "The transcript starts once you are in the call." } else { "Transcript paused." }}</span>
-                <Show when=producer>
+                    {move || if on() { "Transcribing everything said in the call." } else if ui.participant.get().is_empty() { "The transcript starts once you are in the call." } else if awaited() { "The transcript starts once the host's speech model is downloaded." } else { "Transcript paused." }}</span>
+                <Show when=move || producer() && !awaited()>
                     <button id="transcript-toggle" class="btn tiny" aria-pressed=move || if on() { "false" } else { "true" }
                         on:click=move |_| super::lifecycle::producer_request(ui,
                             castcorder_protocol::Request::Room(castcorder_protocol::RoomAction::SetTranscribe(!ui.transcript_on.get_untracked())), false)>

@@ -20,6 +20,8 @@
 //! the host and exits (exit code 1 if that takes over a minute).
 //! `castcorder-app --smoke-gst` only checks GStreamer (see `smoke_gst`); an
 //! installer's bundled GStreamer is found beside the executable.
+//! `castcorder-app --fetch-models DIR` downloads the speech models into DIR
+//! and `--smoke-whisper` loads one (see `smoke_whisper`).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -36,6 +38,7 @@ use castcorder_app::host_control::{
     tray_rooms_of, tray_text,
 };
 use castcorder_app::{deeplink, external, remembered};
+use castcorder_host::transcript::Engine;
 use tauri::ipc::CapabilityBuilder;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -72,6 +75,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some("--smoke-whisper") {
         std::process::exit(smoke_whisper());
+    }
+    if std::env::args().nth(1).as_deref() == Some("--fetch-models") {
+        std::process::exit(fetch_models());
     }
     let mut args = AppArgs::parse(std::env::args().skip(1)).unwrap_or_else(|e| {
         eprintln!("castcorder-app: {e}");
@@ -204,16 +210,31 @@ fn main() {
     });
 }
 
-/// `--smoke-gst`: GStreamer initialises and every element native capture
-/// needs is found. Prints `GST_ELEMENT <name> <plugin file>` or
-/// `GST_MISSING <name>` per element, then `GST_OK`; exit code 1 if a required
-/// element is missing or the build has no native capture.
-/// `castcorder-app --smoke-whisper`: load the bundled transcription model that
-/// suits this machine (the CPU one where there is no usable GPU or Vulkan
-/// driver) and print `WHISPER_OK <model>`.
+/// `castcorder-app --fetch-models DIR`: download the speech models into DIR as
+/// the app does by itself, and print `MODELS_OK`.
+fn fetch_models() -> i32 {
+    let Some(dir) = std::env::args_os().nth(2) else {
+        eprintln!("castcorder-app: --fetch-models needs a folder");
+        return 2;
+    };
+    match castcorder_host::speech::fetch_now(dir.as_ref()) {
+        Ok(()) => {
+            println!("MODELS_OK");
+            0
+        }
+        Err(e) => {
+            eprintln!("castcorder-app: speech models: {e}");
+            1
+        }
+    }
+}
+
+/// `castcorder-app --smoke-whisper`: load the speech model in
+/// `CASTCORDER_MODELS` that suits this machine (the CPU one where there is no
+/// usable GPU or Vulkan driver) and print `WHISPER_OK <model>`.
 fn smoke_whisper() -> i32 {
-    let Some(models) = castcorder_app::default_models() else {
-        eprintln!("castcorder-app: no transcription models found");
+    let Some(models) = castcorder_app::given_models() else {
+        eprintln!("castcorder-app: CASTCORDER_MODELS names no folder");
         return 1;
     };
     match castcorder_host::transcribe_check(&models) {
@@ -228,6 +249,10 @@ fn smoke_whisper() -> i32 {
     }
 }
 
+/// `--smoke-gst`: GStreamer initialises and every element native capture
+/// needs is found. Prints `GST_ELEMENT <name> <plugin file>` or
+/// `GST_MISSING <name>` per element, then `GST_OK`; exit code 1 if a required
+/// element is missing or the build has no native capture.
 fn smoke_gst() -> i32 {
     let elements = match castcorder_host::native_capture_check() {
         Ok(e) => e,
@@ -330,6 +355,20 @@ fn setup(app: &AppHandle, args: &AppArgs) {
         shell
             .host
             .allow_start_at_login(move || login::on(&a), move |on| login::set(&b, on));
+    }
+    // The speech models, downloaded once and kept across updates.
+    if let Some(Engine::Downloaded(models)) = &args.config.transcribe {
+        match app.path().app_local_data_dir() {
+            Ok(dir) => {
+                let a = app.clone();
+                models.start(
+                    dir.join(castcorder_app::MODELS_DIR),
+                    castcorder_app::installed_models(),
+                    move || activity(&a).in_call(),
+                );
+            }
+            Err(e) => tracing::warn!(error = %e, "no data folder; no speech model"),
+        }
     }
     // The home offers a downloaded update (cast-b3k).
     if updates::configured(app) {

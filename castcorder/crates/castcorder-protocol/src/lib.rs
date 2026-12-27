@@ -860,6 +860,10 @@ pub enum Event {
         /// Its marks.
         marks: Vec<TakeMark>,
     },
+    /// Whether the transcript waits for the host's speech model to download
+    /// (appended): sent on joining while it does, and to everyone once the
+    /// model is there, followed by [`Event::TranscriptOn`].
+    TranscriptAwaited(bool),
 }
 
 /// One line of the live transcript: what one participant said in one
@@ -1341,6 +1345,7 @@ mod tests {
                     name: "Retake".into(),
                 }],
             }),
+            CoreMessage::Event(Event::TranscriptAwaited(true)),
             CoreMessage::Event(Event::Role(Role {
                 producer: true,
                 host_machine: false,
@@ -1937,6 +1942,7 @@ mod tests {
             encode(&Event::CallEnded { by: "B".into() }),
             vec![23, 1, b'B']
         );
+        assert_eq!(encode(&Event::TranscriptAwaited(true)), vec![25, 1]);
         // Marks (appended).
         assert_eq!(encode(&Request::Mark), vec![21]);
         assert_eq!(

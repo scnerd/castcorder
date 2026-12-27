@@ -436,7 +436,12 @@ pub(super) fn pump_rpc(ui: Ui) {
                 Event::Marks { take, marks } => ui.marks.update(|m| {
                     m.insert(take.0, marks);
                 }),
-                Event::TranscriptOn(on) => ui.transcript_on.set(on),
+                Event::TranscriptOn(on) => {
+                    // Awaited, if it is, follows.
+                    ui.transcript_awaited.set(false);
+                    ui.transcript_on.set(on);
+                }
+                Event::TranscriptAwaited(on) => ui.transcript_awaited.set(on),
                 Event::Chat(lines) => {
                     info!(call = %ctx.call, lines = lines.len(), "chat lines");
                     super::chat::heard(ui, e.participant.map(|p| p.0), lines);

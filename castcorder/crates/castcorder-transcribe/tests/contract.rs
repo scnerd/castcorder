@@ -77,16 +77,16 @@ fn a_missing_model_is_an_error_not_a_crash() {
     assert!(err.contains("no-such-model.bin"), "{err}");
 }
 
-/// The installers' way in (cast-7hm.4): a folder of bundled models, the
+/// The installers' way in (cast-7hm.4): a folder of models, the
 /// right one loaded and warmed up. `CASTCORDER_MODELS` names the real
-/// folder (`scripts/fetch_models.py`); then `CASTCORDER_EXPECT_GPU` says
+/// folder (`task app:models`); then `CASTCORDER_EXPECT_GPU` says
 /// which model must be kept: `0` on a machine with no GPU (CI), `1` on one
 /// with a GPU. Without it, the contract model stands in for both names,
 /// which shows a folder loads but not which model is picked (a small model
 /// is quick even on the CPU). A Vulkan build on a machine with no Vulkan
 /// driver must get here too (CI runs this test so built as well).
 #[test]
-fn the_bundled_models_folder_gives_a_transcriber_that_keeps_the_contract() {
+fn the_models_folder_gives_a_transcriber_that_keeps_the_contract() {
     let real = std::env::var_os("CASTCORDER_MODELS")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
