@@ -1,0 +1,34 @@
+[package]
+name = "editor-project"
+description = "One episode from opening it to handing over the edit, and what is remembered in between."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+vulkan = ["editor-words/vulkan"]
+metal = ["editor-words/metal"]
+
+[dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+hound.workspace = true
+editor-audio.workspace = true
+editor-core.workspace = true
+editor-find.workspace = true
+editor-sesx.workspace = true
+editor-words.workspace = true
+rustfft.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+flacenc = { version = "0.5.1", default-features = false }
+
+[lints]
+workspace = true

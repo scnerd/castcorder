@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e0e1b0d394fdbcbcfd2d3e6855c267fee8c9519f9960358b3834610b52ff0484 # shrinks to cuts = CutList([Cut { cut_out: 2133, cut_in: 2856, fade: 670, longer: Longer { out: 0, into: 0 } }]), silences = [(1852, 283, 282)]

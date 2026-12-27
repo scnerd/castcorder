@@ -1,0 +1,6 @@
+# Staged for the installers (task editor:model, editor:licenses, and the workflow).
+/crates/editor-app/models/
+/crates/editor-app/licenses/
+/crates/editor-app/dlls/
+# Written by Tauri's build step.
+/crates/editor-app/gen/

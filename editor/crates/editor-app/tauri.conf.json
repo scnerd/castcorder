@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Podcast Editor",
+  "version": "0.1.0",
+  "identifier": "app.castcorder.editor",
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "shortDescription": "Tightens a recorded podcast before its edit",
+    "longDescription": "Finds the ums and long pauses in a recorded podcast, plays each cut before and after, and writes a cut copy to go on editing in Audition or Audacity.",
+    "category": "Music",
+    "licenseFile": "../../../LICENSE-MIT",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

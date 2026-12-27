@@ -1,0 +1,16 @@
+[package]
+name = "editor-find"
+description = "Turns ums in a transcript into cuts worth proposing. No disk, audio devices or models."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+editor-core.workspace = true
+serde.workspace = true

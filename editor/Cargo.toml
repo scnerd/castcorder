@@ -1,0 +1,46 @@
+# The editor is its own workspace, like castcorder/worker, so its dependencies and checks stay
+# apart from Castcorder's. It may depend on Castcorder's crates by path.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/scnerd/castcorder"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.dependencies]
+editor-core = { path = "crates/editor-core" }
+editor-audio = { path = "crates/editor-audio" }
+editor-find = { path = "crates/editor-find" }
+editor-project = { path = "crates/editor-project" }
+editor-sesx = { path = "crates/editor-sesx" }
+editor-ui = { path = "crates/editor-ui" }
+editor-words = { path = "crates/editor-words" }
+castcorder-transcribe = { path = "../castcorder/crates/castcorder-transcribe" }
+claxon = "0.4"
+hound = "3.5"
+proptest = "1"
+roxmltree = "0.21"
+rustfft = "6.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = "3"
+thiserror = "2"
+uuid = { version = "1", features = ["v5"] }
+
+# Per-sample arithmetic: unoptimised it makes the audio tests crawl.
+[profile.dev.package.claxon]
+opt-level = 3
+[profile.dev.package.rustfft]
+opt-level = 3
+# The page tests drive the whole app, which draws spectrograms while it plays.
+[profile.dev.package.editor-project]
+opt-level = 1

@@ -1,0 +1,89 @@
+version: "3"
+
+# The editor's Rust workspace. Included by the root Taskfile.yml under `editor:`, so run these
+# from the repo root: `task editor:check`.
+
+tasks:
+  fmt:
+    desc: Format the editor's Rust code
+    cmds:
+      - cargo fmt --all
+
+  lint:
+    desc: Formatting and clippy for the editor, warnings denied
+    cmds:
+      - cargo fmt --all --check
+      - cargo clippy --workspace --all-targets --locked -- -D warnings
+
+  test:
+    desc: The editor's tests
+    cmds:
+      - cargo test --workspace --locked
+
+  page:
+    desc: Drives the app's page and what is behind it in Chromium, a whole fast pass with sound
+    cmds:
+      - cargo build --locked -p editor-ui --example serve
+      - npm install --no-audit --no-fund --prefix crates/editor-ui/page-test
+      - npx --prefix crates/editor-ui/page-test playwright install chromium
+      - node crates/editor-ui/page-test/pass.mjs
+      - node crates/editor-ui/page-test/parts.mjs
+      - node crates/editor-ui/page-test/words.mjs
+      - node crates/editor-ui/page-test/listen.mjs
+      - node crates/editor-ui/page-test/close.mjs
+      - node crates/editor-ui/page-test/beside.mjs
+      - node crates/editor-ui/page-test/fades.mjs
+      - node crates/editor-ui/page-test/tips.mjs
+      - node crates/editor-ui/page-test/gaps.mjs
+      - node crates/editor-ui/page-test/noises.mjs
+      - node crates/editor-ui/page-test/lines.mjs
+      - node crates/editor-ui/page-test/sound.mjs
+      - node crates/editor-ui/page-test/wait.mjs
+      - node crates/editor-ui/page-test/tabs.mjs
+      - node crates/editor-ui/page-test/line.mjs
+      - node crates/editor-ui/page-test/fit.mjs
+      - node crates/editor-ui/page-test/units.mjs
+      - node crates/editor-ui/page-test/apart.mjs
+      - node crates/editor-ui/page-test/follow.mjs
+
+  check:
+    desc: Everything that must pass before editor work is done
+    cmds:
+      - task: lint
+      - task: test
+
+  # The desktop app. It needs the system's web view (webkit2gtk on Linux), so `check` leaves it out.
+  app:
+    desc: Runs the editor's desktop app, without a Whisper model unless task editor:model fetched one
+    vars:
+      FEATURES: '{{.FEATURES | default "desktop"}}'
+    cmds:
+      - cargo run --release -p editor-app --features {{.FEATURES}}
+
+  app:check:
+    desc: Clippy for the editor's desktop app
+    cmds:
+      - cargo clippy --locked -p editor-app --features desktop --all-targets -- -D warnings
+
+  model:
+    desc: Fetches the Whisper model the installers ship (about 570 MB, checked by hash)
+    cmds:
+      - uv run scripts/fetch_model.py
+
+  licenses:
+    desc: Gathers the licences the installers ship (needs cargo-about)
+    vars:
+      SHELL_APP: ../castcorder/crates/castcorder-app
+      FEATURES: '{{.FEATURES | default "desktop,vulkan"}}'
+    cmds:
+      - mkdir -p crates/editor-app/licenses
+      - cp {{.SHELL_APP}}/licenses/third-party/openai-whisper-models-LICENSE.txt {{.SHELL_APP}}/licenses/third-party/vulkan-loader-LICENSE.txt {{.SHELL_APP}}/licenses/third-party/whisper.cpp-and-ggml-LICENSE.txt crates/editor-app/licenses/
+      - cd crates/editor-app && cargo about generate --locked --config ../../{{.SHELL_APP}}/about.toml --features {{.FEATURES}} --fail -o licenses/rust-crates.html ../../{{.SHELL_APP}}/about.hbs
+
+  bundle:
+    desc: Builds the editor's installers (unsigned) for this system, after editor:model and editor:licenses
+    vars:
+      FEATURES: '{{.FEATURES | default "desktop"}}'
+      EXTRA_CONFIG: '{{.EXTRA_CONFIG | default ""}}'
+    cmds:
+      - cd crates/editor-app && cargo tauri build --config tauri.bundle.conf.json {{.EXTRA_CONFIG}} --features {{.FEATURES}} {{.CLI_ARGS}}

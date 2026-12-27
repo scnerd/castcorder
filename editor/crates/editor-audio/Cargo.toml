@@ -1,0 +1,19 @@
+[package]
+name = "editor-audio"
+description = "Reads WAV and FLAC, writes edited tracks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+claxon.workspace = true
+editor-core.workspace = true
+hound.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -18,3 +18,5 @@
 *.zip binary
 *.wasm binary
 *.pdf binary
+*.wav binary
+*.flac binary

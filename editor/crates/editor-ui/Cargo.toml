@@ -1,0 +1,28 @@
+[package]
+name = "editor-ui"
+description = "The editor's window: a page, and what answers its requests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+vulkan = ["editor-project/vulkan"]
+metal = ["editor-project/metal"]
+
+[dependencies]
+editor-core.workspace = true
+editor-project.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+editor-find.workspace = true
+editor-words.workspace = true
+hound.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

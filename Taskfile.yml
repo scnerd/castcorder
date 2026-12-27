@@ -10,6 +10,10 @@ includes:
     taskfile: ./castcorder/Taskfile.yml
     dir: ./castcorder
     flatten: true
+  # The podcast editor: a separate app in its own Rust workspace (editor/README.md).
+  editor:
+    taskfile: ./editor/Taskfile.yml
+    dir: ./editor
 
 tasks:
   default:
