@@ -1,7 +1,7 @@
 # Text in the apps
 
-Rules for every word a person reads in Castcorder and in the podcast editor: labels, help text,
-hover text, messages. Write what the person using the control needs, and nothing about how it was
+Rules for every word a person reads in Castcorder: labels, help text, hover text,
+messages. Write what the person using the control needs, and nothing about how it was
 built. Most controls need only a label.
 
 ## Where text goes
