@@ -59,6 +59,42 @@ impl Reel {
         all.filter(|(i, _)| !self.muted.contains(i)).map(|(_, c)| c)
     }
 
+    /// The same with what was taken out between clips of one recording put back, or nothing if
+    /// there is none of that (N6).
+    pub(crate) fn filled(&self) -> Option<Self> {
+        let mut clips: Vec<(Clip, PathBuf)> = Vec::new();
+        let mut put_back = false;
+        for (clip, file) in self.heard() {
+            let shift = |c: &Clip| c.at.start - c.source_start;
+            match clips.last_mut() {
+                Some((last, same))
+                    if same == file
+                        && shift(last) == shift(clip)
+                        && last.at.end <= clip.at.start =>
+                {
+                    put_back |= last.at.end < clip.at.start;
+                    last.at.end = clip.at.end;
+                    last.fades.fade_out = clip.fades.fade_out;
+                }
+                _ => clips.push((*clip, file.clone())),
+            }
+        }
+        put_back.then(|| Self {
+            clips,
+            muted: BTreeSet::new(),
+            ..self.clone()
+        })
+    }
+
+    /// What it plays around a stretch without falling silent.
+    pub fn plays_around(&self, at: Span) -> Span {
+        let gaps = self.gaps(i64::MAX);
+        let start = gaps.iter().map(|g| g.end).filter(|end| *end <= at.end);
+        let start = start.max().unwrap_or(0);
+        let end = gaps.iter().map(|g| g.start).find(|gap| *gap > start);
+        Span::new(start, end.unwrap_or(i64::MAX))
+    }
+
     /// Where nothing is heard, up to `end` (V3).
     pub fn gaps(&self, end: i64) -> Vec<Span> {
         let mut heard: Vec<Span> = self.heard().map(|(clip, _)| clip.at).collect();

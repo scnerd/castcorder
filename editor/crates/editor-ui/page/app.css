@@ -348,6 +348,26 @@ dialog::backdrop {
   border-color: transparent;
   background: none;
 }
+.tab i {
+  font-style: normal;
+}
+@media (max-width: 1240px) {
+  #head {
+    gap: 6px 10px;
+  }
+  #head h1 {
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #head .tab {
+    padding-inline: 8px;
+  }
+  .tab i {
+    display: none;
+  }
+}
 .tab span {
   color: var(--soft);
   font-size: 13px;
@@ -649,7 +669,6 @@ dialog::backdrop {
   padding: 2px 8px;
   font-size: 13px;
 }
-#alike,
 #fit,
 #how {
   grid-column: 1 / -1;

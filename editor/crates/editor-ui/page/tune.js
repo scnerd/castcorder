@@ -23,6 +23,11 @@ const GROUPS = [
     ],
   },
   {
+    title: "Sounds",
+    tick: ["noises", "Find sounds while not talking"],
+    kind: "noise",
+  },
+  {
     title: "Fades",
     numbers: [
       ["joins.fade_share", "Length, as a share of the quiet", 0.05, 1, 0.05, ""],
@@ -59,6 +64,7 @@ const GROUPS = [
 // What is only needed once is behind a "?" (docs/ui-text.md).
 const HINTS = {
   talked_over: "Silences only the speaker of the um, and takes out no time",
+  noises: "Creaks and bumps. Each is silenced on its own track, and takes out no time.",
   "joins.pause": "How long the pause is where an um was cut",
   "pauses.share": "How much of a pause is kept beyond the longest one allowed: 0 cuts all of it",
   "joins.fade_share": "How much of the quiet around a cut the crossfade takes",
@@ -85,19 +91,19 @@ const time = (s) => (s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min $
 
 // What the settings come to: a text, and the number in it that can be compared.
 function impact({ cuts, left, parts }) {
-  const of = (kind) => cuts.filter((c) => (c.kind === "um") === (kind === "um"));
-  const [ums, pauses] = [of("um"), of("pause")];
+  const [ums, pauses, sounds] = ["um", "pause", "noise"].map((kind) => cuts.filter((c) => c.kind === kind));
   const fades = cuts.filter((c) => c.decision === "open").map((c) => c.cut.fade);
   fades.sort((a, b) => a - b);
   const typical = fades[fades.length >> 1]?.toFixed(2);
   const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
   return {
-    all: [`${count(cuts.length, "cut")}, ${time(sum(cuts))} in all`, time(sum(cuts))],
+    all: [`${count(ums.length + pauses.length, "cut")}, ${time(sum(cuts))} in all`, time(sum(cuts))],
     Ums: [`${count(ums.length, "um")} to cut${left ? `, ${left} can't be cut cleanly` : ""}`, ums.length],
     Pauses: [
       `${count(pauses.length, "pause")} to shorten, ${time(sum(pauses))} less`,
       `${pauses.length}, ${time(sum(pauses))}`,
     ],
+    Sounds: [`${count(sounds.length, "sound")} to silence`, sounds.length],
     Fades: fades.length ? [`Typical length ${typical} s`, `${typical} s`] : ["", ""],
     "Longer parts": [`${count(parts.length, "part")} found`, parts.length],
   };
@@ -197,7 +203,7 @@ export function panel(state, { tune, rest, find, episode, finder, more }) {
       ...ticks.map(tick),
       ...numbers.map(number),
       title === "Longer parts" ? finder : null,
-      kind ? button(`Show ${kind === "um" ? "an um" : "a pause"}`, () => find(kind), { class: "b small" }) : null,
+      kind ? button(`Show ${{ um: "an um", pause: "a pause", noise: "a sound" }[kind]}`, () => find(kind), { class: "b small" }) : null,
     );
   };
 

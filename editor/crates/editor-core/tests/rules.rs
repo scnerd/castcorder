@@ -18,6 +18,7 @@ fn cut(cut_out: i64, cut_in: i64, fade: i64) -> Cut {
 fn proposal(cut: Cut) -> Proposal {
     Proposal {
         takes_sound: false,
+        traits: None,
         quiet: false,
         also: vec![],
         cut,
@@ -899,4 +900,132 @@ fn t7_a_pause_has_nobody_to_silence() {
     let id = r.suggestions()[0].id();
     let silent = r.reshape(id, cut(1000, 1400, 100), [].into(), true);
     assert_eq!(silent, Err(ReviewError::Nobody));
+}
+
+fn noise(cut: Cut, traits: Traits) -> Proposal {
+    Proposal {
+        kind: Kind::Noise,
+        quiet: true,
+        gap: Span::new(cut.cut_out, cut.cut_in),
+        traits: Some(traits),
+        ..proposal(cut)
+    }
+}
+
+const CREAK: Traits = Traits {
+    seconds: 0.5,
+    loudness: -15.0,
+    sudden: 12.0,
+    apart: 4.0,
+    voiced: 0.1,
+    bright: 1500.0,
+};
+
+const LAUGH: Traits = Traits {
+    seconds: 1.2,
+    loudness: -8.0,
+    sudden: 8.0,
+    apart: 1.5,
+    voiced: 0.8,
+    bright: 900.0,
+};
+
+proptest! {
+    #[test]
+    fn n4_a_silence_may_meet_any_cut_and_everyone_stays_in_step(
+        cuts in cut_lists(), silences in prop::collection::vec((100..90_000i64, 1..6000i64, 0..600i64), 0..6),
+    ) {
+        let mut removals: Vec<Removal> = cuts.as_slice().iter().map(|c| Removal::from(*c)).collect();
+        for (from, length, fade) in &silences {
+            let silence = cut(*from + fade, from + fade + length.max(fade), *fade);
+            let mut removal = Removal::from(silence);
+            removal.quiet = vec!["Ann".into()];
+            removal.check(LENGTH).unwrap();
+            prop_assert!(!removals.iter().any(|r| r.clashes(&removal) || removal.clashes(r)));
+            removals.push(removal);
+        }
+        let edit = Edit::new(&removals).unwrap();
+        prop_assert_eq!(edit.time(), &cuts);
+        let (ann, ben) = (plays("Ann", &edit), plays("Ben", &edit));
+        // Whatever Ann still plays, Ben plays at that same moment.
+        for (at, source) in &ann {
+            for t in [at.start, at.start + at.len() / 2, at.end - 1] {
+                let moment = source + t - at.start;
+                let there = ben.iter().any(|(b, s)| (b.start..b.end).contains(&t) && s + t - b.start == moment);
+                // A fade may start a little before Ben's does.
+                let near = ben.iter().any(|(b, s)| s - b.start == source - at.start);
+                prop_assert!(there || near, "{moment} at {t}: {ann:?} {ben:?}");
+            }
+            // And none of what is silenced.
+            let kept = Span::new(*source, source + at.len());
+            for r in removals.iter().filter(|r| !r.quiet.is_empty()) {
+                let inner = Span::new(r.cut.incoming().start.min(r.cut.outgoing().end), r.cut.incoming().start.max(r.cut.outgoing().end));
+                prop_assert!(inner.is_empty() || !kept.overlaps(inner), "{kept:?} {inner:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn n4_a_silence_and_a_cut_become_one() {
+    let shorter = Removal::from(cut(1000, 1400, 100));
+    let mut silence = Removal::from(cut(1200, 2000, 100));
+    silence.quiet = vec!["Ann".into()];
+    let edit = Edit::new(&[silence, shorter]).unwrap();
+    let part = |start, end, source| (Span::new(start, end), source);
+    assert_eq!(
+        plays("Ann", &edit),
+        [part(0, 1050, 0), part(1550, LENGTH - 400, 1950)]
+    );
+    assert_eq!(
+        plays("Ben", &edit),
+        [part(0, 1050, 0), part(950, LENGTH - 400, 1350)]
+    );
+}
+
+#[test]
+fn n2_a_noise_only_goes_from_its_own_track() {
+    let mut r = Review::new(LENGTH);
+    let place = cut(1000, 1400, 100);
+    r.propose(vec![noise(place, CREAK), proposal(place)])
+        .unwrap();
+    let ids: Vec<_> = r.suggestions().iter().map(Suggestion::id).collect();
+    assert_eq!(
+        r.reshape(ids[0], place, [].into(), false),
+        Err(ReviewError::OwnTrack)
+    );
+    // An answer about one says nothing about the other.
+    r.decide(ids[1], Decision::Rejected).unwrap();
+    r.propose(vec![noise(place, CREAK), proposal(place)])
+        .unwrap();
+    let kinds: Vec<_> = r
+        .suggestions()
+        .iter()
+        .map(|s| (s.proposal().kind, s.decision()))
+        .collect();
+    assert_eq!(kinds.len(), 2);
+    assert!(kinds.contains(&(Kind::Noise, Decision::Open)));
+}
+
+#[test]
+fn n3_noises_are_learned_apart_from_cuts() {
+    let place = cut(1000, 1400, 100);
+    let (creak, laugh, um) = (noise(place, CREAK), noise(place, LAUGH), proposal(place));
+    let mut taste = Taste::default();
+    assert!(taste.score(&creak) > 0.6, "{}", taste.score(&creak));
+    assert!(taste.score(&laugh) < 0.4, "{}", taste.score(&laugh));
+    let before = taste.score(&um);
+    for _ in 0..10 {
+        taste.learn(&creak, false);
+    }
+    assert!(taste.score(&creak) < 0.35, "{}", taste.score(&creak));
+    assert_eq!(taste.score(&um), before);
+    // And someone who wants no laughs either gets there too.
+    let mut taste = Taste::default();
+    for _ in 0..10 {
+        taste.learn(&laugh, true);
+    }
+    assert!(taste.score(&laugh) > 0.7, "{}", taste.score(&laugh));
+    let next = taste.carried_over();
+    assert!(next.score(&laugh) > 0.5);
 }

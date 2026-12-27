@@ -1,7 +1,7 @@
 //! Made-up tracks: tones for voice, soft noise for breath, softer noise for the room.
 
 use editor_core::{CutList, DOUBTFUL, JoinStyle, Kind, PauseCurve, Proposal, Span};
-use editor_find::{Found, Hearing, Levels, Reason, Room, Speaker, Word, is_um};
+use editor_find::{Found, Hearing, Levels, Reason, Room, Sound, Speaker, Word, is_um};
 
 const RATE: u32 = 16_000;
 
@@ -515,4 +515,115 @@ fn q1_ums_too_close_for_a_cut_each_go_together() {
     assert_eq!(only.also, ["Ben"]);
     assert!(left(only) < 1.55, "{}", left(only));
     assert!(found.dropped.iter().all(|d| d.kind != Kind::Um));
+}
+
+/// All of a track, and a sound that is not a voice.
+fn silenced(speakers: &[Speaker], kept: Span) -> Vec<Proposal> {
+    let room = listen(speakers);
+    let noises = room.noises();
+    let creak = Sound {
+        voiced: 0.0,
+        bright: 1500.0,
+    };
+    (noises.iter())
+        .map(|n| room.take_noise(n, kept, creak))
+        .collect()
+}
+
+#[test]
+fn n1_a_sound_far_from_any_word_of_its_speaker_is_a_noise() {
+    let ann = speaker(
+        "Ann",
+        1.0,
+        20.0,
+        &[
+            ("so", 1.0, 2.0),
+            ("~", 2.1, 2.5), // a breath
+            ("~", 6.0, 6.5),
+            ("~", 6.8, 7.0), // the same chair
+            ("~", 13.7, 13.9),
+            ("yes", 14.0, 15.0),
+        ],
+    );
+    // What the others say has nothing to do with it.
+    let ben = speaker("Ben", 1.0, 20.0, &[("well", 3.0, 12.0)]);
+    let room = listen(&[ann, ben]);
+    let noises = room.noises();
+    assert_eq!(noises.len(), 1, "{noises:?}");
+    assert_eq!(noises[0].speaker, 0);
+    assert!((seconds(noises[0].at.start) - 6.0).abs() < 0.02);
+    assert!((seconds(noises[0].at.end) - 7.0).abs() < 0.02);
+}
+
+#[test]
+fn n1_someone_elses_voice_in_a_microphone_is_no_noise() {
+    let said: Vec<(&str, f64, f64)> = (0..8)
+        .map(|i| ("word", 3.0 + f64::from(i), 3.6 + f64::from(i)))
+        .collect();
+    let heard: Vec<(&str, f64, f64)> = said.iter().map(|(_, a, b)| ("~", *a, *b)).collect();
+    let bleeds = [&[("so", 0.5, 1.0)], &heard[..]].concat();
+    let ann = speaker("Ann", 1.0, 20.0, &bleeds);
+    let ben = speaker("Ben", 1.0, 20.0, &said);
+    assert_eq!(listen(&[ann.clone(), ben]).noises(), []);
+    assert!(!listen(&[ann]).noises().is_empty());
+}
+
+#[test]
+fn n2_the_quiet_around_a_noise_goes_with_it_and_no_word_does() {
+    let ann = speaker(
+        "Ann",
+        1.0,
+        20.0,
+        &[
+            ("so", 1.0, 2.0),
+            ("~", 3.0, 3.5),
+            ("yes", 5.0, 6.0),
+            ("~", 12.0, 12.5),
+            ("no", 18.0, 19.0),
+        ],
+    );
+    let whole = Span::new(0, at(20.0));
+    let [first, second] = &silenced(std::slice::from_ref(&ann), whole)[..] else {
+        panic!("two noises");
+    };
+    assert!(first.quiet && second.quiet);
+    let reach = first.cut.reach();
+    assert!(seconds(reach.start) > 2.05 && seconds(reach.end) < 4.95);
+    assert!(seconds(first.cut.cut_out) < 2.4 && seconds(first.cut.cut_in) > 4.6);
+    // Not more than a moment of a long silence.
+    assert!((seconds(second.cut.cut_out) - 10.1).abs() < 0.2);
+    assert!((seconds(second.cut.cut_in) - 14.4).abs() < 0.2);
+    assert!(second.cut.fade > 0);
+    // What the session kept only for the noise goes altogether.
+    let kept = Span::new(at(11.7), at(12.8));
+    let cut = silenced(&[ann], kept)[1].cut;
+    assert_eq!((cut.cut_out, cut.cut_in), (kept.start, kept.end));
+}
+
+#[test]
+fn n3_a_voice_has_a_pitch_and_a_chair_has_not() {
+    let turn = std::f64::consts::TAU / 48_000.0;
+    let voice: Vec<f64> = (0..48_000)
+        .map(|i| {
+            let t = f64::from(i) * turn;
+            (1..12)
+                .map(|h| (150.0 * f64::from(h) * t).sin() / f64::from(h))
+                .sum::<f64>()
+                * 0.1
+        })
+        .collect();
+    let voice = Sound::of(&voice, 48_000);
+    assert!(voice.voiced > 0.9, "{voice:?}");
+    let mut state = 1_u32;
+    let rustle: Vec<f64> = (0..48_000)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(state) / f64::from(u32::MAX) - 0.5
+        })
+        .collect();
+    let rustle = Sound::of(&rustle, 48_000);
+    assert!(rustle.voiced < 0.1, "{rustle:?}");
+    assert!(rustle.bright > 3.0 * voice.bright);
+    assert_eq!(Sound::of(&[0.0; 4800], 48_000).voiced, 0.0);
+    assert_eq!(Sound::of(&[], 48_000).voiced, 0.0);
 }

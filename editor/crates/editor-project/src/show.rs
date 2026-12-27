@@ -13,6 +13,8 @@ pub struct ShowStyle {
     pub ums: bool,
     /// Propose to silence ums that are said while someone else talks (T7).
     pub talked_over: bool,
+    /// Look for sounds that someone makes while they say nothing (N1).
+    pub noises: bool,
     /// How cuts are joined.
     pub joins: JoinStyle,
     /// Look for long pauses.
@@ -42,6 +44,7 @@ impl Default for ShowStyle {
         Self {
             ums: true,
             talked_over: true,
+            noises: true,
             joins: JoinStyle {
                 fade_share: 0.6,
                 min_fade: 0.1,

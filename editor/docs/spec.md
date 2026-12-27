@@ -162,6 +162,27 @@ Rules carry an id so tests can name them. Never reuse an id.
 - **F4** A change made to most accepted cuts, always the same way, is offered as the setting that
   would have made it.
 
+### Sounds that nobody needs
+
+- **N1** A sound that someone makes while they say nothing, like a creak of their chair, is found on
+  their own track. It has to be well away from any word of theirs, or it is a breath or the end of a
+  word. What rises and falls with someone else's voice is that voice in the wrong microphone, and is
+  left alone.
+- **N2** It goes from that track only, with the quiet around it: up to where the track falls silent
+  anyway, up to the next thing that speaker says, or 2 s. No time is taken out, and in a session it is
+  a real gap between clips.
+- **N3** How likely it is to go is learned from the answers, for all speakers and each of them: by how
+  long, loud, sudden and high it is, how far from a word, and how much like a voice. A laugh or a
+  "mm-hm" sounds like a voice, so it scores low until the person says otherwise, and what scores very
+  low is not asked about. What is learned here says nothing about cuts, nor the other way round.
+- **N4** A silence never stands in the way of a cut. Where the two meet on a track they become one:
+  what either takes away is gone, and everyone stays in step.
+- **N5** Sounds have a tab of their own. One is played at a time, from its own track, with the other
+  speakers only if they are switched on, and the question is whether to keep it. The line from which they
+  go by themselves starts at none, as for cuts (F3).
+- **N6** What the session leaves out already is not asked about. It is counted, and kept apart from the
+  person's own answers, as it may be gone only for being quiet.
+
 ### Longer parts
 
 - **L1** Chatter before and after the show is told apart by how a show opens and closes: by common

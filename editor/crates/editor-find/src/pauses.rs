@@ -161,6 +161,7 @@ impl Room {
                 also: Vec::new(),
                 takes_sound: false,
                 quiet: false,
+                traits: None,
                 confidence: 1.0,
                 // An um has quiet on either side; here one stretch is both.
                 cleanliness: cleanliness(self.seconds(tighter) / 2.0),

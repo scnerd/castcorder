@@ -84,28 +84,64 @@ impl Removal {
         Ok(())
     }
 
-    /// Whether the two run into each other on any track.
+    /// Whether the two run into each other on any track, and cannot both be made. A stretch that
+    /// falls silent never does: it becomes one with what it meets there (N4).
     pub fn clashes(&self, other: &Self) -> bool {
         let meet = |a: Cut, b: Cut| a.reach().overlaps(b.reach());
         // On the tracks that neither names, which there may always be.
         (self.takes_time() && other.takes_time() && meet(self.cut, other.cut))
-            || self.named().chain(other.named()).any(|track| {
-                matches!((self.on(track), other.on(track)), (Some(a), Some(b)) if meet(a, b))
-            })
+            || (self.takes_time() && other.takes_time())
+                && self.named().chain(other.named()).any(|track| {
+                    matches!((self.on(track), other.on(track)), (Some(a), Some(b)) if meet(a, b))
+                })
     }
 }
 
-/// Something done to one track: a cut, or a stretch that falls silent.
+/// Something done to one track: a cut, a stretch that falls silent, or both at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Step {
     pub(crate) cut: Cut,
-    pub(crate) quiet: bool,
+    /// How much earlier everything after it comes. What the cut takes out beyond that is silence.
+    pub(crate) removed: i64,
 }
 
 impl Step {
-    /// How much earlier everything after it comes.
-    pub(crate) const fn removed(self) -> i64 {
-        if self.quiet { 0 } else { self.cut.removed() }
+    /// The two as one, and as much shorter as before: what either takes away from this track is
+    /// not heard.
+    fn with(self, other: Self) -> Self {
+        let (a, b) = (self.cut, other.cut);
+        let first = if b.outgoing().end < a.outgoing().end {
+            b
+        } else {
+            a
+        };
+        let last = if b.incoming().start > a.incoming().start {
+            b
+        } else {
+            a
+        };
+        let (goes, comes) = (first.outgoing().end, last.incoming().start);
+        let removed = self.removed + other.removed;
+        // Where both sides are still heard at once they cross over, and otherwise there is
+        // silence between them.
+        let silence = comes - goes - removed;
+        let fade = match silence {
+            ..0 => -silence,
+            _ => first.fade.min(last.fade),
+        };
+        let mut cut = Cut {
+            cut_out: 0,
+            cut_in: 0,
+            fade,
+            longer: Longer::default(),
+        };
+        (cut.cut_out, cut.cut_in) = (goes - cut.tail(), comes + cut.lead());
+        // What stays begins to fade where it did.
+        cut.longer = Longer {
+            out: (cut.cut_out - cut.lead() - first.reach().start).max(0),
+            into: (last.reach().end - cut.cut_in - cut.tail()).max(0),
+        };
+        Self { cut, removed }
     }
 }
 
@@ -129,7 +165,7 @@ impl From<&CutList> for TrackCuts {
     fn from(cuts: &CutList) -> Self {
         let step = |cut: &Cut| Step {
             cut: *cut,
-            quiet: false,
+            removed: cut.removed(),
         };
         Self {
             steps: cuts.as_slice().iter().map(step).collect(),
@@ -148,7 +184,7 @@ pub struct Edit {
 }
 
 impl Edit {
-    /// Refuses them if any two collide on any track (D5).
+    /// Refuses them if any two cuts collide on any track (D5).
     pub fn new(removals: &[Removal]) -> Result<Self, CutError> {
         let shared = removals.iter().filter(|r| r.takes_time());
         let time = CutList::new(shared.map(|r| r.cut))?;
@@ -159,12 +195,13 @@ impl Edit {
             .collect::<BTreeSet<_>>()
         {
             let step = |r: &Removal| {
-                Some(Step {
-                    cut: r.on(track)?.check().ok()?,
-                    quiet: !r.takes_time(),
-                })
+                let cut = r.on(track)?.check().ok()?;
+                let removed = if r.takes_time() { cut.removed() } else { 0 };
+                Some(Step { cut, removed })
             };
-            let mut steps: Vec<Step> = removals.iter().filter_map(step).collect();
+            let (cuts, silent): (Vec<_>, Vec<_>) =
+                removals.iter().partition(|r| Removal::takes_time(r));
+            let mut steps: Vec<Step> = cuts.into_iter().filter_map(step).collect();
             steps.sort_by_key(|s| (s.cut.cut_out, s.cut.cut_in));
             for pair in steps.windows(2) {
                 if pair[0].cut.reach().overlaps(pair[1].cut.reach()) {
@@ -173,6 +210,16 @@ impl Edit {
                     });
                 }
             }
+            for mut silence in silent.into_iter().filter_map(step) {
+                // It may take in several, and reach further with each.
+                while let Some(i) =
+                    (steps.iter()).position(|s| s.cut.reach().overlaps(silence.cut.reach()))
+                {
+                    silence = silence.with(steps.remove(i));
+                }
+                steps.push(silence);
+            }
+            steps.sort_by_key(|s| (s.cut.cut_out, s.cut.cut_in));
             let time = time.clone();
             own.insert(track.clone(), TrackCuts { steps, time });
         }

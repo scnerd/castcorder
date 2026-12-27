@@ -391,8 +391,9 @@ export function drawAfter(cv, view) {
   for (const row of L.rows) {
     const { y, h, head, track } = row;
     const [body, bh] = [y + head, h - head];
-    const stays = stretches(view.steps(track), view.from, view.to);
-    const places = stays.map(({ from, to, shift }, i) => [i ? x(from + shift) : -8, x(to + shift)]);
+    // A silence may begin before what is shown, or end after it.
+    const stays = stretches(view.steps(track), view.from, view.to).filter((s) => s.to > s.from);
+    const places = stays.map(({ from, to, shift }) => [from > view.from ? x(from + shift) : -8, x(to + shift)]);
     places.forEach(([from, to], i) => {
       clip(g, row, from, to, i ? "" : track.name);
       g.restore();

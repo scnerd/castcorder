@@ -27,6 +27,25 @@ pub enum Kind {
     Um,
     /// Part of a pause.
     Pause,
+    /// A sound that someone makes while they say nothing (N1).
+    Noise,
+}
+
+/// What a sound that is not speech is like (N3).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Traits {
+    /// How long it lasts.
+    pub seconds: f64,
+    /// How loud it gets, in decibels over how loud its speaker usually talks.
+    pub loudness: f64,
+    /// How much louder that is than most of it, in decibels.
+    pub sudden: f64,
+    /// Seconds between it and anything its speaker says.
+    pub apart: f64,
+    /// The share of it that has a pitch as a voice does, 0 to 1.
+    pub voiced: f64,
+    /// About how high it is, in Hz.
+    pub bright: f64,
 }
 
 /// A cut that something thinks is worth making.
@@ -52,6 +71,9 @@ pub struct Proposal {
     /// Whether to silence who says it instead of cutting, as someone else is heard meanwhile (T7).
     #[serde(default)]
     pub quiet: bool,
+    /// How it sounds, for a [`Kind::Noise`].
+    #[serde(default)]
+    pub traits: Option<Traits>,
 }
 
 /// The most a cut can be sure of that takes out a sound which may have been a word (Q3).
@@ -141,7 +163,22 @@ impl Suggestion {
             || !self.own.is_empty()
     }
 
-    fn covers(&self, cut: Cut) -> bool {
+    /// Whether what it scores says how the person would answer it. Whether someone can be silenced
+    /// says little about how a cut would sound (T7), but for a noise that is all there is (N3).
+    pub fn is_scored(&self) -> bool {
+        !self.quiet || self.proposal.kind == Kind::Noise
+    }
+
+    /// Whether the person has dealt with what a new proposal is about. Taking out a noise is
+    /// another matter than what the others lose at the time.
+    fn covers(&self, other: &Proposal) -> bool {
+        let noise = |p: &Proposal| p.kind == Kind::Noise;
+        if noise(&self.proposal) || noise(other) {
+            return self.proposal.kind == other.kind
+                && self.proposal.speaker == other.speaker
+                && self.proposal.gap.overlaps(other.gap);
+        }
+        let cut = other.cut;
         let removed = |c: Cut| Span::new(c.cut_out, c.cut_in);
         removed(self.cut).overlaps(removed(cut))
             || removed(self.proposal.cut).overlaps(removed(cut))
@@ -157,6 +194,9 @@ pub enum ReviewError {
     /// There is nobody to silence.
     #[error("nobody makes a sound there")]
     Nobody,
+    /// The others would lose what they say then (N2).
+    #[error("a sound only goes from its own track")]
+    OwnTrack,
     /// It would collide with this accepted suggestion (D5).
     #[error("it runs into another accepted cut")]
     Collides(SuggestionId),
@@ -200,7 +240,7 @@ impl Review {
         for proposal in proposals {
             if self.suggestions[..touched]
                 .iter()
-                .any(|s| s.covers(proposal.cut))
+                .any(|s| s.covers(&proposal))
             {
                 continue;
             }
@@ -267,6 +307,9 @@ impl Review {
         let now = self.get(id).ok_or(ReviewError::Unknown)?;
         if quiet && now.proposal.speaker.is_none() {
             return Err(ReviewError::Nobody);
+        }
+        if !quiet && now.proposal.kind == Kind::Noise {
+            return Err(ReviewError::OwnTrack);
         }
         let own = if quiet { BTreeMap::new() } else { own };
         let removal = now.proposal.removal(cut, &own, quiet);

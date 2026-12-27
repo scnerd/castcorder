@@ -92,6 +92,31 @@ impl Levels {
         }
     }
 
+    /// How closely this track gets louder and softer along with another during `at`, -1 to 1. A
+    /// quarter of a second or less is too short to say, and counts as not at all.
+    pub(crate) fn follows(&self, other: &Self, at: Span) -> f64 {
+        let part = |levels: &Self| {
+            let step = |t: i64| (t / self.step).clamp(0, levels.db.len() as i64) as usize;
+            // Digital silence is so much softer than anything else that nothing else would count.
+            let heard = levels.db[step(at.start)..step(at.end)].iter();
+            heard.map(|db| db.max(-90.0)).collect::<Vec<_>>()
+        };
+        let (a, b) = (part(self), part(other));
+        let n = a.len().min(b.len());
+        if n <= 25 {
+            return 0.0;
+        }
+        let mean = |s: &[f64]| s[..n].iter().sum::<f64>() / n as f64;
+        let (ma, mb) = (mean(&a), mean(&b));
+        let (mut both, mut va, mut vb) = (0.0, 0.0, 0.0);
+        for (x, y) in a.iter().zip(&b) {
+            both += (x - ma) * (y - mb);
+            va += (x - ma).powi(2);
+            vb += (y - mb).powi(2);
+        }
+        both / (va * vb).sqrt().max(1e-9)
+    }
+
     /// Stretches louder than `threshold`, bridging gaps shorter than `bridge` samples and then
     /// dropping what is shorter than `shortest`.
     pub(crate) fn above(&self, threshold: f64, bridge: i64, shortest: i64) -> Vec<Span> {

@@ -6,6 +6,7 @@ import * as editor from "/editor.js";
 import { key, once, update } from "/editor.js";
 import * as listen from "/listen.js";
 import { alone, back, isOut, land, made, route, stretch } from "/listen.js";
+import { tabOf } from "/pass.js";
 import { reach } from "/removal.js";
 import { stateOf } from "/scores.js";
 import * as strip from "/strip.js";
@@ -685,7 +686,10 @@ function go(by) {
 }
 
 // On to what is left once every part is answered.
-const onward = () => (project().cuts.some((c) => stateOf(c) === "open") ? editor.go("cuts", undefined, true) : editor.go("write"));
+const onward = () => {
+  const open = project().cuts.filter((c) => stateOf(c) === "open").map(tabOf);
+  return open.length ? editor.go(open.includes("cuts") ? "cuts" : "sounds", undefined, true) : editor.go("write");
+};
 
 // ---- putting it on the page
 

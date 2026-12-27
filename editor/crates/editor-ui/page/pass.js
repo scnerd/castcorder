@@ -1,13 +1,16 @@
-// The fast pass: hear each cut before and after, move its edges, accept or reject.
+// The fast pass: hear each cut before and after, move its edges, accept or reject. And the same for
+// sounds that someone makes while not talking, one speaker at a time (N5).
 import { ask, attempt, button, change, el, say, state } from "/app.js";
 import { drawAfter, drawBefore, grab, layout, readColours } from "/draw.js";
 import * as editor from "/editor.js";
 import { FIT, go as open, key, once, shows, tracks, tuner, update } from "/editor.js";
 import { name, paragraphs, set } from "/lines.js";
 import { cutFrom, cutTo, edited, fades, fadesIn, fadesOut, fadeTo, on, reach, steps, touch, withFades } from "/removal.js";
-import { panel, stateOf } from "/scores.js";
+import { isScored, panel, stateOf } from "/scores.js";
 import { again as tips } from "/tips.js";
 
+let mode = "cuts"; // or "sounds": which of the two tabs this is now
+let everyone = false; // whether the other speakers are heard with a sound
 let root = null; // the tab's part of the page while it is open
 let foot = null; // and what stays at the bottom of the window
 let at = null; // the id of the cut on screen, or null once all are answered
@@ -24,7 +27,13 @@ const pieces = new Map(); // what is loaded around each cut
 const $ = (id) => root?.querySelector(`#${id}`) || foot?.querySelector(`#${id}`);
 const project = () => state.project;
 const likes = () => state.preferences;
-const cuts = () => project().cuts;
+const isSound = (c) => c.kind === "noise";
+let sorted = { of: null }; // the cuts of each tab
+function cuts() {
+  const of = project().cuts;
+  if (sorted.of !== of) sorted = { of, sounds: of.filter(isSound), cuts: of.filter((c) => !isSound(c)) };
+  return sorted[mode];
+}
 const cur = () => cuts().find((c) => c.id === at);
 const percent = (c) => Math.round(c.score * 100);
 
@@ -46,9 +55,11 @@ function units() {
   const { around } = likes();
   if (known.of === cuts() && known.around === around) return known.units;
   const rows = [];
+  const all = [...cuts()].sort((a, b) => a.was.cut_out - b.was.cut_out);
   let end = -Infinity;
-  for (const c of [...cuts()].sort((a, b) => a.was.cut_out - b.was.cut_out)) {
-    if (c.was.cut_out - end <= around) rows.at(-1).push(c);
+  for (const c of all) {
+    // Each sound is a question by itself.
+    if (!isSound(c) && c.was.cut_out - end <= around) rows.at(-1).push(c);
     else rows.push([c]);
     end = Math.max(end, c.was.cut_in);
   }
@@ -75,6 +86,8 @@ const shape = (c) => ({ ...c.cut, own: c.own, quiet: c.quiet ? names(c) : null }
 const names = (c) => [c.who, ...c.also].filter(Boolean);
 const edges = (c) => (drag?.id === c.id ? drag.cut : shape(c));
 const isApart = (c) => !c.quiet && (apart.has(c.id) || Object.keys(c.own).length > 0);
+// The tracks that are heard and seen.
+const present = () => (mode === "sounds" && !everyone && cur() ? tracks().filter((t) => names(cur()).includes(t.name)) : tracks());
 // The track whose edges are those of the cut itself. The others go by it, or have their own.
 const main = (c) => (tracks().find((t) => names(c).includes(t.name)) || tracks()[0]).name;
 
@@ -83,10 +96,10 @@ const main = (c) => (tracks().find((t) => names(c).includes(t.name)) || tracks()
 function made(from, to) {
   const now = unit();
   const own = now.filter((c) => !out().has(c.id)).map(edges);
-  const other = cuts()
-    .filter((c) => !now.includes(c) && (c.auto || c.decision === "accepted"))
+  const other = project()
+    .cuts.filter((c) => !now.includes(c) && (c.auto || c.decision === "accepted"))
     .map(shape)
-    .filter((c) => reach(c)[0] > from && reach(c)[1] < to && !own.some((o) => touch(o, c, tracks())));
+    .filter((c) => (c.quiet ? reach(c)[1] > from && reach(c)[0] < to : reach(c)[0] > from && reach(c)[1] < to) && !own.some((o) => touch(o, c, tracks())));
   return [...own, ...other].sort((a, b) => a.cut_out - b.cut_out);
 }
 
@@ -124,7 +137,7 @@ function next() {
 }
 
 // Goes through every cut of a state, from here on. Doing it again ends that.
-export function through(state) {
+function through(state) {
   if (walk === state) {
     walk = null;
     return update();
@@ -152,11 +165,14 @@ const view = (u) => {
 };
 // What a cut does on the tracks that it does something on.
 const sides = (cut) => tracks().map((t) => on(cut, t.name)).filter(Boolean);
-// What is played of it.
-const span = (u, piece) => [
-  Math.max(piece.from, Math.min(...u.flatMap((c) => sides(edges(c)).map((e) => e.cut_out))) - likes().around),
-  Math.min(piece.to, Math.max(...u.flatMap((c) => sides(edges(c)).map((e) => e.cut_in))) + likes().around),
-];
+// What is played of it. The quiet that goes with a sound is not worth hearing.
+const span = (u, piece) => {
+  const all = mode === "sounds" ? [u[0].gap] : u.flatMap((c) => sides(edges(c)).map((e) => [e.cut_out, e.cut_in]));
+  return [
+    Math.max(piece.from, Math.min(...all.map(([from]) => from)) - likes().around),
+    Math.min(piece.to, Math.max(...all.map(([, to]) => to)) + likes().around),
+  ];
+};
 
 function load(u) {
   const [from, to] = view(u);
@@ -214,6 +230,8 @@ function stopSound() {
 }
 
 async function play(only) {
+  // Without the sound there is nothing to hear if nobody else is.
+  if (mode === "sounds" && !everyone) only = "before";
   const c = cur();
   if (!c || !root) return;
   stopSound();
@@ -233,7 +251,7 @@ async function play(only) {
     if (mine !== turn) return;
     const [from, to] = span(unit(), piece);
     const now = made(from, to);
-    const parts = tracks().map((t) =>
+    const parts = present().map((t) =>
       which === "after" ? cut(piece, now, t, from, to) : take(piece, t.index, from, to),
     );
     const mix = context.createBuffer(1, Math.max(...parts.map((p) => p.length), 1), rate);
@@ -315,15 +333,15 @@ export const rest = () =>
   });
 
 export function find(kind) {
-  const of = cuts().filter((c) => (c.kind === "um") === (kind === "um"));
+  const of = project().cuts.filter((c) => c.kind === kind);
   const near = cur()?.cut.cut_out ?? 0;
   const to =
     of.find((c) => c.decision === "open" && c.cut.cut_out > near) ||
     of.find((c) => c.decision === "open") ||
     of[0];
-  if (!to) return say(`These settings find no ${kind}.`);
+  if (!to) return say(`These settings find no ${KINDS[kind]}.`);
   tuner.say("");
-  open("cuts", to.id, true);
+  open(tabOf(to), to.id, true);
 }
 
 // ---- pictures
@@ -344,7 +362,7 @@ function picture() {
   return {
     from,
     to,
-    tracks: tracks(),
+    tracks: present(),
     about: tracks().filter((t) => about.includes(t.name) || now.some((c) => c.id === at && isApart(c))).map((t) => t.index),
     tape: likes().tape,
     room: matchMedia(FIT).matches ? $("stage").clientHeight - 6 : 0,
@@ -411,7 +429,7 @@ function heads() {
   if (!cur()) return;
   const v = picture();
   for (const [id, name, main] of [
-    ["l1", "Before", true],
+    ["l1", mode === "sounds" && !everyone ? "As recorded" : "Before", true],
     ["l2", "After", false],
   ]) {
     const { top, rows } = layout(main, v);
@@ -431,14 +449,22 @@ function heads() {
 
 // ---- words
 
-const kind = (c) => (c.kind === "um" ? "um" : "pause");
+const KINDS = { um: "um", pause: "pause", noise: "sound" };
+const kind = (c) => KINDS[c.kind];
 const who = (c) => names(c).join(" and ");
 const seconds = (c) => (c.gap[1] - c.gap[0]).toFixed(1);
 // The cut of an um also shortens the pause it is in, if that is a long one (Q1).
 const long = (c) => project().style.shorten_pauses && c.gap[1] - c.gap[0] > project().style.pauses.leave + 1;
 export const title = (c) =>
-  c.kind !== "um" ? `Pause of ${seconds(c)} s` : `${who(c)}, um${c.quiet || c.was_quiet ? " while someone else talks" : long(c) ? ` in a pause of ${seconds(c)} s` : ""}`;
-export const done = { accepted: "accepted", rejected: "rejected", auto: "accepted automatically", open: "not answered" };
+  isSound(c) ? `${who(c)}, sound while not talking` : c.kind === "pause" ? `Pause of ${seconds(c)} s` : `${who(c)}, um${c.quiet || c.was_quiet ? " while someone else talks" : long(c) ? ` in a pause of ${seconds(c)} s` : ""}`;
+// Which tab one is on.
+export const tabOf = (c) => (isSound(c) ? "sounds" : "cuts");
+// What the answers are called, and what has become of one.
+const WORDS = { cuts: { accepted: "accepted", rejected: "rejected" }, sounds: { accepted: "removed", rejected: "kept" } };
+export const outcome = (c) => {
+  const words = WORDS[tabOf(c)];
+  return { ...words, auto: `${words.accepted} automatically`, open: "not answered" }[stateOf(c)];
+};
 
 // Which words a cut takes out as ums. Whisper stretches words over the silence beside them, so the
 // time of one alone may point at its neighbour.
@@ -455,6 +481,14 @@ export function goes(c, words) {
 
 function said() {
   const box = $("said");
+  if (mode === "sounds") {
+    const out = project().left_out;
+    box.replaceChildren(
+      el("b", {}, "Would you keep this sound?"),
+      out ? el("p", { class: "soft" }, `${out} more ${out === 1 ? "is" : "are"} already left out by your session.`) : "",
+    );
+    return;
+  }
   const piece = load(unit());
   if (!piece.ready) {
     box.textContent = "...";
@@ -464,7 +498,7 @@ function said() {
   const mark = (c, text) => el("mark", { class: out().has(c.id) ? "out" : null }, text);
   const ums = new Map();
   for (const c of unit()) if (c.kind === "um") for (const word of goes(c, piece.words)) ums.set(word, c);
-  const pauses = unit().filter((c) => c.kind !== "um");
+  const pauses = unit().filter((c) => c.kind === "pause");
   const pause = (to, before) => {
     while (pauses.length && pauses[0].gap[1] < before) to.append(mark(pauses[0], `${seconds(pauses.shift())} s pause`), " ");
   };
@@ -539,23 +573,23 @@ function judge(c) {
       : "";
   if (c.auto) {
     const { line } = project().auto[c.kind];
-    box.textContent = `Accepted automatically: score ${percent(c)}, line at ${Math.round(line * 100)}.`;
+    box.textContent = `${mode === "sounds" ? "Removed" : "Accepted"} automatically: score ${percent(c)}, line at ${Math.round(line * 100)}.`;
     return;
   }
   if (c.decision !== "open") {
-    box.textContent = `${c.unheard ? "Answered unheard: " : "You "}${done[c.decision]}${c.unheard ? "" : " this one"}.`;
+    box.textContent = `${c.unheard ? "Answered unheard: " : "You "}${outcome(c)}${c.unheard ? "" : " this one"}.`;
     return;
   }
-  if (c.quiet) {
+  if (!isScored(c)) {
     box.textContent = "Never accepted automatically.";
     return;
   }
-  const like = cuts().filter((o) => !o.quiet && o.decision !== "open" && !o.unheard && o.score >= c.score);
+  const like = cuts().filter((o) => isScored(o) && o.decision !== "open" && !o.unheard && o.score >= c.score);
   const yes = like.filter((o) => o.decision === "accepted").length;
   box.textContent =
     `Score ${percent(c)}.` +
     (like.length
-      ? ` You accepted ${yes} of ${like.length} at this score or higher.`
+      ? ` You ${WORDS[mode].accepted} ${yes} of ${like.length} at this score or higher.`
       : "");
 }
 
@@ -577,9 +611,15 @@ function together() {
   const c = cur();
   const now = c.quiet ? "quiet" : isApart(c) ? "apart" : "alike";
   for (const way of ["alike", "apart", "quiet"]) $(way).setAttribute("aria-pressed", String(way === now));
-  $("quiet").hidden = !c.who;
   $("quiet").firstChild.textContent = `Silence ${who(c)} `;
-  $("way").hidden = tracks().length < 2;
+  // A sound only goes from its own track, so there is nothing to choose.
+  $("way").hidden = tracks().length < 2 || mode === "sounds";
+  if ($("others")) {
+    $("others").hidden = tracks().length < 2;
+    $("others").setAttribute("aria-pressed", String(everyone));
+  }
+  $("l2").hidden = mode === "sounds" && !everyone;
+  $("quiet").hidden = !c.who;
   $("fit").hidden = now !== "apart";
   const others = Object.entries(c.own).filter(([, own]) => Math.abs(own.by) >= 0.005);
   $("how").textContent =
@@ -628,7 +668,7 @@ const move = (cut, replay = true) =>
 const way = (to) =>
   here(async (c) => {
     const now = c.quiet ? "quiet" : isApart(c) ? "apart" : "alike";
-    if (tracks().length < 2 || (to === "quiet" && !c.who)) return;
+    if (tracks().length < 2 || isSound(c) || (to === "quiet" && !c.who)) return;
     // The same again goes back to where all are alike.
     if (to === now) to = "alike";
     if (to === now) return;
@@ -655,6 +695,13 @@ const fit = () =>
     if (likes().play_after_drag) play("after");
   });
 
+// Hears the others with a sound, or not.
+function company() {
+  if (mode !== "sounds" || !cur()) return;
+  everyone = !everyone;
+  render(true);
+}
+
 const reset = () =>
   here(async (c) => {
     apart.delete(c.id);
@@ -679,7 +726,7 @@ function go(by) {
 }
 
 // Something else is to be seen on the tracks. What is loaded may lack it.
-export function look() {
+function look() {
   for (const piece of pieces.values()) {
     if (!piece.ready || piece.sounds.size) continue;
     const [from, to] = [piece.start, piece.to + 1];
@@ -704,7 +751,7 @@ async function like(name, value) {
 // ---- putting it on the page
 
 // `same` if it is still the same cuts, and what is played goes on.
-export function render(autoplay, same = false) {
+function render(autoplay, same = false) {
   if (!root) return;
   // The last one may have gone with a longer part, or a new one may have come.
   if (!cur()) at = nearest();
@@ -715,7 +762,7 @@ export function render(autoplay, same = false) {
   }
   const count = (d) => cuts().filter((x) => stateOf(x) === d).length;
   const auto = count("auto") ? `, ${count("auto")} automatically` : "";
-  const tally = `${count("accepted")} accepted${auto}, ${count("rejected")} rejected, ${count("open")} to go`;
+  const tally = `${count("accepted")} ${WORDS[mode].accepted}${auto}, ${count("rejected")} ${WORDS[mode].rejected}, ${count("open")} to go`;
   $("work").hidden = !c;
   $("done").hidden = Boolean(c);
   for (const id of ["again", "mark", "rej", "acc"]) $(id).disabled = !c;
@@ -732,7 +779,7 @@ export function render(autoplay, same = false) {
   const last = places.length > 1 ? `s ${places[0]} ${places.length > 2 ? "to" : "and"} ${places.at(-1)}` : ` ${places[0]}`;
   const all = [...new Set(now.map(title))];
   const titles = all.length === 1 && now.length > 1 ? `${now.length} times ${all[0]}` : all.join(" and ");
-  editor.where(`Cut${last} of ${cuts().length}: ${titles}`, tally);
+  editor.where(mode === "sounds" ? `Sound${last} of ${cuts().length}: ${who(c)}. Keep it?` : `Cut${last} of ${cuts().length}: ${titles}`, tally);
   if (!playing) editor.at(c.cut.cut_out);
   $("mark").setAttribute("aria-pressed", String(c.marker !== null));
   $("note").hidden = c.marker === null;
@@ -767,13 +814,13 @@ function nearest() {
 // Every cut has an answer, or there are none.
 function finished() {
   $("done").replaceChildren(
-    el("h2", {}, cuts().length ? "All cuts answered" : "No cuts found"),
+    el("h2", {}, cuts().length ? `All ${mode} answered` : `No ${mode} found`),
     el(
       "p",
       { class: "soft" },
       cuts().length
-        ? "To change an answer, go back or click a cut on the timeline."
-        : "Change what is cut in Settings.",
+        ? "To change an answer, go back or click a mark on the timeline."
+        : "Change what is found in Settings.",
     ),
   );
 }
@@ -919,9 +966,10 @@ function controls() {
       key("prev", "Back", "Left", () => go(-1)),
       key("skip", "Next", "Right", () => go(1)),
       key("mark", "Marker", "M", () => mark(), { "aria-pressed": "false" }),
+      ...(mode === "sounds" ? [key("others", "Other speakers", "O", company, { title: "Plays the others too, before and after" })] : []),
       el("span", { class: "gap" }),
-      key("rej", "Reject", "R", () => answer("rejected"), { class: "b no" }),
-      key("acc", "Accept", "Enter", () => answer("accepted"), { class: "b go" }),
+      key("rej", mode === "sounds" ? "Keep" : "Reject", "R", () => answer("rejected"), { class: "b no" }),
+      key("acc", mode === "sounds" ? "Remove" : "Accept", "Enter", () => answer("accepted"), { class: "b go" }),
     ),
   ];
 }
@@ -1026,6 +1074,7 @@ const KEYS = {
   arrowright: () => go(1),
   u: () => way("apart"),
   q: () => way("quiet"),
+  o: company,
   f: fit,
   t: () => like("tape", !likes().tape),
   1: () => play("before"),
@@ -1037,10 +1086,11 @@ addEventListener("keydown", (e) => root && editor.press(e, KEYS));
 
 const size = new ResizeObserver(redraw);
 
-export function start(bench, bottom) {
+function start(bench, bottom) {
   scores = panel({
+    kinds: mode === "sounds" ? ["noise"] : ["um", "pause"],
     place,
-    pick: (id) => open("cuts", id, true),
+    pick: (id) => open(mode, id, true),
     through,
     walking: () => walk,
     fold: (on) => like("scores", on),
@@ -1057,7 +1107,7 @@ export function start(bench, bottom) {
   size.observe($("stage"));
 }
 
-export function stop() {
+function stop() {
   size.disconnect();
   quiet();
   drag = null;
@@ -1065,18 +1115,18 @@ export function stop() {
   foot = null;
 }
 
-export const place = () => at;
-export function pick(id) {
+const place = () => at;
+function pick(id) {
   at = id;
   walk = null;
 }
 
-export function quiet() {
+function quiet() {
   stopSound();
   if (root) lights();
 }
 
-export function redraw() {
+function redraw() {
   if (!root) return;
   scores.draw();
   if (!cur()) return;
@@ -1090,13 +1140,35 @@ export function reload() {
   taken = null;
 }
 
-export function forget() {
+function forget() {
   reload();
   apart.clear();
+  everyone = false;
   at = null;
   spot = 0;
   walk = null;
 }
+
+// The two tabs. Each remembers where the person was.
+const kept = { cuts: { at: null, spot: 0, walk: null }, sounds: { at: null, spot: 0, walk: null } };
+function turnTo(to) {
+  if (to === mode) return;
+  kept[mode] = { at, spot, walk };
+  mode = to;
+  ({ at, spot, walk } = kept[mode]);
+}
+const tab = (name) =>
+  Object.fromEntries(
+    Object.entries({ start, stop, render, redraw, look, quiet, place, pick, through, forget }).map(([call, act]) => [
+      call,
+      (...given) => {
+        turnTo(name);
+        return act(...given);
+      },
+    ]),
+  );
+export const cutsTab = tab("cuts");
+export const soundsTab = tab("sounds");
 
 // Between which moments the tracks are shown, and from which it is played.
 export function seen() {

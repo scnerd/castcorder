@@ -5,6 +5,7 @@ import { tip } from "/tips.js";
 import { clock, drawOver, overAt } from "/draw.js";
 import * as parts from "/parts.js";
 import * as pass from "/pass.js";
+import { tabOf } from "/pass.js";
 import { stateOf } from "/scores.js";
 import { panel } from "/tune.js";
 import * as write from "/write.js";
@@ -12,8 +13,18 @@ import * as write from "/write.js";
 // Where the page is as high as the window, and never scrolls. As in app.css.
 export const FIT = "(min-width: 1000px) and (min-height: 600px)";
 
-const TABS = { parts: "Transcript", cuts: "Cuts", write: "Write the edit" };
-const VIEWS = { parts, cuts: pass, write };
+const TABS = { parts: "Transcript", cuts: "Cuts", sounds: "Sounds", write: "Write the edit" };
+const VIEWS = {
+  parts,
+  // Those are not there yet while the page loads.
+  get cuts() {
+    return pass.cutsTab;
+  },
+  get sounds() {
+    return pass.soundsTab;
+  },
+  write,
+};
 
 let root = null; // the editor while it is on the page
 let tab = null; // which tab is open, once that is known
@@ -72,20 +83,24 @@ export function press(e, keys) {
 
 // ---- what is on screen
 
+// What there is to answer on a tab.
+const on = (name) => (name === "parts" ? project().parts : project().cuts.filter((c) => tabOf(c) === name));
+// The cuts that the marks along the whole episode are for.
+const marked = () => on(tab === "sounds" ? "sounds" : "cuts");
+
 // Shows everything as it is now. `autoplay` is for a cut or part that has just come up.
 export function update(autoplay = false) {
   if (!root) return;
   if (!project()?.cuts) return show();
-  const waiting = {
-    parts: project().parts.filter((p) => p.choice === "open").length,
-    cuts: project().cuts.filter((c) => stateOf(c) === "open").length,
-  };
+  const open = (one) => (one.choice ?? stateOf(one)) === "open";
   for (const name of Object.keys(TABS)) {
     const node = $(`tab-${name}`);
     node.setAttribute("aria-current", String(name === tab));
-    const all = name !== "write" && project()[name].length;
-    node.lastElementChild.textContent =
-      name === "write" ? "" : !all ? "none" : waiting[name] ? `${waiting[name]} to go` : "none to go";
+    const all = name === "write" ? [] : on(name);
+    const waiting = all.filter(open).length;
+    // Only the number where there is little room.
+    const words = !all.length ? ["none"] : [String(waiting || "none"), el("i", {}, " to go")];
+    node.lastElementChild.replaceChildren(...(name === "write" ? [] : words));
   }
   $("undo").disabled = !state.undo;
   follow();
@@ -192,8 +207,9 @@ export function at(seconds) {
 
 function whole() {
   if (!root) return;
-  const { length, cuts, parts: longer, notes } = project();
-  const now = { cut: tab === "cuts" ? pass.place() : null, part: tab === "parts" ? parts.place() : null };
+  const { length, parts: longer, notes } = project();
+  const cuts = marked();
+  const now = { cut: ["cuts", "sounds"].includes(tab) ? VIEWS[tab].place() : null, part: tab === "parts" ? parts.place() : null };
   const heard = tab === "parts" ? parts.listened() : [];
   const head = tab === "parts" ? parts.head() : null;
   const seen = tab === "parts" ? parts.seen() : null;
@@ -204,14 +220,14 @@ export const redrawOver = whole;
 // A click on the whole episode goes to a longer part if it is on one. If not, it goes there in the
 // transcript, or to the nearest cut on the other tabs. The marks along the bottom are always the cuts.
 function jump(e) {
-  const { length, cuts, parts: longer } = project();
+  const { length, parts: longer } = project();
   const { t, reach, marks } = overAt($("over"), e, length);
-  const on = longer.find((p) => t > p.cut_out - reach && t < p.cut_in + reach);
-  if (on && !marks) return go("parts", on.id, true);
+  const part = longer.find((p) => t > p.cut_out - reach && t < p.cut_in + reach);
+  if (part && !marks) return go("parts", part.id, true);
   if (tab === "parts" && !marks) return parts.seek(t);
   const far = (c) => Math.abs(c.cut.cut_out - t);
-  const nearest = [...cuts].sort((a, b) => far(a) - far(b))[0];
-  if (nearest) go("cuts", nearest.id, true);
+  const nearest = [...marked()].sort((a, b) => far(a) - far(b))[0];
+  if (nearest) go(tabOf(nearest), nearest.id, true);
 }
 
 export function settings(on) {
@@ -242,10 +258,10 @@ const undo = () =>
     if (!(await change("undo")) || !root) return;
     const now = project();
     if (!now?.cuts || JSON.stringify(now.style) !== JSON.stringify(style)) return update();
-    const lines = (of) => JSON.stringify([of.um.line, of.pause.line, of.crossing]);
+    const lines = (of) => JSON.stringify([of.um.line, of.pause.line, of.noise.line, of.crossing]);
     if (lines(now.auto) !== lines(auto)) {
       const same = (a, b) => a.every((one, i) => one.decision === b[i]?.decision);
-      if (same(was.cuts, now.cuts) && same(was.parts, now.parts)) return go("cuts");
+      if (same(was.cuts, now.cuts) && same(was.parts, now.parts)) return go(now.auto.noise.line !== auto.noise.line ? "sounds" : "cuts");
     }
     const said = {
       parts: (p) => JSON.stringify([p.choice, p.marker, p.cut_out, p.cut_in, p.fade, p.longer]),
@@ -257,7 +273,7 @@ const undo = () =>
       // An edge or a fade that was dragged in the transcript is seen to go back there.
       const shaped = name === "cuts" && back && was.cuts.find((one) => one.id === back.id).decision === back.decision;
       if (shaped && VIEWS[tab].sees?.(back.cut)) return update();
-      if (back) return go(name, back.id, true);
+      if (back) return go(name === "cuts" ? tabOf(back) : name, back.id, true);
       // One that was pointed out, or found by a language model, is gone again.
       if (name === "parts" && now.parts.length !== was.parts.length) return go("parts");
     }
@@ -284,7 +300,7 @@ function build() {
     el(
       "header",
       { id: "head", class: "panel" },
-      el("h1", {}, project().name),
+      el("h1", { title: project().name }, project().name),
       el("nav", { "aria-label": "The edit" }, ...tabs),
       el(
         "div",

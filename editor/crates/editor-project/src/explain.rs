@@ -7,6 +7,7 @@ fn name(kind: Kind, who: &str) -> String {
     let what = match kind {
         Kind::Um => "Um",
         Kind::Pause => "Pause",
+        Kind::Noise => "Sound",
     };
     if who.is_empty() {
         what.into()
@@ -57,7 +58,7 @@ pub fn explain_left(kind: Kind, who: Option<&str>, reason: Reason) -> String {
 /// Something found and not proposed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Left {
-    /// Which of the two it is.
+    /// What it is.
     pub kind: Kind,
     /// Who said it, if anyone did.
     pub speaker: Option<String>,

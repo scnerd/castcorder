@@ -3,7 +3,8 @@ import { button, change, el, state } from "/app.js";
 import { drawDots } from "/draw.js";
 import { once, update } from "/editor.js";
 
-const KINDS = { um: ["Ums", "um"], pause: ["Pauses", "pause"] };
+const KINDS = { um: ["Ums", "um"], pause: ["Pauses", "pause"], noise: ["Sounds", "sound", "removed"] };
+const SOUNDS = { accepted: "Removed by you", auto: "Removed automatically", rejected: "Kept", open: "To go" };
 const STATES = {
   accepted: "Accepted by you",
   auto: "Accepted automatically",
@@ -13,6 +14,9 @@ const STATES = {
 
 // What has become of a cut. One above the line is accepted for as long as the line is there.
 export const stateOf = (c) => (c.auto ? "auto" : c.decision);
+
+// Whether its score says how it would be answered. A silenced um has none that does.
+export const isScored = (c) => !c.quiet || c.kind === "noise";
 
 const all = () => state.project.cuts;
 const percent = (score) => Math.round(score * 100);
@@ -42,16 +46,17 @@ function line(kind, score) {
 
 // One kind's dots with its line. `place` tells which cut is on screen and `pick(id)` goes to one.
 function plot(kind, place, pick) {
-  const [name, one] = KINDS[kind];
+  const [name, one, gone = "accepted"] = KINDS[kind];
+  const states = kind === "noise" ? SOUNDS : STATES;
   const text = el("p", { class: "impact", "aria-live": "polite" });
   const hint = el("p", { class: "soft" });
   let sliding = false;
   let spots = []; // where each dot was drawn: {x, y, id}
-  const cuts = () => all().filter((c) => c.kind === kind && !c.quiet);
+  const cuts = () => all().filter((c) => c.kind === kind && isScored(c));
   const slider = el("input", {
     type: "range",
     step: 0.01,
-    "aria-label": `Accept ${name.toLowerCase()} automatically from this score`,
+    "aria-label": `${kind === "noise" ? "Remove" : "Accept"} ${name.toLowerCase()} automatically from this score`,
     oninput: () => {
       sliding = true;
       const x = slider.valueAsNumber;
@@ -74,7 +79,7 @@ function plot(kind, place, pick) {
     onpointermove: (e) => {
       const cut = near(e);
       dots.style.cursor = cut ? "pointer" : "default";
-      dots.title = cut ? `Score ${percent(cut.score)}: ${STATES[stateOf(cut)].toLowerCase()}` : "";
+      dots.title = cut ? `Score ${percent(cut.score)}: ${states[stateOf(cut)].toLowerCase()}` : "";
     },
   });
   const node = el(
@@ -116,16 +121,16 @@ function plot(kind, place, pick) {
     slider.setAttribute("aria-valuetext", at === null ? "none" : `${percent(at)} or more`);
     text.textContent =
       at === null
-        ? `${name}: none auto-accepted`
-        : `${name}: ${auto} of ${shown.length} auto-accepted, score ${percent(at)} or more`;
+        ? `${name}: none auto-${gone}`
+        : `${name}: ${auto} of ${shown.length} auto-${gone}, score ${percent(at)} or more`;
     hint.replaceChildren();
-    if (at !== null && no) hint.append(`You rejected ${no} above it. `);
+    if (at !== null && no) hint.append(`You ${kind === "noise" ? "kept" : "rejected"} ${no} above it. `);
     if (trusted) {
       const { heard, rejected, wrong } = trusted;
       hint.append(
         el(
           "span",
-          { title: `You accepted ${heard - rejected} of the ${heard} you heard above it. With 95% confidence, at most ${(wrong * 100).toFixed(1)}% are wrong.` },
+          { title: `You ${gone} ${heard - rejected} of the ${heard} you heard above it. With 95% confidence, at most ${(wrong * 100).toFixed(1)}% are wrong.` },
           `Suggested: ${percent(trusted.score)}`,
         ),
         " ",
@@ -133,24 +138,25 @@ function plot(kind, place, pick) {
       if (at !== trusted.score)
         hint.append(button("Use", () => line(kind, trusted.score), { class: "link" }));
     } else if (missing <= shown.filter((c) => c.decision === "open").length)
-      hint.append(`${missing} more to accept before a line is suggested.`);
+      hint.append(`${missing} more to ${kind === "noise" ? "remove" : "accept"} before a line is suggested.`);
     const count = (is) => shown.filter((c) => stateOf(c) === is).length;
     dots.setAttribute(
       "aria-label",
       `Each ${one} by its score. ` +
-        Object.entries(STATES).map(([is, what]) => `${what}: ${count(is)}`).join(", "),
+        Object.entries(states).map(([is, what]) => `${what}: ${count(is)}`).join(", "),
     );
     draw();
   }
   return { node, sync, draw };
 }
 
-// The panel. `place()` is the cut on screen, `pick(id)` goes to one, `through(state)` goes through
+// The panel for some `kinds`. `place()` is the cut on screen, `pick(id)` goes to one, `through(state)` goes through
 // all of a state, `walking()` says which state that is, `fold(open)` folds it or not, and
 // `strict(share)` which share of wrong ones a suggested line may let in.
-export function panel({ place, pick, through, walking, fold, strict }) {
-  const plots = Object.keys(KINDS).map((kind) => plot(kind, place, pick));
-  const legend = Object.entries(STATES).map(([is, what]) =>
+export function panel({ kinds, place, pick, through, walking, fold, strict }) {
+  const mine = () => all().filter((c) => kinds.includes(c.kind));
+  const plots = kinds.map((kind) => plot(kind, place, pick));
+  const legend = Object.entries(kinds.includes("noise") ? SOUNDS : STATES).map(([is, what]) =>
     button(what, () => through(is), { class: `state ${is}`, title: "Go through these" }),
   );
   const crossing = el("p", { class: "soft" });
@@ -183,12 +189,12 @@ export function panel({ place, pick, through, walking, fold, strict }) {
     node,
     draw,
     sync() {
-      node.hidden = !all().length;
+      node.hidden = !mine().length;
       plotted.hidden = !state.preferences.scores;
       unfold.setAttribute("aria-expanded", String(state.preferences.scores));
       plots.forEach((p) => p.sync());
       Object.keys(STATES).forEach((is, i) => {
-        legend[i].disabled = !all().some((c) => stateOf(c) === is);
+        legend[i].disabled = !mine().some((c) => stateOf(c) === is);
         legend[i].setAttribute("aria-pressed", String(walking() === is));
       });
       const [more, fewer] = state.project.auto.crossing;

@@ -1,4 +1,4 @@
-use crate::Proposal;
+use crate::{Proposal, Traits};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -16,6 +16,8 @@ pub struct Taste {
     takes_sound: f64,
     /// How much an um the transcript doubts counts.
     unsure: f64,
+    /// How much each thing about a noise counts, over the starting guess (N3).
+    noise: [f64; SIDES],
     /// How many answers it has learned from.
     pub answers: usize,
 }
@@ -31,6 +33,32 @@ const SPILL: f64 = 0.35;
 /// How much of a leaning a new episode of the same show starts with.
 const CARRIED: f64 = 0.7;
 
+/// How many things about a noise count.
+const SIDES: usize = 6;
+/// How much each of them weighs before anything is learned: what lasts long or sounds like a voice
+/// may be a laugh or a "mm-hm", and what is far from any word is more likely a chair.
+const NOISE: [f64; SIDES] = [-0.3, 0.0, 0.3, 0.5, -1.5, 0.3];
+
+/// What counts about a noise, each about -1 to 1: length, loudness, how sudden it is, how far from
+/// a word, how much like a voice, and how high.
+fn sides(noise: &Traits) -> [f64; SIDES] {
+    let scaled = |x: f64| x.clamp(-1.5, 1.5);
+    [
+        scaled((noise.seconds.max(0.01) / 0.5).ln()),
+        scaled((noise.loudness + 15.0) / 10.0),
+        scaled((noise.sudden - 10.0) / 10.0),
+        scaled((noise.apart.max(0.01) / 2.0).ln()),
+        2.0 * noise.voiced - 1.0,
+        scaled((noise.bright.max(1.0) / 1500.0).ln()),
+    ]
+}
+
+/// Whether what is learned about one says something about the other, by their keys.
+fn alike(a: &str, b: &str) -> bool {
+    let noise = |key: &str| key.starts_with("noise");
+    noise(a) == noise(b)
+}
+
 fn key(proposal: &Proposal) -> String {
     let kind = format!("{:?}", proposal.kind).to_lowercase();
     match &proposal.speaker {
@@ -42,12 +70,19 @@ fn key(proposal: &Proposal) -> String {
 impl Taste {
     /// How likely the person is to accept this, 0 to 1.
     pub fn score(&self, proposal: &Proposal) -> f64 {
-        let own = self.leanings.get(&key(proposal)).copied();
+        let key = key(proposal);
+        let own = self.leanings.get(&key).copied();
         // Someone new starts from what is known about everyone else.
         let leaning = own.unwrap_or_else(|| {
-            let known = self.leanings.values().sum::<f64>();
-            SPILL * known / self.leanings.len().max(1) as f64
+            let known = self.leanings.iter().filter(|(k, _)| alike(k, &key));
+            let known: Vec<f64> = known.map(|(_, leaning)| *leaning).collect();
+            SPILL * known.iter().sum::<f64>() / known.len().max(1) as f64
         });
+        if let Some(noise) = &proposal.traits {
+            let weights = NOISE.iter().zip(&self.noise).map(|(a, b)| a + b);
+            let x: f64 = sides(noise).iter().zip(weights).map(|(s, w)| s * w).sum();
+            return 1.0 / (1.0 + (-x - leaning).exp());
+        }
         let mut x = SHARPNESS * (f64::from(proposal.cleanliness) - EVEN) + leaning;
         if proposal.takes_sound {
             x += SOUND + self.takes_sound;
@@ -64,7 +99,15 @@ impl Taste {
         let own = key(proposal);
         self.leanings.entry(own.clone()).or_default();
         for (key, leaning) in &mut self.leanings {
+            if !alike(key, &own) {
+                continue;
+            }
             *leaning += surprise * if *key == own { 1.0 } else { SPILL };
+        }
+        if let Some(noise) = &proposal.traits {
+            for (weight, side) in self.noise.iter_mut().zip(sides(noise)) {
+                *weight += surprise * side / 2.0;
+            }
         }
         if proposal.takes_sound {
             self.takes_sound += surprise / 2.0;

@@ -11,7 +11,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pictures = process.argv[2];
 export const RATE = 16000;
 
-// A track of tones where someone speaks. Ums are a lower tone, so they can be told apart later.
+// A track of tones where someone speaks. Ums are a lower tone, so they can be told apart later. No
+// transcript has "~", which is a rustle, or "(laugh)".
 function record(recordings, name, seconds, said) {
   const n = seconds * RATE;
   const wav = Buffer.alloc(44 + n * 2);
@@ -34,10 +35,11 @@ function record(recordings, name, seconds, said) {
     const now = said[next]?.[1] <= t ? said[next] : null;
     const level = now ? 0.3 : 0.0005;
     const pitch = now?.[0] === "um" ? 110 : 330;
-    wav.writeInt16LE(Math.round(level * Math.sin(2 * Math.PI * pitch * t) * 32767), 44 + i * 2);
+    const wave = now?.[0] === "~" ? Math.random() * 1.2 - 0.6 : Math.sin(2 * Math.PI * pitch * t);
+    wav.writeInt16LE(Math.round(level * wave * 32767), 44 + i * 2);
   }
   writeFileSync(join(recordings, `${name}.wav`), wav);
-  const words = said.map(([text, start, end]) => ({ text, start, end, confidence: 0.9 }));
+  const words = said.filter(([text]) => !["~", "(laugh)"].includes(text)).map(([text, start, end]) => ({ text, start, end, confidence: 0.9 }));
   writeFileSync(join(recordings, `${name}.json`), JSON.stringify(words));
 }
 // Opens the page. `tracks` has what everyone says, by name: `[text, start, end]`. Unless `finding`

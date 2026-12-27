@@ -128,6 +128,7 @@ impl Room {
                         word.at,
                         Proposal {
                             quiet: silenced,
+                            traits: None,
                             cut,
                             kind: Kind::Um,
                             speaker: Some(speaker.name.clone()),

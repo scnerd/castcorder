@@ -4,9 +4,10 @@ use crate::{
     Episode, Library, Progress, Reel, Result, ShowStyle, Step, TrackKind, samples, sources,
 };
 use editor_audio::Source;
-use editor_core::{Cut, Own, Recording, Span};
+use editor_core::{Cut, Own, Proposal, Recording, Span};
 use editor_find::{
-    Found, FoundPart, Hearing, Levels, Phrases, Room, Speaker, Word, find_parts, phrases,
+    Found, FoundPart, Hearing, Levels, Noise, Phrases, Room, Sound, Speaker, Word, find_parts,
+    phrases,
 };
 use editor_words::{Listener, PROMPT};
 use std::collections::HashMap;
@@ -28,6 +29,10 @@ pub struct Audio {
     room: Room,
     /// Which reel each speaker in the room is.
     speakers: Vec<usize>,
+    /// What to do about every sound someone makes while they say nothing (N1).
+    noises: Vec<Proposal>,
+    /// Every such sound that the session leaves out already (N6).
+    left_out: Vec<Proposal>,
     /// Loudness of each reel that is not music, for drawing.
     levels: Vec<Option<Levels>>,
     recordings: HashMap<PathBuf, Recording>,
@@ -145,15 +150,23 @@ pub fn listen(
     }
 
     let mut levels = vec![None; episode.reels.len()];
+    // What a session leaves out of a track, played as well (N6).
+    let filled: Vec<Option<Reel>> = episode.reels.iter().map(Reel::filled).collect();
+    let mut filled_levels = vec![None; episode.reels.len()];
     let mut before = 0;
     for (i, length) in measured {
         let reel = &episode.reels[i];
         let mut own = Levels::new(episode.rate);
+        let mut all = Levels::new(episode.rate);
         let mut mono = Vec::new();
         for from in (0..length).step_by(BLOCK as usize) {
             let span = Span::new(from, (from + BLOCK).min(length));
             read(&mut sources, reel, span, &mut mono)?;
             own.push(&mono);
+            if let Some(filled) = &filled[i] {
+                read(&mut sources, filled, span, &mut mono)?;
+                all.push(&mono);
+            }
             let done = (before + span.end) as f64 / to_measure;
             if !tracker.tell(Step::Measure, &reel.name, done as f32) {
                 return Err(STOPPED.into());
@@ -161,6 +174,7 @@ pub fn listen(
         }
         before += length;
         levels[i] = Some(own);
+        filled_levels[i] = filled[i].is_some().then_some(all);
     }
 
     if let (Some(model), false) = (model, new.is_empty()) {
@@ -216,15 +230,67 @@ pub fn listen(
         });
     }
     let room = Room::listen(people, &style.hearing, episode.rate);
+    let mut noises = Vec::new();
+    for noise in room.noises() {
+        let reel = &episode.reels[speakers[noise.speaker]];
+        let sound = sound_of(&noise, reel, episode.rate, &mut sources)?;
+        let proposal = room.take_noise(&noise, reel.plays_around(noise.at), sound);
+        if proposal.cut.reach().end <= episode.length() {
+            noises.push(proposal);
+        }
+    }
+
+    // The same tracks with nothing left out, to hear what was.
+    let mut left_out = Vec::new();
+    let mut whole = room.speakers().to_vec();
+    for (speaker, i) in whole.iter_mut().zip(&speakers) {
+        if let (Some(reel), Some(levels)) = (&filled[*i], filled_levels[*i].take()) {
+            speaker.words = on_the_timeline(reel, &words);
+            speaker.levels = levels;
+        }
+    }
+    let whole = Room::listen(whole, &style.hearing, episode.rate);
+    for noise in whole.noises() {
+        let i = speakers[noise.speaker];
+        let kept = |at: i64| {
+            episode.reels[i]
+                .heard()
+                .any(|(c, _)| c.at.start <= at && at < c.at.end)
+        };
+        if let (Some(reel), false) = (
+            &filled[i],
+            kept(i64::midpoint(noise.at.start, noise.at.end)),
+        ) {
+            let sound = sound_of(&noise, reel, episode.rate, &mut sources)?;
+            left_out.push(whole.take_noise(&noise, reel.plays_around(noise.at), sound));
+        }
+    }
     Ok(Audio {
         episode,
         sources,
         room,
         speakers,
+        noises,
+        left_out,
         levels,
         recordings: HashMap::new(),
         loudest: HashMap::new(),
     })
+}
+
+/// How a noise sounds on the reel that has it.
+fn sound_of(
+    noise: &Noise,
+    reel: &Reel,
+    rate: u32,
+    sources: &mut HashMap<PathBuf, Source>,
+) -> Result<Sound> {
+    // Long ones are the same all through.
+    let some = noise.at.len().min(10 * i64::from(rate));
+    let mut mono = Vec::new();
+    let part = Span::new(noise.at.start, noise.at.start + some);
+    read(sources, reel, part, &mut mono)?;
+    Ok(Sound::of(&mono, rate))
 }
 
 /// Where the talk in a file is, because that is what takes Whisper its time.
@@ -411,11 +477,25 @@ impl Audio {
             proposals: found.proposals.into_iter().filter(fits).collect(),
             ..found
         };
-        if style.talked_over {
+        let mut found = if style.talked_over {
             found
         } else {
             found.without_silencing()
+        };
+        if style.noises {
+            found.proposals.extend(self.noises.iter().cloned());
         }
+        found
+    }
+
+    /// Every sound that someone makes while they say nothing (N1).
+    pub fn noises(&self) -> &[Proposal] {
+        &self.noises
+    }
+
+    /// The sounds that someone makes while they say nothing and that the session leaves out already.
+    pub fn left_out(&self) -> &[Proposal] {
+        &self.left_out
     }
 
     /// Looks for longer parts that may not belong in the episode, and how each would be cut.

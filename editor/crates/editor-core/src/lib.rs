@@ -16,7 +16,7 @@ pub use edges::{EdgeStyle, Recording, soften};
 pub use pause::{Pause, PauseCurve, propose_pause};
 pub use removal::{Edit, Own, Removal, TrackCuts};
 pub use review::{
-    DOUBTFUL, Decision, Kind, Proposal, Review, ReviewError, Suggestion, SuggestionId,
+    DOUBTFUL, Decision, Kind, Proposal, Review, ReviewError, Suggestion, SuggestionId, Traits,
 };
 pub use style::{JoinStyle, Surroundings, propose_cut};
 pub use taste::{DOUBT, Heard, Taste, Trusted, trusted};

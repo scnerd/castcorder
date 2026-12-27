@@ -4,12 +4,14 @@
 //! only proposed when it stands apart from the words around it, with room for a decent fade.
 
 mod heard;
+mod noises;
 mod parts;
 mod pauses;
 mod room;
 mod sound;
 mod ums;
 
+pub use noises::{Noise, Sound};
 pub use parts::{FoundPart, PartKind, Phrases, find_parts, phrases};
 pub use room::Room;
 pub use sound::{Hearing, Levels};

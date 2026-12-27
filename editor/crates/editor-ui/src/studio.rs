@@ -686,6 +686,7 @@ impl Studio {
             return Ok(());
         }
         let now = desk.project.as_mut().ok_or("nothing is open")?;
+        now.left_out = heard.left_out().iter().filter_map(|p| p.traits).collect();
         if find {
             now.propose(heard.find(&now.style), heard.episode().length())?;
             let show = self.library().show(&now.show)?;
@@ -694,6 +695,10 @@ impl Studio {
         } else if of_silent_tracks(now, &heard) {
             // It was found when a muted track still counted (V3).
             now.propose(heard.find(&now.style), heard.episode().length())?;
+            self.library().keep_project(now)?;
+        } else if now.wants_noises() {
+            // It was found before noises were looked for (N1).
+            now.propose_noises(heard.find(&now.style))?;
             self.library().keep_project(now)?;
         }
         *lock(&self.0.audio) = Some(heard);
@@ -1255,6 +1260,7 @@ fn describe(project: &Project, wrong: f64) -> Result<Value> {
         "tracks": project.tracks,
         "rate": project.rate,
         "left": left.count(),
+        "left_out": project.left_out.len(),
         "learned": project.taste().answers,
         "handed_over": project.handed_over,
         "suggested": handoff::suggested(project),
@@ -1268,6 +1274,7 @@ fn describe(project: &Project, wrong: f64) -> Result<Value> {
         "auto": {
             "um": auto(project, Kind::Um, wrong),
             "pause": auto(project, Kind::Pause, wrong),
+            "noise": auto(project, Kind::Noise, wrong),
             "crossing": project.crossing(),
         },
         "habits": project.habits(),

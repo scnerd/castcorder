@@ -38,9 +38,18 @@ fn record(path: &Path, seconds: f64, sounds: Script) {
     let mut file = hound::WavWriter::create(path, spec).unwrap();
     for i in 0..at(seconds) {
         let t = i as f64 / f64::from(RATE);
-        let loud = sounds.iter().any(|(_, from, to)| (*from..*to).contains(&t));
-        let level = if loud { 0.3 } else { 0.0005 };
-        let sample = level * (TAU * 220.0 * t).sin();
+        let now = sounds
+            .iter()
+            .find(|(_, from, to)| (*from..*to).contains(&t));
+        let level = if now.is_some() { 0.3 } else { 0.0005 };
+        // A "~" is a rustle, which no transcript has.
+        let rustle = now.is_some_and(|(text, ..)| *text == "~");
+        let wave = if rustle {
+            (i * i * 7919 % 10_007) as f64 / 5003.5 - 1.0
+        } else {
+            (TAU * 220.0 * t).sin()
+        };
+        let sample = level * wave;
         file.write_sample((sample * 32767.0) as i16).unwrap();
     }
     file.finalize().unwrap();
@@ -490,6 +499,7 @@ fn accepted(change: impl Fn(usize, Cut) -> Cut) -> Project {
             confidence: 0.9,
             cleanliness: 0.9,
             takes_sound: false,
+            traits: None,
         }
     });
     let found = editor_find::Found {
@@ -1021,4 +1031,44 @@ fn v3_what_a_session_leaves_out_or_mutes_is_not_heard() {
     );
     let muted = text.replacen("</trackParameters>", &track, 1);
     assert_eq!(gaps(&muted), [span(0.0, 21.0)]);
+}
+
+#[test]
+fn n6_a_sound_the_session_leaves_out_is_not_asked_about() {
+    let desk = Desk::new();
+    let rustles: Script = &[
+        ("so", 1.0, 2.0),
+        ("~", 7.0, 7.4),
+        ("then", 13.0, 14.0),
+        ("~", 17.0, 17.4),
+    ];
+    desk.speaker("ann.wav", rustles);
+    // It plays that file a second later, and leaves out what was recorded from 5 to 11.5.
+    let (path, _) = session(&desk);
+    let (mut project, mut audio) = desk.open(Input::Session(path.clone()));
+    assert_eq!(audio.left_out().len(), 1);
+    assert!((at(7.9)..at(8.1)).contains(&audio.left_out()[0].gap.start));
+    let found = audio.find(&project.style);
+    project.propose(found, audio.episode().length()).unwrap();
+    let noises = |project: &Project| -> Vec<_> {
+        let all = project.review().unwrap().suggestions().iter();
+        all.filter(|s| s.proposal().kind == Kind::Noise)
+            .map(|s| (s.id(), s.cut()))
+            .collect()
+    };
+    let [(id, cut)] = noises(&project)[..] else {
+        panic!("only the one that is played");
+    };
+    assert!(cut.cut_out < at(17.9) && cut.cut_in > at(18.5));
+    assert!(!project.wants_noises());
+
+    // Gone, it is a hole in the clip, and nothing else moves.
+    project.answer(id, Decision::Accepted).unwrap();
+    let to = desk.path("new.sesx");
+    handoff::hand_over(&project, &mut audio, &to, |_| ()).unwrap();
+    let (before, after) = (clips(&path), clips(&to));
+    assert_eq!((before.len(), after.len()), (2, 3));
+    let quiet = after[1][1]..after[2][0];
+    assert!(quiet.contains(&18.0) && quiet.contains(&18.4), "{quiet:?}");
+    assert!((after[2][0] - after[2][2] - 1.0).abs() < 0.001);
 }

@@ -35,6 +35,7 @@ tasks:
       - node crates/editor-ui/page-test/fades.mjs
       - node crates/editor-ui/page-test/tips.mjs
       - node crates/editor-ui/page-test/gaps.mjs
+      - node crates/editor-ui/page-test/noises.mjs
       - node crates/editor-ui/page-test/lines.mjs
       - node crates/editor-ui/page-test/sound.mjs
       - node crates/editor-ui/page-test/wait.mjs

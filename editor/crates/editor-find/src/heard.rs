@@ -13,6 +13,8 @@ pub(crate) struct Heard {
     pub(crate) breaths: Vec<Span>,
     /// Those of `breaths` that are nearly loud enough to be a word.
     pub(crate) unsure: Vec<Span>,
+    /// The speaker's usual level and the one from which anything is heard, in dB. None if nothing is.
+    pub(crate) usual: Option<(f64, f64)>,
     /// The longest softer sound that can be the end of an um rather than a breath.
     longest_tail: i64,
 }
@@ -72,6 +74,7 @@ impl Heard {
             edges,
             breaths,
             unsure,
+            usual: Some((usual, breath_level)),
             longest_tail: samples(hearing.longest_tail),
         }
     }

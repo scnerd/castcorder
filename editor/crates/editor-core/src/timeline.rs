@@ -101,7 +101,7 @@ struct Crossfade {
 
 impl Crossfade {
     fn fit(step: Step, clips: &[Clip]) -> Self {
-        let (cut, removed) = (step.cut, step.removed());
+        let (cut, removed) = (step.cut, step.removed);
         let speech = || clips.iter().filter(|c| c.kind == ClipKind::Speech);
         let leaving = speech()
             .filter(|c| leaves(c, cut))

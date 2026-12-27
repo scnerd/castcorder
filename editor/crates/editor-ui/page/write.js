@@ -3,7 +3,7 @@ import { ask, attempt, button, change, cover, el, say, show, state } from "/app.
 import { clock } from "/draw.js";
 import * as editor from "/editor.js";
 import { go, tuner, update } from "/editor.js";
-import { done, through, title } from "/pass.js";
+import { cutsTab, outcome, soundsTab, tabOf, title } from "/pass.js";
 import { stateOf } from "/scores.js";
 
 let root = null;
@@ -79,11 +79,31 @@ export function render() {
   editor.at(null);
   editor.where("", "");
   const p = project();
-  const auto = cuts().filter((c) => c.auto);
-  const mine = cuts().filter((c) => c.decision === "accepted");
-  const yes = [...mine, ...auto];
-  const no = cuts().filter((c) => c.decision === "rejected").length;
-  const open = cuts().length - yes.length - no;
+  const yes = cuts().filter((c) => c.auto || c.decision === "accepted");
+  // How many of the cuts, or of the sounds, went which way.
+  const count = (tab, one, [accepted, rejected]) => {
+    const all = cuts().filter((c) => tabOf(c) === tab);
+    const [mine, own, no, open] = ["accepted", "auto", "rejected", "open"].map((is) => all.filter((c) => stateOf(c) === is).length);
+    if (!all.length && tab === "sounds") return "";
+    return el(
+      "p",
+      {},
+      `${mine} of ${all.length} ${tab} ${accepted}, ${own} more automatically, ${no} ${rejected}` +
+        (open ? `. ${open} not answered, so not ${one}. ` : ". "),
+      open ? button("Review", () => go(tab), { class: "link" }) : "",
+      open && own ? " " : "",
+      own
+        ? button(
+            `Review automatic ${tab}`,
+            () => {
+              go(tab);
+              (tab === "cuts" ? cutsTab : soundsTab).through("auto");
+            },
+            { class: "link" },
+          )
+        : "",
+    );
+  };
   const undecided = p.parts.filter((part) => part.choice === "open").length;
   const gone = p.parts.filter((part) => part.choice === "cut" || part.choice === "outtake");
   const saved = gone.filter((part) => part.choice === "outtake").length;
@@ -159,24 +179,8 @@ export function render() {
   });
   root.replaceChildren(
     el("h2", {}, `${length[0] === "0" && !yes.length && !gone.length ? "Nothing cut yet" : `${length} shorter`}`),
-    el(
-      "p",
-      {},
-      `${mine.length} of ${cuts().length} cuts accepted, ${auto.length} more automatically, ${no} rejected` +
-        (open ? `. ${open} not answered, so not cut. ` : ". "),
-      open ? button("Review", () => go("cuts"), { class: "link" }) : "",
-      open && auto.length ? " " : "",
-      auto.length
-        ? button(
-            "Review automatic cuts",
-            () => {
-              go("cuts");
-              through("auto");
-            },
-            { class: "link" },
-          )
-        : "",
-    ),
+    count("cuts", "cut", ["accepted", "rejected"]),
+    count("sounds", "removed", ["removed", "kept"]),
     p.parts.length
       ? el(
           "p",
@@ -237,8 +241,8 @@ export function render() {
           "li",
           {},
           button(
-            `${clock(c.cut.cut_out)} ${title(c)}, ${done[stateOf(c)]}${c.marker !== null ? ", marked" : ""}`,
-            () => go("cuts", c.id, true),
+            `${clock(c.cut.cut_out)} ${title(c)}, ${outcome(c)}${c.marker !== null ? ", marked" : ""}`,
+            () => go(tabOf(c), c.id, true),
             { class: "" },
           ),
         ),

@@ -1,6 +1,7 @@
 use crate::{Episode, Input, Left, Library, Part, Result, Setting, Show, ShowStyle, TrackKind};
 use editor_core::{
-    Cut, Decision, Heard, Kind, Own, Review, Suggestion, SuggestionId, Taste, Trusted, trusted,
+    Cut, Decision, Heard, Kind, Own, Review, Suggestion, SuggestionId, Taste, Traits, Trusted,
+    trusted,
 };
 use editor_find::Found;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,9 @@ pub struct ProjectTrack {
     /// What it holds.
     pub kind: TrackKind,
 }
+
+/// A noise that scores less is most likely meant to stay, and is not proposed.
+const WORTH_ASKING: f64 = 0.4;
 
 /// One answer, in the order they were given.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -77,6 +81,10 @@ pub struct Project {
     pub review: Option<Review>,
     /// What was found and not proposed.
     pub left: Vec<Left>,
+    /// Sounds that the session leaves out already. They are never asked about, and are no answers:
+    /// they may be gone only because they were quiet (N6).
+    #[serde(default)]
+    pub left_out: Vec<Traits>,
     /// What the show had taught before this episode.
     before: Taste,
     answers: Vec<Answer>,
@@ -117,6 +125,7 @@ impl Project {
             rate: episode.rate,
             review: None,
             left: Vec::new(),
+            left_out: Vec::new(),
             before: show.taste.carried_over(),
             answers: Vec::new(),
             lines: BTreeMap::new(),
@@ -149,8 +158,12 @@ impl Project {
 
     /// Takes what was found, leaving every suggestion the person has touched as it is (D4).
     pub fn propose(&mut self, found: Found, length: i64) -> Result<()> {
+        // A laugh is not worth asking about, unless this show taught otherwise (N3).
+        let taste = self.scale();
+        let mut proposals = found.proposals;
+        proposals.retain(|p| p.kind != Kind::Noise || taste.score(p) >= WORTH_ASKING);
         let review = self.review.get_or_insert_with(|| Review::new(length));
-        review.propose(found.proposals)?;
+        review.propose(proposals)?;
         let left = found.dropped.into_iter().map(|d| Left {
             kind: d.kind,
             speaker: d.speaker,
@@ -160,6 +173,24 @@ impl Project {
         });
         self.left = left.collect();
         Ok(())
+    }
+
+    /// Whether it was listened to before noises were looked for, or none was found (N1).
+    pub fn wants_noises(&self) -> bool {
+        let noise = |s: &Suggestion| s.proposal().kind == Kind::Noise;
+        self.style.noises
+            && (self.review.as_ref()).is_some_and(|r| !r.suggestions().iter().any(noise))
+    }
+
+    /// Takes only the noises of what was found, and leaves everything else as it is.
+    pub fn propose_noises(&mut self, found: Found) -> Result<()> {
+        let taste = self.scale();
+        let noises = (found.proposals.into_iter())
+            .filter(|p| p.kind == Kind::Noise && taste.score(p) >= WORTH_ASKING);
+        let review = self.review_mut()?;
+        let known = review.suggestions().iter().map(|s| s.proposal().clone());
+        let all = known.chain(noises).collect();
+        Ok(review.propose(all)?)
     }
 
     /// The suggestions, which are there once the episode has been listened to.
@@ -226,7 +257,7 @@ impl Project {
         let mut taste = self.before.clone();
         for answer in self.answers().iter().filter(|a| !a.unheard) {
             if let Ok(suggestion) = self.get(answer.id)
-                && !suggestion.is_quiet()
+                && suggestion.is_scored()
             {
                 taste.learn(suggestion.proposal(), answer.decision == Decision::Accepted);
             }
@@ -281,7 +312,7 @@ impl Project {
         };
         review.above(|s| {
             // Whether someone can be silenced says little about a join, so those are always heard.
-            if s.is_quiet() {
+            if !s.is_scored() {
                 return None;
             }
             let line = self.line(s.proposal().kind)?;
@@ -306,7 +337,7 @@ impl Project {
         let scale = self.scale();
         let heard = self.answers().into_iter().filter(|a| !a.unheard);
         let heard: Vec<Heard> = heard
-            .filter_map(|a| Some((a, self.get(a.id).ok().filter(|s| !s.is_quiet())?.proposal())))
+            .filter_map(|a| Some((a, self.get(a.id).ok().filter(|s| s.is_scored())?.proposal())))
             .filter(|(_, proposal)| proposal.kind == kind)
             .map(|(a, proposal)| Heard {
                 score: scale.score(proposal),
