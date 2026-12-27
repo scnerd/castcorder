@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
+use ureq::tls::{RootCerts, TlsConfig};
 
 use crate::transcript::Engine;
 
@@ -383,6 +384,13 @@ fn download(
     }
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(PATIENCE))
+        // The certificates the computer trusts, as the app's updates do: some
+        // networks and virus scanners put their own in.
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .new_agent();
     let mut empty = 0;
