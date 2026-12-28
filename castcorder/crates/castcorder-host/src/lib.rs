@@ -175,11 +175,10 @@ impl Config {
     }
 }
 
-/// The project's public rendezvous (ADR 0004): the Cloudflare Worker on its
-/// `workers.dev` hostname, `https://<worker name>.<account subdomain>.workers.dev`.
-/// The one place to change it (a different account subdomain, or the
-/// project's own domain); see deploy/README.md.
-pub const PROJECT_RENDEZVOUS: &str = "https://castcorder.jexmax.workers.dev";
+/// The project's public rendezvous (ADR 0004): the Cloudflare Worker on the
+/// project's own domain. See deploy/README.md before changing it, and keep
+/// the old address in [`PROJECT_ORIGINS`].
+pub const PROJECT_RENDEZVOUS: &str = "https://castcorder-rendezvous.diecastmediagroup.com";
 
 /// Every address the project's rendezvous has: its `workers.dev` hostname and
 /// its own domain. An install registered at one of them also opens links on

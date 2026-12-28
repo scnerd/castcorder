@@ -130,8 +130,9 @@ Needs [OpenTofu](https://opentofu.org) (`tofu`), [SOPS](https://github.com/getso
 (`%APPDATA%\sops\age\keys.txt` on Windows, `~/.config/sops/age/keys.txt` on Linux, or set
 `SOPS_AGE_KEY_FILE`), [GitHub CLI](https://cli.github.com) logged in as a repository
 admin (`gh auth login`), Task and Node. You need a Cloudflare account whose workers.dev
-subdomain is `jexmax` (the Worker is then `https://castcorder.jexmax.workers.dev`, the
-apps' default `PROJECT_RENDEZVOUS`) and the bootstrap token above.
+subdomain is `jexmax` (the Worker is then `https://castcorder.jexmax.workers.dev`, which every
+install accepts links on) and the bootstrap token above. The apps' default
+`PROJECT_RENDEZVOUS` is the [second deployment](#the-deployment-at-diecastmediagroupcom).
 
 1. **Write the inputs.** `task deploy:secrets:edit` opens a new
    `deploy/secrets.sops.yaml` in your editor (SOPS uses `$EDITOR`; for example
