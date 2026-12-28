@@ -49,7 +49,7 @@ env:
   # std::filesystem (10.15). Set here as well so every compile sees it.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
   # The beta manifest the Worker serves (deploy/stage-releases.sh), from the newest beta.
-  BETA_MANIFEST_URL: https://castcorder.jexmax.workers.dev/updates/beta.json
+  BETA_MANIFEST_URL: https://castcorder-rendezvous.diecastmediagroup.com/updates/beta.json
   BETA_VERSION: ${{ inputs.beta_version }}
 
 jobs:
