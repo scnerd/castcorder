@@ -8,14 +8,7 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
-### Changed
-
-- Installers and updates are about 270 MB smaller: they no longer carry the speech model that makes
-  the live transcript. Castcorder downloads it once, in the background, after installing or after
-  this update, and keeps it from then on (on Windows it keeps the one already installed). Calls and
-  recordings never wait for it; a call that is on when it arrives is transcribed from then on.
-  Settings, Transcript shows how far it is. For computers that cannot download it, each release has
-  an installer with `-full` in its name that has the model inside.
+## [0.1.6] - 2026-12-28
 
 ### Added
 
@@ -140,6 +133,13 @@ moves them under the new version (docs/release.md).
 - Reloading or closing a guest's browser page during a take asks first.
 
 ### Changed
+
+- Installers and updates are about 270 MB smaller: they no longer carry the speech model that makes
+  the live transcript. Castcorder downloads it once, in the background, after installing or after
+  this update, and keeps it from then on (on Windows it keeps the one already installed). Calls and
+  recordings never wait for it; a call that is on when it arrives is transcribed from then on.
+  Settings, Transcript shows how far it is. For computers that cannot download it, each release has
+  an installer with `-full` in its name that has the model inside.
 
 - Help text is shorter everywhere: Settings, rooms, contacts, the lobby and the call. Details that
   only some people need are behind a "?" beside the control, shown on hover, focus or tap.
@@ -526,4 +526,5 @@ hands the files to the host.
 [0.1.3]: https://github.com/scnerd/castcorder/compare/v0.1.2...v0.1.3
 [0.1.4]: https://github.com/scnerd/castcorder/compare/v0.1.3...v0.1.4
 [0.1.5]: https://github.com/scnerd/castcorder/compare/v0.1.4...v0.1.5
-[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.5...HEAD
+[0.1.6]: https://github.com/scnerd/castcorder/compare/v0.1.5...v0.1.6
+[unreleased]: https://github.com/scnerd/castcorder/compare/v0.1.6...HEAD
