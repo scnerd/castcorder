@@ -12,7 +12,8 @@
 //! (the last call link, reopened hidden at start so its page syncs), [`track`]
 //! (stable or beta updates), [`autoupdate`] (when an update installs by
 //! itself), [`quitting`] (what Quit would stop, asked first; cast-4su3),
-//! [`notify`] (desktop notifications for invites) and the
+//! [`notify`] (desktop notifications for invites), [`loginentry`] (which copy
+//! starts at login) and the
 //! app's flags ([`AppArgs`]). The Tauri shell is the `castcorder-app` binary
 //! (feature `desktop`).
 
@@ -23,6 +24,7 @@ pub mod external;
 pub mod handoff;
 pub mod host_control;
 pub mod install_key;
+pub mod loginentry;
 pub mod notify;
 pub mod quitting;
 pub mod remembered;

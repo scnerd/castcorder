@@ -8,6 +8,13 @@ moves them under the new version (docs/release.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- "Start at login" is on only when it starts this copy of Castcorder. On Windows an older copy could
+  start instead and keep the installed one from hosting, so its rooms showed "Host offline" to
+  everyone while Settings said Start at login was on. Turning it on now replaces that entry, or says
+  what to turn off when Windows needs an administrator for it.
+
 ## [0.1.6] - 2026-12-28
 
 ### Added

@@ -76,6 +76,11 @@ tauri-plugin-single-instance = { version = "2", optional = true, features = [
   "deep-link",
 ] }
 
+# Which copy of the app Windows starts at login (loginentry); the autostart
+# plugin uses it too.
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
 [build-dependencies]
 tauri-build = { version = "2", optional = true, features = [] }
 
