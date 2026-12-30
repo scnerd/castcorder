@@ -61,7 +61,7 @@ ctrlc = "3"
 if-addrs = "0.16"
 # Finding other installs on the LAN (castcorder-host `lan`): standard DNS-SD over
 # multicast DNS, no async runtime.
-mdns-sd = { version = "0.22", default-features = false }
+mdns-sd = { version = "0.23", default-features = false }
 # The speech model's download (`speech`): blocking, on its own thread. Its
 # `rustls` is aws-lc-rs, as above, but with the system's roots, and on Windows the
 # system's proxy.
