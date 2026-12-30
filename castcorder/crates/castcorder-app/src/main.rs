@@ -353,6 +353,7 @@ fn setup(app: &AppHandle, args: &AppArgs) {
     // Settings turns start at login on and off, as the tray menu does; never
     // in a smoke run, since it is per-user OS state.
     if !args.smoke {
+        login::warn_of_another(app);
         let (a, b) = (app.clone(), app.clone());
         shell
             .host
