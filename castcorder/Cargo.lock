@@ -1019,7 +1019,7 @@ dependencies = [
  "castcorder-port-disk",
  "castcorder-port-net",
  "castcorder-protocol",
- "dimpl",
+ "dimpl 0.10.0",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -1790,6 +1790,31 @@ dependencies = [
  "time",
  "x25519-dalek",
  "x509-cert",
+]
+
+[[package]]
+name = "dimpl"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1027ee936bc3cef3c853e7f3301b9bde90cfa243786758866d2271fbb647c8c"
+dependencies = [
+ "aes",
+ "arrayvec",
+ "aws-lc-rs",
+ "ccm",
+ "der",
+ "log",
+ "nom 8.0.0",
+ "once_cell",
+ "pkcs8",
+ "rand 0.10.3",
+ "sec1",
+ "signature",
+ "spki",
+ "subtle",
+ "time",
+ "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
@@ -6279,7 +6304,7 @@ dependencies = [
  "arrayvec",
  "base64ct",
  "combine",
- "dimpl",
+ "dimpl 0.9.0",
  "fastrand",
  "is",
  "sctp-proto",
@@ -6299,7 +6324,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ec90dfd6ceb4b82131b494e21ee555ad35d565bdf9ab4077fd67924a0e8a5fe"
 dependencies = [
  "aws-lc-rs",
- "dimpl",
+ "dimpl 0.9.0",
  "str0m-proto",
  "time",
 ]
@@ -6311,7 +6336,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6a9a46a0f013add7a1d0d53d9bc92c85c1ac95243140fe0d073fb6e57c99b63"
 dependencies = [
  "base64ct",
- "dimpl",
+ "dimpl 0.9.0",
  "fastrand",
  "serde",
  "subtle",
@@ -6327,7 +6352,7 @@ dependencies = [
  "aes",
  "aes-gcm",
  "ctr",
- "dimpl",
+ "dimpl 0.9.0",
  "hmac",
  "p256",
  "sha1 0.11.0",
